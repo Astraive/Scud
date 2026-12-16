@@ -1,0 +1,284 @@
+{
+  "labels": [
+    {
+      "name": "kind:roadmap",
+      "color": "181a20",
+      "description": "Master Scud delivery plan tracking phase decisions."
+    },
+    {
+      "name": "kind:epic",
+      "color": "2b2f38",
+      "description": "Workstream parent with independently reviewable children."
+    },
+    {
+      "name": "kind:task",
+      "color": "5a7bff",
+      "description": "One independently verifiable outcome."
+    },
+    {
+      "name": "kind:gate",
+      "color": "ff6476",
+      "description": "Independent phase acceptance decision with evidence."
+    },
+    {
+      "name": "priority:P0",
+      "color": "ff6476",
+      "description": "Critical prerequisite, release blocker or data integrity risk."
+    },
+    {
+      "name": "priority:P1",
+      "color": "ffc65a",
+      "description": "Required capability or material risk reduction."
+    },
+    {
+      "name": "priority:P2",
+      "color": "b9c0cc",
+      "description": "Planned work outside immediate gate requirements."
+    },
+    {
+      "name": "priority:P3",
+      "color": "727a89",
+      "description": "Optional, deferred or exploratory improvement."
+    },
+    {
+      "name": "size:S",
+      "color": "f5f6f8",
+      "description": "Up to one person-day."
+    },
+    {
+      "name": "size:M",
+      "color": "d7dbe3",
+      "description": "More than one and up to three person-days."
+    },
+    {
+      "name": "size:L",
+      "color": "9298a3",
+      "description": "More than three and up to five person-days."
+    },
+    {
+      "name": "size:XL",
+      "color": "2b2f38",
+      "description": "Coordination container only; split delivery into smaller tasks."
+    },
+    {
+      "name": "type:epic",
+      "color": "181a20",
+      "description": "Roadmap or epic grouping independently deliverable work."
+    },
+    {
+      "name": "type:research",
+      "color": "73cfff",
+      "description": "Bounded investigation that ends in evidence and a decision."
+    },
+    {
+      "name": "type:task",
+      "color": "9298a3",
+      "description": "Scoped engineering or integration deliverable."
+    },
+    {
+      "name": "type:test",
+      "color": "b28cff",
+      "description": "Test coverage, evidence gathering or acceptance review."
+    },
+    {
+      "name": "type:feature",
+      "color": "5a7bff",
+      "description": "New package, runtime or user-facing capability."
+    },
+    {
+      "name": "type:bug",
+      "color": "ff6476",
+      "description": "Observed deviation from an implemented contract."
+    },
+    {
+      "name": "type:documentation",
+      "color": "f5f6f8",
+      "description": "Documentation or source traceability."
+    },
+    {
+      "name": "type:enhancement",
+      "color": "7c8cff",
+      "description": "Improve an existing capability without redefining its scope."
+    },
+    {
+      "name": "type:maintenance",
+      "color": "727a89",
+      "description": "Ongoing compatibility and upkeep."
+    },
+    {
+      "name": "type:refactor",
+      "color": "b9c0cc",
+      "description": "Internal change with no intended behavior change."
+    },
+    {
+      "name": "type:performance",
+      "color": "ffc65a",
+      "description": "Measured latency, resource use or throughput improvement."
+    },
+    {
+      "name": "type:chore",
+      "color": "2b2f38",
+      "description": "Repository, tooling or engineering housekeeping."
+    },
+    {
+      "name": "type:security",
+      "color": "ff6476",
+      "description": "Public design or policy work only; report vulnerabilities privately."
+    },
+    {
+      "name": "platform:all",
+      "color": "b9c0cc",
+      "description": "Shared contract or planning outcome; not proof of support."
+    },
+    {
+      "name": "platform:linux",
+      "color": "73cfff",
+      "description": "Linux host or userland behavior."
+    },
+    {
+      "name": "platform:cli",
+      "color": "73cfff",
+      "description": "Shell, arguments, command output and exit status."
+    },
+    {
+      "name": "platform:desktop",
+      "color": "73cfff",
+      "description": "Graphical session, launcher or desktop behavior."
+    },
+    {
+      "name": "platform:headless",
+      "color": "73cfff",
+      "description": "Operation without a graphical session."
+    },
+    {
+      "name": "path:critical",
+      "color": "b60205",
+      "description": "Effort-weighted dependency chain for a named phase gate."
+    },
+    {
+      "name": "area:release-engineering",
+      "color": "d7dbe3",
+      "description": "Milestone coordination, packaging and release readiness."
+    },
+    {
+      "name": "area:feasibility",
+      "color": "d7dbe3",
+      "description": "Existing-tool proof and host compatibility decisions."
+    },
+    {
+      "name": "area:native-adapter",
+      "color": "d7dbe3",
+      "description": "Host package authority, native solver and inventory."
+    },
+    {
+      "name": "area:environments",
+      "color": "d7dbe3",
+      "description": "Foreign roots, trusted bases, runtime and generation lifecycle."
+    },
+    {
+      "name": "area:catalog",
+      "color": "d7dbe3",
+      "description": "Source metadata, search results and freshness."
+    },
+    {
+      "name": "area:routing",
+      "color": "d7dbe3",
+      "description": "Source selection, placement and conflict explanations."
+    },
+    {
+      "name": "area:exports",
+      "color": "d7dbe3",
+      "description": "Command aliases, desktop launchers and collision handling."
+    },
+    {
+      "name": "area:ownership",
+      "color": "d7dbe3",
+      "description": "Intent tracking, reconciliation and safe removal."
+    },
+    {
+      "name": "area:transactions",
+      "color": "d7dbe3",
+      "description": "Plan validation, authorization, locking, journals and receipts."
+    },
+    {
+      "name": "area:recovery",
+      "color": "d7dbe3",
+      "description": "Per-root checkpoints, interrupted operations and repair."
+    },
+    {
+      "name": "area:portability",
+      "color": "d7dbe3",
+      "description": "Package locks, environment manifests and artifact availability."
+    },
+    {
+      "name": "area:quality",
+      "color": "d7dbe3",
+      "description": "Evidence review, compatibility testing and acceptance gates."
+    },
+    {
+      "name": "area:cli",
+      "color": "d7dbe3",
+      "description": "Command contract, diagnostics and machine-readable output."
+    },
+    {
+      "name": "area:repository",
+      "color": "d7dbe3",
+      "description": "Contributor tooling and repository maintenance."
+    },
+    {
+      "name": "area:documentation",
+      "color": "d7dbe3",
+      "description": "Guides, decisions and specification traceability."
+    }
+  ],
+  "milestones": [
+    {
+      "title": "M0 — Existing-tool feasibility",
+      "description": "Record foreign CLI and GUI launches, separate package inventories and test cleanup using existing tools. No Scud implementation or support claim."
+    },
+    {
+      "title": "M1 — Native CLI and inventory",
+      "description": "Verify native search, info, install, removal, coherent upgrades, a transaction record and reconciliation against the selected host authority."
+    },
+    {
+      "title": "M2 — Foreign roots",
+      "description": "Exercise a managed foreign root and independent repository, solver and lifecycle evidence for each initial distribution."
+    },
+    {
+      "title": "M3 — Catalog and routing",
+      "description": "Show explicit and native-first selection, compatible root reuse, dry runs and explanations when no safe routing exists."
+    },
+    {
+      "title": "M4 — Exports and ownership",
+      "description": "Verify qualified aliases and desktop launchers, collision handling, shared intent and removal without losing native or user-owned entries."
+    },
+    {
+      "title": "M5 — Transactions and recovery",
+      "description": "Demonstrate durable per-root receipts, interruption recovery, repair and tested checkpoints with explicit data exclusions."
+    },
+    {
+      "title": "M6 — Profile requests and portability",
+      "description": "Verify versioned intents, environment manifests, package locks and honest offline readiness, including unavailable artifacts."
+    },
+    {
+      "title": "M7 — Additional backends",
+      "description": "Expand one backend at a time with independent lifecycle, provenance, licensing and recovery decisions."
+    },
+    {
+      "title": "M8 — Desktop and headless reliability",
+      "description": "Measure real workloads and verify desktop, service, hardware and no-display paths on named targets."
+    },
+    {
+      "title": "M9 — Managed deployments",
+      "description": "Assess signed policy, curated snapshots, private mirrors, staged operations, repair and support on a controlled deployment."
+    }
+  ],
+  "statuses": [
+    "Backlog",
+    "Ready",
+    "In Progress",
+    "In Review",
+    "Blocked",
+    "Done"
+  ]
+}

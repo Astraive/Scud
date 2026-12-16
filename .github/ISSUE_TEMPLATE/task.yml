@@ -1,0 +1,35 @@
+name: "Scoped delivery task"
+description: "Track a bounded Scud implementation, documentation or integration outcome."
+labels: ["kind:task","type:task"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is a public issue. Omit personal data and credentials. For vulnerabilities, follow the [security policy](https://github.com/Astraive/Scud/blob/main/SECURITY.md) instead."
+  - type: textarea
+    id: outcome
+    attributes:
+      label: "Outcome and exclusions"
+      description: "State one deliverable and the boundaries that must remain unchanged."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: "Planning context"
+      description: "List the source heading and revision, proposed parent, milestone, platform and known blockers. Mark unknowns explicitly."
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: "Acceptance and verification"
+      description: "Number the criteria. Include expected observations, target, cleanup and evidence location."
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: "Compatibility and recovery"
+      description: "State the affected interfaces, data or exports. Explain any recovery limits or why this is not applicable."
+    validations:
+      required: true

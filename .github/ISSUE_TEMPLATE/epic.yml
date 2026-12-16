@@ -1,0 +1,35 @@
+name: "Workstream epic"
+description: "Group independent outcomes around a Scud invariant."
+labels: ["kind:epic","type:epic"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is a public issue. Omit personal data and credentials. For vulnerabilities, follow the [security policy](https://github.com/Astraive/Scud/blob/main/SECURITY.md) instead."
+  - type: textarea
+    id: scope
+    attributes:
+      label: "Outcome and ownership"
+      description: "Identify the roadmap, invariant, owning area, phase, supported targets and exclusions."
+    validations:
+      required: true
+  - type: textarea
+    id: children
+    attributes:
+      label: "Child outcomes"
+      description: "List independently verifiable outcomes. Link actual issue numbers only when known."
+    validations:
+      required: true
+  - type: textarea
+    id: prerequisites
+    attributes:
+      label: "Prerequisites and consumers"
+      description: "Separate hard requirements from related work. State the evidence consumers need."
+    validations:
+      required: true
+  - type: textarea
+    id: exit
+    attributes:
+      label: "Integrated exit evidence"
+      description: "Describe the end-to-end result, expected evidence and gate. Cite the governing architecture section and revision."
+    validations:
+      required: true

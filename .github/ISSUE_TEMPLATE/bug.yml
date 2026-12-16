@@ -1,0 +1,35 @@
+name: "Package or runtime bug"
+description: "Report a reproducible deviation from implemented Scud behavior."
+labels: ["kind:task","type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is a public issue. Omit personal data and credentials. For vulnerabilities, follow the [security policy](https://github.com/Astraive/Scud/blob/main/SECURITY.md) instead."
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Expected and actual behavior"
+      description: "Describe the intended outcome and the observed difference. Include the Scud revision or version."
+    validations:
+      required: true
+  - type: textarea
+    id: target
+    attributes:
+      label: "Affected target"
+      description: "Identify the host, architecture, backend and any separate root and release. Do not include personal paths."
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: "Minimal reproduction"
+      description: "Give a safe example, the initial state, steps and observed package or export changes. Use synthetic data."
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "Evidence and regression check"
+      description: "What should remain unchanged? Add sanitized output or screenshots and a way to confirm the fix, if known."
+    validations:
+      required: false
