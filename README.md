@@ -45,15 +45,15 @@ Ferox calls Scud for profile package transactions and coordinates system snapsho
 
 ## Engineering specifications
 
-[Environment architecture](Docs/Architecture/EnvironmentArchitecture.md) — Environment and execution architecture: 20 sections, 6,333 words, 7 Mermaid diagrams.
+[Environment architecture](docs/architecture/environment-architecture.md) — Environment and execution architecture: 20 sections, 6,333 words, 7 Mermaid diagrams.
 
-[Package management architecture](Docs/Architecture/PackageManagementArchitecture.md) — Universal package management architecture: 24 sections, 9,083 words, 9 Mermaid diagrams.
+[Package management architecture](docs/architecture/package-management-architecture.md) — Universal package management architecture: 24 sections, 9,083 words, 9 Mermaid diagrams.
 
 Both specifications are proposed implementation designs. The central invariant is one native package authority per root, with foreign applications retaining their own compatible userlands.
 
 ## Repository Guide
 
-- [Documentation index](Docs/README.md)
+- [Documentation index](docs/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Support](SUPPORT.md)
 - [Security policy](SECURITY.md)

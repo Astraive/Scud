@@ -8,7 +8,7 @@
 
 Scud is Ferox's default package orchestration engine. It provides a consistent package-management experience across native Arch-compatible packages, Ubuntu, Debian, Kali, Fedora and other Linux ecosystems, without requiring incompatible package managers to share one root. This document is an engineering design, not a claim that Scud exists or that every listed backend is already supported. All Scud commands are illustrative until the CLI contract is implemented and tested.
 
-**Companion:** [Environment architecture](EnvironmentArchitecture.md) · [Scud project](https://github.com/Astraive/Scud) · [Ferox project and vision](https://github.com/Astraive/Ferox) · [Glint project](https://github.com/Astraive/Glint)
+**Companion:** [Environment architecture](environment-architecture.md) · [Scud project](https://github.com/Astraive/Scud) · [Ferox project and vision](https://github.com/Astraive/Ferox) · [Glint project](https://github.com/Astraive/Glint)
 
 ## Contents
 
@@ -72,7 +72,7 @@ Scud is a separate Rust project with independent releases. It should be usable o
 - No forced containers for host-native applications, no mandatory account/telemetry, no global PATH/LD_LIBRARY_PATH tricks, no silent privilege escalations.
 - Do not claim universal package compatibility. Distinguish searchable, installable, verified runnable and unsupported packages.
 - All mutations have a preview, authorization, durable state and a repair/recovery strategy appropriate to their backend.
-- Foreign package execution policy is specified in [Environment architecture](EnvironmentArchitecture.md); a package and its runtime are distinct concepts.
+- Foreign package execution policy is specified in [Environment architecture](environment-architecture.md); a package and its runtime are distinct concepts.
 
 ## 2. System architecture
 
@@ -465,7 +465,7 @@ Scud resolves the selected supported Fedora release and creates or reuses its DN
 
 ### E. Foreign application launching
 
-After a successful install, Scud can generate a validated export to a native command or desktop launcher. A shell wrapper conceptually uses `scud exec <environment> -- /usr/bin/<app> "$@"`. Real exports bind stable environment IDs, validated entrypoints and current committed generation. Do not overwrite existing commands. Application execution, permissions, mounts, GPU and XDG details are in [Environment architecture](EnvironmentArchitecture.md).
+After a successful install, Scud can generate a validated export to a native command or desktop launcher. A shell wrapper conceptually uses `scud exec <environment> -- /usr/bin/<app> "$@"`. Real exports bind stable environment IDs, validated entrypoints and current committed generation. Do not overwrite existing commands. Application execution, permissions, mounts, GPU and XDG details are in [Environment architecture](environment-architecture.md).
 
 ```text
 Native Git  -> /usr/bin/git -> host libraries -> Linux kernel
@@ -633,7 +633,7 @@ flowchart LR
 
 User-scope foreign packages should install with rootless execution where feasible. Administrative privileges inside a rootless namespace are not host root. Native host modifications require explicit authorization and use a minimal typed executor; no arbitrary shell or arbitrary host path through IPC. Validate environment ownership and target roots, prevent symlink/path races, use bounded input sizes, structured subprocess args and allowlisted environment variables. Avoid leaking credentials, keys or tokens through logs or exported manifests. Host service installation remains opt-in. Privileged native package scripts inherently carry host trust, so only run them under the approved native package policy.
 
-For high-risk binaries and malware analysis, use dedicated VM isolation with restricted sharing/network controls. Shared-kernel roots, especially trusted desktop integration with home and display access, are not equivalent to VMs. Refer to [Environment architecture](EnvironmentArchitecture.md) for threat model and runtime permission classes.
+For high-risk binaries and malware analysis, use dedicated VM isolation with restricted sharing/network controls. Shared-kernel roots, especially trusted desktop integration with home and display access, are not equivalent to VMs. Refer to [Environment architecture](environment-architecture.md) for threat model and runtime permission classes.
 
 ### Security maintenance and audit
 
