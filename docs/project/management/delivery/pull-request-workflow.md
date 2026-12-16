@@ -5,7 +5,7 @@ Start from [CONTRIBUTING.md](../../../../CONTRIBUTING.md) and the [naming conven
 ## Branch and link
 
 1. Confirm the issue, intended outcome, assigned phase and current `main` revision. If the work is a documentation correction, name the source heading and the reason.
-2. Use `codex/<kebab-case-topic>` for an automation-assisted branch. Keep commits reviewable and use `type(scope) : message`, for example `docs(planning) : define the feasibility evidence matrix`.
+2. Use `codex/<kebab-case-topic>` for an automation-assisted branch. Keep commits reviewable and use `type(scope): message`, for example `docs(planning): define the feasibility evidence matrix`. Append an optional `[TICKET-ID]` only for ticket work. Do not include coauthor trailers.
 3. Open a non-draft PR to `main` when the outcome is reviewable. Link the actual issue using `Refs #<number>` and include its stable ID. Do not use a closing keyword when verification remains, the PR is partial, or the issue is a roadmap, epic or gate.
 4. Describe what changed, what did not, evidence, checks not run, and compatibility or recovery effects. Never include personal paths, credentials or undisclosed vulnerability details.
 
