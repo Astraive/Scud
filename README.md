@@ -54,6 +54,7 @@ Both specifications are proposed implementation designs. The central invariant i
 ## Repository Guide
 
 - [Documentation index](docs/README.md)
+- [Project management](docs/project/management/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Support](SUPPORT.md)
 - [Security policy](SECURITY.md)

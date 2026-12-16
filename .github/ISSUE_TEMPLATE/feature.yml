@@ -1,0 +1,35 @@
+name: "Package or environment capability"
+description: "Propose a specific Scud workflow with a testable boundary."
+labels: ["kind:task","type:feature"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is a public issue. Omit personal data and credentials. For vulnerabilities, follow the [security policy](https://github.com/Astraive/Scud/blob/main/SECURITY.md) instead."
+  - type: textarea
+    id: need
+    attributes:
+      label: "User outcome"
+      description: "Describe one package, environment or CLI outcome and why the current workflow does not meet it."
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: "Scope and target"
+      description: "Which sources, roots, users and backends are involved? Name what is out of scope."
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "Acceptance criteria"
+      description: "Give observable examples, including one case that should be refused or leave state unchanged."
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: "Prior work and prerequisites"
+      description: "Link any applicable specification section, previous decision and required contract."
+    validations:
+      required: false

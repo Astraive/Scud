@@ -1,0 +1,35 @@
+name: "Feasibility or design research"
+description: "Investigate a bounded package or runtime question without claiming product support."
+labels: ["kind:task","type:research"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is a public issue. Omit personal data and credentials. For vulnerabilities, follow the [security policy](https://github.com/Astraive/Scud/blob/main/SECURITY.md) instead."
+  - type: textarea
+    id: question
+    attributes:
+      label: "Question and decision"
+      description: "State the uncertainty, decision needed, time or effort limit and relevant source heading."
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: "Target and comparisons"
+      description: "Identify baseline, candidate, test scope, prerequisites and explicit exclusions."
+    validations:
+      required: true
+  - type: textarea
+    id: proof
+    attributes:
+      label: "Evidence and stopping rule"
+      description: "Describe what to observe, what must remain unchanged, cleanup and how negative or missing results affect the decision."
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: "Related work"
+      description: "Link any parent, milestone and dependencies. Do not include private infrastructure links."
+    validations:
+      required: false

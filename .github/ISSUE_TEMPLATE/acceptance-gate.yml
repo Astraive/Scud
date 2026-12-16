@@ -1,0 +1,35 @@
+name: "Milestone acceptance gate"
+description: "Review evidence and record a scoped pass or no-go decision."
+labels: ["kind:gate","type:test"]
+body:
+  - type: markdown
+    attributes:
+      value: "This is a public issue. Omit personal data and credentials. For vulnerabilities, follow the [security policy](https://github.com/Astraive/Scud/blob/main/SECURITY.md) instead."
+  - type: textarea
+    id: phase
+    attributes:
+      label: "Milestone and decision boundary"
+      description: "Give the phase, named targets, proposed support scope and exclusions."
+    validations:
+      required: true
+  - type: textarea
+    id: entry
+    attributes:
+      label: "Entry conditions"
+      description: "Link prerequisite issues and identify the exact receipts required. Note missing observations."
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: "Acceptance matrix"
+      description: "List each required observation with revision, test environment, expected result, evidence and Pass, Fail or Not run."
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: "Decision and reviewer"
+      description: "Use Pending until reviewed. Record the reviewer, date, decision, unresolved risks and required retest. Never infer acceptance from a merge."
+    validations:
+      required: true
