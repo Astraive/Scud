@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+set -eu
+exec sh .githooks/run-check.sh scripts/check-conventions.py --message-file "$1"
