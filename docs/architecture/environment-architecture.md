@@ -8,7 +8,7 @@
 
 This document specifies how Ferox can run software packaged for Ubuntu, Debian, Kali, Fedora, Arch and other Linux distributions without making their package managers compete over the same root filesystem. It records the architecture discussed in the Codz project, plus recommended implementation details that require validation. No Scud commands or performance claims in this document represent an already implemented product.
 
-**Companion:** [Package management architecture](PackageManagementArchitecture.md) · [Scud project](https://github.com/Astraive/Scud) · [Ferox project and vision](https://github.com/Astraive/Ferox) · [Glint project](https://github.com/Astraive/Glint)
+**Companion:** [Package management architecture](package-management-architecture.md) · [Scud project](https://github.com/Astraive/Scud) · [Ferox project and vision](https://github.com/Astraive/Ferox) · [Glint project](https://github.com/Astraive/Glint)
 
 ## Contents
 
