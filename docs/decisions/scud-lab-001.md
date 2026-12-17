@@ -24,4 +24,20 @@ These are **candidate Arch package versions**, not measurements from a running V
 4. **Run boundary:** CLI and GUI need separate run IDs and test-owned exports. Neither may inherit a personal session. The GUI also needs an approved display session. Distrobox desktop and home integration share resources; they are not isolation guarantees. Record guest release and dpkg inventory before and after APT. Compare the host inventory and native command again after the operation and after removing only run-owned resources. See the [M0 criteria](../project/management/delivery/acceptance-gates.md#m0-separate-inventories-and-transparent-launch).
 5. **Review:** Record the approved host and guest digests, actual tools, named operator, cutoff, reset point, sharing policy, reviewer, date and authorization scope before running. A tag alone, platform mismatch, unavailable artifact, digest mismatch or unreviewed target blocks **both** experiments. Retain an earlier decision if a later review supersedes it.
 
-The pair and baseline owner are **pending approval**: no authorization for the operator, test window or image pair is recorded here. A measured cutoff, inventory and post-tool reset ID are **not available** because the proposed VM has not been prepared for these tests. The [identity receipt](../../tests/receipts/scud-lab-001.md) proves only what was resolved. Selection does not permit setup, guest execution or gate closure.
+On 2026-12-16 UTC, the pair and baseline owner were **pending approval**: no authorization for the operator, test window or image pair was recorded. A measured cutoff, inventory and post-tool reset ID were **not available** at that point. The [identity receipt](../../tests/receipts/scud-lab-001.md) proves only what was resolved. Selection does not permit setup, guest execution or gate closure.
+
+## 2026-12-17 UTC: preparation checkpoint, not run approval
+
+The Arch image signature was verified against the independently obtained [Arch Boxes release key](https://gitlab.archlinux.org/archlinux/arch-boxes), and the named Ubuntu amd64 index, child manifest, configuration and layer matched the official registry digests. The OCI image was not executed and no publisher signature is claimed for it; signed Ubuntu APT metadata is a separate trust check.
+
+| Prepared Arch baseline | Measured value |
+| --- | --- |
+| Baseline owner | Scud disposable lab setup operator (Sol 6.2 High); the operator and independent reviewer for either M0 run are not yet assigned here. |
+| Native inventory | 185 pre-tool packages + 83 signature-verified additions from the 2026-12-15 Arch Linux Archive = 268; no upgrades or removals. |
+| Tool and kernel versions | pacman `7.1.0.r9.g54d9411-4`, Podman `6.2.1-1`, Distrobox `1.8.2.6-1`, crun `1.31-1`, Linux `7.3.8.arch1-1`, Xorg `21.1.26-1`. These are package measurements, not rootless runtime checks. |
+| Tool-preparation cutoff and inventory | `2026-12-17T07:21:21Z`; sorted post-tool inventory SHA-256 `f66e870f5687fd93d046f7371d922320f194eada533277c521c7249992edaccb`. |
+| Reset reference | Read-only post-tool QCOW2 SHA-256 `96c712376d54ea42adced4082a13154e172b8460307cc52206a365a8e157f37e`, distinct from the vendor image and both diagnostic children. Verify the backing chain and reproduce the inventory on a fresh child before use. |
+
+A synthetic non-root account mapped a real **native** X11 window in a direct-shell diagnostic. The subsequent unmasked stock-init VGA-only diagnostic did not reach a managed login or X11 session. A working display path is not rootless Podman, a Distrobox GUI application, or an M0 pass.
+
+Signed offline Ubuntu APT media is a **candidate** only. Normal Distrobox bootstrap uses APT; first review file-only sources and reproduce dependency selection with Ubuntu APT `2.8.4ubuntu0.1` in the exact guest. Capture the guest baseline (G0) after normal bootstrap and before either app. The [preparation receipt](../../tests/receipts/scud-lab-001.md#2026-12-17-utc-preparation-observations) separates measured checkpoints, diagnostic observations and checks still blocked. A supported normal session, rootless checks and independently approved CLI and GUI windows are still required. The pinning and tag-only refusal rules above are unchanged.
