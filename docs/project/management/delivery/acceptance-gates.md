@@ -16,6 +16,8 @@ The [existing-tool proof](../../../architecture/environment-architecture.md#16-p
 
 Take the host baseline **after** preparing the test tools and **before** exercising the guest. Otherwise normal setup changes can be mistaken for package leakage. Keep CLI and GUI results separate. GPU acceleration, other architectures and other distributions need their own evidence.
 
+Use the [per-run stop and evidence procedure](m0-run-stop-and-evidence.md) to record the CLI and GUI results separately.
+
 ## Record the decision
 
 - Identify the gate, date of observation, reviewer, exact commit or tool versions, target tuple and evidence links. Distinguish independent review from self-review.
