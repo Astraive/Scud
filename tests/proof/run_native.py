@@ -128,13 +128,17 @@ def after_power_cut(guest, plan, baseline):
     receipt = history[-1]
     expect(receipt["plan"]["id"] == plan and receipt["outcome"] is None and receipt["completion"] is None,
            "after the power cut the record names the plan and no result")
-    held = guest.scud("install jq --wait 1")
-    expect((held["exit"], held["code"]) == (7, "backend-busy"), "pacman's lock survived, and Scud respects it")
-    expect(guest.scud("reconcile")["code"] == "backend-busy", "nothing is decided while it exists")
-    guest.operator("sudo rm /var/lib/pacman/db.lck /etc/pacman.d/hooks/slow.hook")
+    # pacman does not synchronize its lock file, so whether it is still there is left to chance.
+    # The Arch root checks the case with a lock every time.
+    locked = guest.operator("test -e /var/lib/pacman/db.lck && echo yes || echo no").strip() == "yes"
+    print(f"pacman's lock file survived the power cut: {locked}")
+    if locked:
+        expect(guest.scud("reconcile")["code"] == "backend-busy", "nothing is decided while the lock exists")
+        guest.operator("sudo rm /var/lib/pacman/db.lck")
+    guest.operator("sudo rm -f /etc/pacman.d/hooks/slow.hook")
     fresh = guest.scud("install jq")["payload"]["plan"]["id"]
     expect(guest.scud(f"install jq --plan {fresh}")["code"] == "operation-unresolved",
-           "after the administrator removed the lock, a new change still waits for the open one")
+           "a new change waits for the open one, with or without pacman's lock")
     [found] = guest.scud("reconcile")["payload"]["operations"]
     expect(found["outcome"]["state"] == "not-applied" and guest.packages() == baseline,
            "a look at the packages shows that nothing had changed")
