@@ -10,7 +10,7 @@
       "podman": "6.2.1-1",
       "distrobox": "1.8.2.6-1"
     },
-    "preparedInventorySha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    "preparedInventorySha256": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be"
   },
   "guest": {
     "image": "docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
