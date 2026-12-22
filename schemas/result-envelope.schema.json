@@ -10,7 +10,7 @@
     "schemaVersion": { "const": 1 },
     "operation": {
       "description": "Null when the command line was too malformed to name one.",
-      "enum": ["settings", "inventory", "search", "info", null]
+      "enum": ["settings", "inventory", "search", "info", "install", "remove", "history", "reconcile", null]
     },
     "status": {
       "enum": ["success", "unchanged", "rejected", "unauthorized", "verification-failed", "partial", "failed"]
@@ -19,10 +19,12 @@
       "description": "Null when the operation has no target or failed before one was resolved.",
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/target" }]
     },
-    "payload": { "description": "Null when the operation failed, except for the last known inventory." },
+    "payload": {
+      "description": "Null when the operation failed, except for the last known inventory, the plan that counts now after a refused change, and the receipt of a change that was started."
+    },
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
-  "if": { "properties": { "status": { "const": "success" } } },
+  "if": { "properties": { "status": { "enum": ["success", "unchanged"] } } },
   "then": {
     "oneOf": [
       {
@@ -55,6 +57,20 @@
           "target": { "type": "null" },
           "payload": { "$ref": "#/$defs/settingsPayload" }
         }
+      },
+      {
+        "properties": {
+          "operation": { "enum": ["install", "remove"] },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "oneOf": [{ "$ref": "#/$defs/planPayload" }, { "$ref": "#/$defs/receiptPayload" }] }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "enum": ["history", "reconcile"] },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/historyPayload" }
+        }
       }
     ]
   },
@@ -66,7 +82,10 @@
           {
             "allOf": [{ "$ref": "#/$defs/inventoryPayload" }],
             "properties": { "current": { "const": false } }
-          }
+          },
+          { "$ref": "#/$defs/planPayload" },
+          { "$ref": "#/$defs/receiptPayload" },
+          { "$ref": "#/$defs/historyPayload" }
         ]
       },
       "diagnostics": {
@@ -206,7 +225,7 @@
             "required": ["ownership"],
             "properties": {
               "ownership": {
-                "description": "Unmanaged: no request made through Scud covers the package, so Scud never removes it on its own.",
+                "description": "Unmanaged: Scud keeps no lasting request for the package, so it never removes it on its own.",
                 "enum": ["unmanaged"]
               }
             },
@@ -222,7 +241,10 @@
             "required": ["kind", "cause", "before", "after"],
             "properties": {
               "kind": { "enum": ["added", "changed", "removed"] },
-              "cause": { "enum": ["external"] },
+              "cause": {
+                "description": "Operation: an operation of Scud made exactly this change.",
+                "enum": ["external", "operation"]
+              },
               "before": { "$ref": "#/$defs/changedPackage" },
               "after": { "$ref": "#/$defs/changedPackage" }
             }
@@ -327,6 +349,265 @@
           ]
         }
       }
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "planId": {
+      "description": "Names everything that an approval covers. The parts before the last SHA-256 only tell which input changed.",
+      "type": "string",
+      "pattern": "^1(-[0-9a-f]{8}){3}-[0-9a-f]{64}$"
+    },
+    "installReason": { "enum": ["explicit", "dependency", "unknown"] },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effect", "cause", "name", "arch", "beforeVersionRaw", "afterVersionRaw", "reason", "artifact"],
+      "properties": {
+        "effect": { "enum": ["install", "upgrade", "downgrade", "remove"] },
+        "cause": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind"],
+              "properties": { "kind": { "enum": ["requested", "dependency"] } }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "name"],
+              "properties": { "kind": { "const": "replaced-by" }, "name": { "type": "string" } }
+            }
+          ]
+        },
+        "name": { "type": "string" },
+        "arch": { "type": "string" },
+        "beforeVersionRaw": { "type": ["string", "null"] },
+        "afterVersionRaw": { "type": ["string", "null"] },
+        "reason": {
+          "description": "The native reason afterwards, or the last one of a removed package.",
+          "$ref": "#/$defs/installReason"
+        },
+        "artifact": {
+          "description": "The one file that may be installed. Null for a removal.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sourceId", "repository", "fileName", "sha256"],
+              "properties": {
+                "sourceId": { "$ref": "#/$defs/id" },
+                "repository": { "type": "string" },
+                "fileName": { "type": "string" },
+                "sha256": { "$ref": "#/$defs/sha256" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "change", "package", "target", "policy", "inputs", "nothingToDo", "actions", "trust", "blockers",
+        "requiresRoot", "impact", "leftovers"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/planId" },
+        "change": { "enum": ["install", "remove"] },
+        "package": { "description": "The package as it was asked for.", "type": "string" },
+        "target": { "$ref": "#/$defs/target" },
+        "policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["revision", "sources"],
+          "properties": {
+            "revision": { "type": "integer", "minimum": 1 },
+            "sources": { "type": "array", "items": { "$ref": "#/$defs/id" } }
+          }
+        },
+        "inputs": {
+          "description": "Everything that the native answer depends on.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["authority", "installed", "packageLists"],
+          "properties": {
+            "authority": { "type": "object", "additionalProperties": { "type": "string" } },
+            "installed": { "$ref": "#/$defs/sha256" },
+            "packageLists": { "type": "object", "additionalProperties": { "$ref": "#/$defs/sha256" } }
+          }
+        },
+        "nothingToDo": { "type": "boolean" },
+        "actions": {
+          "description": "Exactly what the native solver selected. Empty while it could not finish.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/action" }
+        },
+        "trust": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["repository", "checks", "signatureRequired"],
+            "properties": {
+              "repository": { "type": "string" },
+              "checks": { "type": "array", "items": { "type": "string" } },
+              "signatureRequired": { "type": "boolean" }
+            }
+          }
+        },
+        "blockers": {
+          "description": "What has to be settled before the plan can be applied.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "message"],
+            "properties": {
+              "code": {
+                "enum": [
+                  "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
+                  "partial-upgrade", "unsigned-source"
+                ]
+              },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "requiresRoot": { "type": "boolean" },
+        "impact": {
+          "description": "Costs, which an approval does not cover. Null always means unknown.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["downloadBytes", "cached", "installedChangeRaw", "services", "restartRequired"],
+          "properties": {
+            "downloadBytes": { "type": ["integer", "null"], "minimum": 0 },
+            "cached": { "type": "array", "items": { "type": "string" } },
+            "installedChangeRaw": { "type": ["string", "null"] },
+            "services": { "type": ["array", "null"], "items": { "type": "string" } },
+            "restartRequired": { "type": ["boolean", "null"] }
+          }
+        },
+        "leftovers": {
+          "description": "What a removal leaves behind. Information only: an approval does not include it.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["unneeded", "keptConfiguration"],
+              "properties": {
+                "unneeded": { "type": ["array", "null"], "items": { "type": "string" } },
+                "keptConfiguration": { "type": ["array", "null"], "items": { "type": "string" } }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operationId", "plan", "approval", "evidence", "startedAt", "completion", "outcome"],
+      "properties": {
+        "operationId": {
+          "description": "Null when nothing had to change and nothing was recorded.",
+          "type": ["string", "null"]
+        },
+        "plan": { "$ref": "#/$defs/plan" },
+        "approval": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["plan", "actorUid", "method", "approvedAt"],
+              "properties": {
+                "plan": { "$ref": "#/$defs/planId" },
+                "actorUid": { "type": "integer", "minimum": 0 },
+                "method": { "enum": ["prompt", "plan-id"] },
+                "approvedAt": { "$ref": "#/$defs/time" }
+              }
+            }
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fileName", "sha256", "signature"],
+            "properties": {
+              "fileName": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" },
+              "signature": { "enum": ["trusted", "missing"] }
+            }
+          }
+        },
+        "startedAt": { "$ref": "#/$defs/time" },
+        "completion": {
+          "description": "What the native package manager reported. It proves nothing by itself. Null before it reported.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["succeeded", "messages"],
+              "properties": {
+                "succeeded": { "type": "boolean" },
+                "messages": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          ]
+        },
+        "outcome": {
+          "description": "What was found afterwards. Null means that nobody knows yet whether anything changed.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "observedAt", "changes", "problems"],
+              "properties": {
+                "state": { "enum": ["succeeded", "unchanged", "not-applied", "needs-repair"] },
+                "observedAt": { "$ref": "#/$defs/time" },
+                "changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["before", "after"],
+                    "properties": {
+                      "before": { "$ref": "#/$defs/changedPackage" },
+                      "after": { "$ref": "#/$defs/changedPackage" }
+                    }
+                  }
+                },
+                "problems": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "planPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["plan"],
+      "properties": { "plan": { "$ref": "#/$defs/plan" } }
+    },
+    "receiptPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["receipt"],
+      "properties": { "receipt": { "$ref": "#/$defs/receipt" } }
+    },
+    "historyPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operations"],
+      "properties": { "operations": { "type": "array", "items": { "$ref": "#/$defs/receipt" } } }
     }
   }
 }

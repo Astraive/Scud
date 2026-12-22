@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
@@ -42,8 +42,48 @@ pub struct ObservedPackage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ownership {
-    /// No request made through Scud covers it. Scud never removes such a package on its own.
+    /// Scud keeps no lasting request for it, so it never removes it on its own. This is so for
+    /// packages that Scud installed too.
     Unmanaged,
+}
+
+/// One package that is not the same in two inventories.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Difference {
+    /// `None` when only the second inventory has it.
+    pub before: Option<InstalledPackage>,
+    /// `None` when only the first inventory has it.
+    pub after: Option<InstalledPackage>,
+}
+
+/// Compares two inventories. A package keeps its identity, its name and architecture, when its
+/// version or install reason changes. New and changed packages come first, then removed ones.
+pub fn differences(before: &[InstalledPackage], after: &[InstalledPackage]) -> Vec<Difference> {
+    fn identity(package: &InstalledPackage) -> (&str, &str) {
+        (&package.name, &package.arch)
+    }
+    let mut gone: BTreeMap<_, _> = before
+        .iter()
+        .map(|package| (identity(package), package))
+        .collect();
+    let mut sorted: Vec<_> = after.iter().collect();
+    sorted.sort();
+    let mut found: Vec<_> = sorted
+        .into_iter()
+        .filter_map(|package| {
+            let before = gone.remove(&identity(package));
+            (before != Some(package)).then(|| Difference {
+                before: before.cloned(),
+                after: Some(package.clone()),
+            })
+        })
+        .collect();
+    found.extend(gone.into_values().map(|package| Difference {
+        before: Some(package.clone()),
+        after: None,
+    }));
+    found
 }
 
 /// One package that differs between two generations.
@@ -81,4 +121,6 @@ impl fmt::Display for ChangeKind {
 pub enum ChangeCause {
     /// Something other than Scud changed the package. No request is created or dropped for it.
     External,
+    /// An operation of Scud made exactly this change.
+    Operation,
 }
