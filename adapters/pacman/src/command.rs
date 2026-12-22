@@ -86,7 +86,8 @@ impl Programs {
         }
     }
 
-    fn command(&self, program: &str) -> Command {
+    /// One of pacman's programs, in the environment that all of them get.
+    pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(self.directory.join(program));
         command
             .env_clear()
