@@ -46,7 +46,7 @@ class Observations(unittest.TestCase):
         attempts = [
             '12 openat(AT_FDCWD, "/var/lib/pacman/db.lck", O_WRONLY|O_CREAT|O_EXCL, 000) = -1 EACCES',
             '12 mkdir("/var/lib/pacman/local/", 0755) = 0',
-            "12 socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) = 5",
+            "12 connect(5, {sa_family=AF_INET, sin_port=htons(443)}, 16) = -1 ENETUNREACH",
         ]
         self.assertEqual(arch_root.writes("\n".join(reads + attempts)), attempts)
 
