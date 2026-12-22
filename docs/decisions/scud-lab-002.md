@@ -1,0 +1,24 @@
+# SCUD-LAB-002: data-sharing boundary of the M0 proof
+
+**Boundary for the harness. The target pair is still [proposed](scud-lab-001-approval.md).** [Issue #11](https://github.com/Astraive/Scud/issues/11). The virtual machine is the boundary. Inside it, Distrobox shares the host session and home with the guest on purpose, so nothing between that host and that guest counts as isolation.
+
+The two allocation manifests are [allocation-cli.json](../../tests/proof/allocation-cli.json) and [allocation-gui.json](../../tests/proof/allocation-gui.json). The CLI one is used by the harness. The graphical one is planned; no graphical run exists.
+
+| Resource | CLI run | Graphical run |
+| --- | --- | --- |
+| Home | `/home/scudlab`, synthetic, created with the disposable machine | The same rule, in its own machine |
+| Runtime directory | `/run/user/1100` of that account | The same |
+| Host root and devices | `/`, `/dev`, `/sys`, `/tmp` and the host's name files, as Distrobox mounts them. Reached with the test account's rights only. | The same |
+| Display | **None.** The run stops if a display variable or X11 socket exists. | A dedicated X11 server inside the disposable machine, never a personal session. It needs its own approval. |
+| Installer permission | A separate operator account may use `sudo`, and only before the cutoff. The test account has none. APT is root only inside the rootless guest. | The same |
+| Test-owned resources | Container, guest image, launcher, disposable marker | Container, guest image, desktop entry, disposable marker |
+| Teardown owner | The run that created them, under [its own identity](scud-lab-004.md) | The same |
+
+## Rules
+
+1. Only the graphical run may request a display session, and it must name one.
+2. Any home other than the synthetic one disqualifies the target. The check compares declared and mounted paths. It never opens a home to look for personal data.
+3. A path that the created container mounts but the manifest does not declare stops the run before the guest installs anything for the proof.
+4. `distrobox create` writes a desktop entry and an icon by default. The CLI run turns that off with `--no-entry`, because launchers belong to the graphical run.
+
+`allocation_problems` in [evidence.py](../../tests/proof/evidence.py) applies rules 1 to 3. The [receipt](../../tests/receipts/scud-lab-002.md) has the observations.
