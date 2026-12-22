@@ -21,7 +21,7 @@ import evidence
 HERE = Path(__file__).resolve().parent
 ISSUE = "https://api.github.com/repos/Astraive/Scud/issues/10"
 SSH_PORT = 10022
-HOME = "/home/scudlab"
+HOME = evidence.TEST_HOME
 ALIAS = "ubuntu-jq"
 LAUNCHER = f"{HOME}/.local/bin/{ALIAS}"
 PRESERVED = f"{HOME}/scud-lab-preserved"
@@ -398,7 +398,7 @@ def main():
     target, target_id = json.loads(target_text), evidence.sha256(target_text)
     allocation = json.loads((HERE / "allocation-cli.json").read_text())
     print(f"Target ID: {target_id}")
-    status = "rehearsal"
+    approval = {"status": "rehearsal", "baselineOwner": None}
     machine = None
     try:
         require(evidence.target_problems(target), "the target pins host and guest by digest")
@@ -406,7 +406,11 @@ def main():
         if args.approval:
             comment = json.loads(args.approval.read_text())
             require(evidence.approval_problems(comment, ISSUE, target_id), "the owner approved this target")
-            status = f"approved by {comment['user']['login']} in {comment['html_url']}"
+            approval = {
+                "status": "approved", "approvedBy": comment["user"]["login"], "approvedAt": comment["created_at"],
+                "approval": comment["html_url"],
+                "baselineOwner": evidence.approval_fields(comment)["Baseline owner"],
+            }
         vendor = args.host_image.resolve()
         require([] if file_sha256(vendor) == target["host"]["imageSha256"] else ["digest mismatch"], "the host image")
         vendor.chmod(0o444)
@@ -420,7 +424,7 @@ def main():
 
         overlay = args.work_dir / f"{args.run_id}.qcow2"
         run = {
-            "runId": args.run_id, "nickname": "m0-cli", "status": status, "targetId": target_id,
+            "runId": args.run_id, "nickname": "m0-cli", **approval, "targetId": target_id,
             "harnessRevision": os.environ["REVISION"], "resetSha256": prepared["resetSha256"],
             "overlayId": new_overlay(overlay, args.work_dir / "reset.qcow2"), "tools": prepared["tools"],
             "preparationCutoff": prepared["preparationCutoff"],
@@ -435,7 +439,7 @@ def main():
         overlay.unlink()
         require(evidence.discharge_problems(run, teardown), "this run's own teardown receipt discharges it")
         print("Run record:", json.dumps({"run": run, "observations": record, "teardown": teardown}, indent=2), sep="\n")
-        print(f"\nCLI proof finished. Status: {status}. The graphical run, the gate and any Scud command: Not run.")
+        print(f"\nCLI proof finished. Status: {approval['status']}. The graphical run, the gate and any Scud command: Not run.")
     except Stop as stop:
         print(f"STOP {stop}\nObservations after this point: Not run.", file=sys.stderr)
         serial = args.work_dir / "serial.log"

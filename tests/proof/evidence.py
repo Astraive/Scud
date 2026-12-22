@@ -5,6 +5,7 @@ import re
 
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PINNED_IMAGE = re.compile(r"[a-z0-9.-]+/[a-z0-9./_-]+@sha256:[0-9a-f]{64}")
+TEST_HOME = "/home/scudlab"
 IDENTITY = ("runId", "targetId", "harnessRevision", "resetSha256", "overlayId")
 
 
@@ -25,14 +26,20 @@ def target_problems(target):
     return problems
 
 
+def approval_fields(comment):
+    return dict(re.findall(r"^(Target ID|Scope|Baseline owner): *(.*?)[ \r]*$", comment["body"], re.M))
+
+
 def approval_problems(comment, issue_url, target_id):
     """Check a GitHub issue comment as the approval of exactly this target."""
     problems = []
+    fields = approval_fields(comment)
     if comment["issue_url"] != issue_url:
         problems.append("the comment is not on the target-selection issue")
     if comment["author_association"] not in ("OWNER", "MEMBER"):
         problems.append("the author does not own or belong to the organization")
-    fields = dict(re.findall(r"^(Target ID|Scope|Baseline owner): *(.*?)[ \r]*$", comment["body"], re.M))
+    if comment.get("performed_via_github_app"):
+        problems.append("an app posted the comment, not the person")
     if fields.get("Target ID") != target_id:
         problems.append("the comment does not name this target ID")
     if fields.get("Scope") != "CLI run only":
@@ -48,10 +55,10 @@ def allocation_problems(allocation, actual_mounts=()):
     Paths are compared as declared. The contents of a home are never opened.
     """
     problems = []
-    if allocation["testHome"] != "/home/scudlab":
+    if allocation["testHome"] != TEST_HOME:
         problems.append("the test home is not the synthetic home")
     for path in allocation["sharedPaths"]:
-        if path.startswith("/home") and path != "/home/scudlab":
+        if path.startswith("/home") and path != TEST_HOME:
             problems.append(f"a home that is not synthetic is shared: {path}")
     if (allocation["kind"] == "gui") != bool(allocation["displaySession"]):
         problems.append("only the graphical run may request a display session, and it must name one")

@@ -27,7 +27,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      WORK: ${{ github.workspace }}/../lab
       REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,13 +46,14 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends cloud-image-utils qemu-system-x86 qemu-utils
           # The runner user may not open /dev/kvm by default. This machine is thrown away after the job.
           sudo chmod 666 /dev/kvm
-          mkdir -p "$WORK/image"
+          mkdir -p "$RUNNER_TEMP/lab/image"
+          echo "WORK=$RUNNER_TEMP/lab" >> "$GITHUB_ENV"
 
       # Saves the mirror half a gigabyte per run. The image is verified again every time.
       - name: Restore the host image
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ github.workspace }}/../lab/image
+          path: ${{ runner.temp }}/lab/image
           key: m0-host-image-${{ hashFiles('tests/proof/target.json') }}
 
       - name: Fetch and verify the host image
