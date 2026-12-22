@@ -38,6 +38,8 @@ The Arch image signature was verified against the independently obtained [Arch B
 | Tool-preparation cutoff and inventory | `2026-12-17T07:21:21Z`; sorted post-tool inventory SHA-256 `f66e870f5687fd93d046f7371d922320f194eada533277c521c7249992edaccb`. |
 | Reset reference | Read-only post-tool QCOW2 SHA-256 `96c712376d54ea42adced4082a13154e172b8460307cc52206a365a8e157f37e`, distinct from the vendor image and both diagnostic children. Verify the backing chain and reproduce the inventory on a fresh child before use. |
 
+This baseline is **provisional**. Condition 2 is not met, because rootless Podman has not been verified in a normal session. Capture the cutoff, inventory and reset point again after any host change. The accountable baseline owner is also unconfirmed until the repository owner names one.
+
 A synthetic non-root account mapped a real **native** X11 window in a direct-shell diagnostic. The subsequent unmasked stock-init VGA-only diagnostic did not reach a managed login or X11 session. A working display path is not rootless Podman, a Distrobox GUI application, or an M0 pass.
 
 Signed offline Ubuntu APT media is a **candidate** only. Normal Distrobox bootstrap uses APT; first review file-only sources and reproduce dependency selection with Ubuntu APT `2.8.4ubuntu0.1` in the exact guest. Capture the guest baseline (G0) after normal bootstrap and before either app. The [preparation receipt](../../tests/receipts/scud-lab-001.md#2026-12-17-utc-preparation-observations) separates measured checkpoints, diagnostic observations and checks still blocked. A supported normal session, rootless checks and independently approved CLI and GUI windows are still required. The pinning and tag-only refusal rules above are unchanged.
