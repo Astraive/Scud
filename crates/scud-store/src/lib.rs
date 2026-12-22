@@ -9,4 +9,4 @@ mod format;
 mod store;
 
 pub use drift::reconcile;
-pub use store::{InventoryStore, StoreError};
+pub use store::{InventoryStore, Recorder, StoreError};

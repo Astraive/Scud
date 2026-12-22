@@ -550,6 +550,7 @@ dependencies = [
  "jsonschema",
  "scud-cli",
  "scud-core",
+ "scud-store",
  "serde",
  "serde_json",
  "tempfile",

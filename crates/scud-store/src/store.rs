@@ -33,6 +33,13 @@ pub struct InventoryStore {
     written_by: String,
 }
 
+/// The right to write the inventory of one environment, until it is dropped.
+pub struct Recorder<'s> {
+    store: &'s InventoryStore,
+    target: TargetIdentity,
+    _lock: File,
+}
+
 struct Stored {
     contents: Vec<u8>,
     document: Document,
@@ -53,14 +60,9 @@ impl InventoryStore {
         Ok(stored.map(|stored| stored.document.observation))
     }
 
-    /// Reconciles a complete read with the last observation and stores the result. The caller
-    /// must not pass a partial read: every package that is missing counts as removed.
-    pub fn record(
-        &self,
-        target: &TargetIdentity,
-        packages: Vec<InstalledPackage>,
-        now: Timestamp,
-    ) -> Result<Observation, StoreError> {
+    /// Waits until no other process records this environment. Take it before asking the backend:
+    /// a read that is older than the stored one would undo it and report changes that never were.
+    pub fn lock(&self, target: &TargetIdentity) -> Result<Recorder<'_>, StoreError> {
         let path = self.path(target);
         let at = |error| StoreError::Io {
             path: path.clone(),
@@ -72,33 +74,11 @@ impl InventoryStore {
         // Closing the file releases the lock, also after a crash.
         let lock = File::create(beside(&path, "lock")).map_err(at)?;
         lock.lock().map_err(at)?;
-
-        let stored = self.read(target)?;
-        let (mut previous, mut upgraded_from) = (None, None);
-        if let Some(Stored { contents, document }) = stored {
-            if document.format != FORMAT {
-                replace(&backup_path(&path, document.format), &contents).map_err(at)?;
-            }
-            (previous, upgraded_from) = (Some(document.observation), document.upgraded_from);
-        }
-        let observation = reconcile(previous, packages, now);
-        let duplicate = observation.packages.windows(2).any(|pair| {
-            let [one, other] = [&pair[0].package, &pair[1].package];
-            (&one.name, &one.arch) == (&other.name, &other.arch)
-        });
-        if duplicate {
-            return Err(StoreError::DuplicatePackage);
-        }
-        let document = Document {
-            format: FORMAT,
-            written_by: self.written_by.clone(),
+        Ok(Recorder {
+            store: self,
             target: target.clone(),
-            observation,
-            upgraded_from,
-        };
-        let contents = serde_json::to_vec(&document).map_err(|error| at(error.into()))?;
-        replace(&path, &contents).map_err(at)?;
-        Ok(document.observation)
+            _lock: lock,
+        })
     }
 
     fn path(&self, target: &TargetIdentity) -> PathBuf {
@@ -125,6 +105,48 @@ impl InventoryStore {
             Err(Unusable::Newer(found)) => Err(StoreError::NewerFormat { path, found }),
             Err(Unusable::Invalid(reason)) => Err(StoreError::Invalid { path, reason }),
         }
+    }
+}
+
+impl Recorder<'_> {
+    /// Reconciles a complete read with the last observation and stores the result. The read must
+    /// be newer than this lock and not partial: every package that is missing counts as removed.
+    pub fn record(
+        self,
+        packages: Vec<InstalledPackage>,
+        now: Timestamp,
+    ) -> Result<Observation, StoreError> {
+        let path = self.store.path(&self.target);
+        let at = |error| StoreError::Io {
+            path: path.clone(),
+            error,
+        };
+        let stored = self.store.read(&self.target)?;
+        let (mut previous, mut upgraded_from) = (None, None);
+        if let Some(Stored { contents, document }) = stored {
+            if document.format != FORMAT {
+                replace(&backup_path(&path, document.format), &contents).map_err(at)?;
+            }
+            (previous, upgraded_from) = (Some(document.observation), document.upgraded_from);
+        }
+        let observation = reconcile(previous, packages, now);
+        let duplicate = observation.packages.windows(2).any(|pair| {
+            let [one, other] = [&pair[0].package, &pair[1].package];
+            (&one.name, &one.arch) == (&other.name, &other.arch)
+        });
+        if duplicate {
+            return Err(StoreError::DuplicatePackage);
+        }
+        let document = Document {
+            format: FORMAT,
+            written_by: self.store.written_by.clone(),
+            target: self.target.clone(),
+            observation,
+            upgraded_from,
+        };
+        let contents = serde_json::to_vec(&document).map_err(|error| at(error.into()))?;
+        replace(&path, &contents).map_err(at)?;
+        Ok(document.observation)
     }
 }
 
