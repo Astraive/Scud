@@ -273,7 +273,10 @@ impl Backend for PacmanBackend {
             progress("Another program is changing the installed packages.");
             return Err(BackendFailure::Unavailable);
         }
-        let text = reply.complete(progress)?;
+        // The record itself has the reason `Unknown` then.
+        let text = reply
+            .ignoring("error: unknown install reason for package ")
+            .complete(progress)?;
         let packages = Record::parse_all(&text)?
             .iter()
             .map(|record| {
