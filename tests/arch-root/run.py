@@ -57,8 +57,8 @@ class Scud:
     def __init__(self, root):
         self.root = root
 
-    def run(self, *arguments):
-        done = enter(self.root, "/opt/scud", *arguments, "--json", check=False)
+    def run(self, *arguments, locale="C"):
+        done = enter(self.root, "env", f"LC_ALL={locale}", "/opt/scud", *arguments, "--json", check=False)
         result = json.loads(done.stdout)
         result["exit"] = done.returncode
         return result
@@ -101,6 +101,13 @@ def queries(root):
         names = enter(root, "pacman", option).stdout.split()
         expect(sorted(p["name"] for p in packages if p["reason"] == reason) == sorted(names),
                f"{len(names)} packages are {reason}, as in pacman {option}")
+    for command in (("search", "jq"), ("info", "extra/jq"), ("list",)):
+        translated = [scud.run(*command, locale=locale)["payload"] for locale in ("C", "de_DE.UTF-8")]
+        for payload in translated:
+            payload.pop("observedAt", None)
+        expect(translated[0] == translated[1], f"scud {command[0]} gives the same result in a German environment")
+    expect("Beschreibung" in enter(root, "env", "LC_ALL=de_DE.UTF-8", "pacman", "-Si", "jq").stdout,
+           "control: pacman itself translates in that environment")
     expect(fingerprint(root) == before, "every native file kept its contents and date")
 
     print(enter(root, "/opt/scud", "search", "oniguruma").stdout)
@@ -189,7 +196,18 @@ def drift(root):
            "it still shows the last generation, marked as not current")
     print("\n".join(enter(root, "/opt/scud", "list", check=False).stdout.splitlines()[:2]))
     expect((root / STATE).read_bytes() == record, "the record of the last observation is unchanged")
-    expect(not local.exists(), "no empty database was created")
+
+    def refused(claim):
+        before = fingerprint(root)
+        codes = {scud.run(*command)["diagnostics"][0]["code"]
+                 for command in (("search", "jq"), ("info", "jq"), ("list",))}
+        expect(codes == {"backend-unavailable"} and fingerprint(root) == before,
+               f"{claim}: search, info and list fail and write nothing of pacman's")
+
+    refused("no installed database")
+    local.mkdir()
+    refused("an empty installed database")
+    local.rmdir()
     done = show(root, "pacman", "-Qi")
     expect(local.exists() and not done.stdout, "control: pacman alone creates an empty database and lists nothing")
     shutil.rmtree(local)
