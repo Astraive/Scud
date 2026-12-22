@@ -250,12 +250,12 @@ def measure(root, probe):
     print("The same program on a machine without that libalpm:")
     outside = subprocess.run([str(root) + binary], text=True, capture_output=True, check=False)
     print(f"{outside.stderr}[exit {outside.returncode}]\n")
-    print("The binding for the previous libalpm, built against this one:")
+    print("The last binding for libalpm 15 only, built against this one:")
     enter(root, "sh", "-c", "cp -r /root/probe /root/older && cd /root/older && rm Cargo.lock "
-          "&& sed -i 's/=5.0.2/=4.0.4/' Cargo.toml && cargo fetch", network=True)
+          "&& sed -i 's/=5.0.2/=4.0.3/' Cargo.toml && cargo fetch", network=True)
     older = enter(root, "cargo", "build", "--offline", "--manifest-path", "/root/older/Cargo.toml", check=False)
     print("\n".join(older.stderr.splitlines()[-12:]) + f"\n[exit {older.returncode}]")
-    expect(older.returncode != 0, "a binding for another libalpm does not build")
+    expect("does not support libalpm v16.0.1" in older.stderr, "a binding for another libalpm refuses to build")
 
 
 def main():
