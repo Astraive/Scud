@@ -43,14 +43,37 @@ class Target(unittest.TestCase):
 
 class Approval(unittest.TestCase):
     URL = "https://api.github.com/repos/Astraive/Scud/issues/10"
+    MAIN = "refs/heads/main"
 
     def comment(self, **changes):
         body = "Target ID: {}\r\nScope: CLI run only\r\nBaseline owner: @someone\r\n".format("a" * 64)
         return {"issue_url": self.URL, "author_association": "MEMBER", "performed_via_github_app": None,
-                "body": body} | changes
+                "created_at": "2026-12-22T12:00:00Z", "updated_at": "2026-12-22T12:00:00Z", "body": body} | changes
+
+    def problems(self, comment, ref=MAIN):
+        return evidence.approval_problems(comment, self.URL, "a" * 64, ref)
 
     def test_a_member_comment_for_this_target_is_accepted(self):
-        self.assertEqual(evidence.approval_problems(self.comment(), self.URL, "a" * 64), [])
+        self.assertEqual(self.problems(self.comment()), [])
+
+    def test_an_edited_comment_is_refused(self):
+        # The author, association and app fields stay as they were when somebody else edits the text.
+        for changes in ({"updated_at": "2026-12-22T12:05:00Z"}, {"updated_at": None}, {"created_at": None}):
+            with self.subTest(changes=changes):
+                self.assertEqual(self.problems(self.comment(**changes)),
+                                 ["the comment was edited, or its times are missing"])
+
+    def test_an_approved_run_starts_from_main(self):
+        for ref in ("refs/heads/other", "refs/tags/main", None):
+            with self.subTest(ref=ref):
+                self.assertEqual(self.problems(self.comment(), ref), ["an approved run must start from main"])
+
+    def test_a_baseline_owner_is_a_login(self):
+        for name in ("<name>", "@<login>", "", "TBD", "none", "Some One", "@some one", "@-x"):
+            with self.subTest(name=name):
+                body = self.comment()["body"].replace("@someone", name)
+                self.assertEqual(self.problems(self.comment(body=body)),
+                                 ["the comment names no baseline owner by @login"])
 
     def test_anything_else_is_refused(self):
         body = self.comment()["body"]
@@ -60,12 +83,10 @@ class Approval(unittest.TestCase):
             {"performed_via_github_app": {"slug": "some-agent"}},
             {"body": body.replace("a" * 64, "b" * 64)},
             {"body": body.replace("CLI run only", "everything")},
-            {"body": body.replace("@someone", "<name>")},
-            {"body": body.replace("@someone", "")},
             {"body": "ok"},
         ):
             with self.subTest(changes=changes):
-                self.assertTrue(evidence.approval_problems(self.comment(**changes), self.URL, "a" * 64))
+                self.assertTrue(self.problems(self.comment(**changes)))
 
 
 class Allocation(unittest.TestCase):
@@ -81,8 +102,10 @@ class Allocation(unittest.TestCase):
 
     def test_an_ordinary_home_disqualifies_the_target(self):
         self.assertTrue(evidence.allocation_problems(CLI | {"testHome": "/home/person"}))
-        self.assertTrue(evidence.allocation_problems(CLI | {"sharedPaths": ["/home/person"]}))
-        self.assertTrue(evidence.allocation_problems(CLI | {"sharedPaths": ["/home"]}))
+        for path in ("/home/person", "/home", "/root", "/var/home/person", "/mnt/person", "/run/user/1000"):
+            with self.subTest(path=path):
+                self.assertEqual(evidence.allocation_problems(CLI | {"sharedPaths": [*CLI["sharedPaths"], path]}),
+                                 [f"neither the synthetic home nor one of Distrobox's paths: {path}"])
         self.assertEqual(evidence.allocation_problems(CLI, ["/home/person"]), ["undeclared shared path: /home/person"])
 
 
@@ -101,6 +124,16 @@ class Identity(unittest.TestCase):
         # Quoting the first run's ID does not help: the rest of the identity still differs.
         self.assertEqual(evidence.discharge_problems(self.SECOND, receipt | {"runId": "cli-2-1"}),
                          ["overlayId differs or is missing"])
+
+    def test_one_nickname_over_two_targets_gives_two_identities(self):
+        other_pair = copy.deepcopy(TARGET)
+        other_pair["guest"]["image"] = "docker.io/library/ubuntu@sha256:" + "0" * 64
+        first, second = (self.FIRST | {"targetId": evidence.sha256(json.dumps(pair))} for pair in (TARGET, other_pair))
+        self.assertEqual(first["nickname"], second["nickname"])
+        self.assertNotEqual(first["targetId"], second["targetId"])
+        # Everything but the target is equal, so only the target ID can refuse this receipt.
+        self.assertEqual(evidence.discharge_problems(second, first | {"verdict": "complete"}),
+                         ["targetId differs or is missing"])
 
     def test_an_incomplete_or_partial_receipt_discharges_nothing(self):
         self.assertTrue(evidence.discharge_problems(self.FIRST, self.FIRST | {"verdict": "review"}))
@@ -219,7 +252,7 @@ class Rehearsals(unittest.TestCase):
     RECORDS = json.loads((ROOT / "tests/receipts/m0-cli-rehearsals.json").read_text())
     TARGET_ID = evidence.sha256((HERE / "target.json").read_text())
 
-    def test_two_real_runs_share_a_nickname_and_nothing_else(self):
+    def test_two_real_runs_of_one_pair_stay_distinct(self):
         first, second = self.RECORDS
         self.assertEqual(first["run"]["nickname"], second["run"]["nickname"])
         for record in self.RECORDS:
@@ -242,9 +275,10 @@ class Rehearsals(unittest.TestCase):
             TARGET["host"]["preparedInventorySha256"], TARGET["guest"]["image"], TARGET["guest"]["indexDigest"],
         ):
             self.assertIn(value, text)
-        comment = {"issue_url": "issue", "author_association": "MEMBER", "body": text.split("```")[1]}
-        self.assertEqual(evidence.approval_problems(comment, "issue", self.TARGET_ID),
-                         ["the comment names no baseline owner"])
+        comment = {"issue_url": "issue", "author_association": "MEMBER", "created_at": "t", "updated_at": "t",
+                   "body": text.split("```")[1]}
+        self.assertEqual(evidence.approval_problems(comment, "issue", self.TARGET_ID, evidence.APPROVED_REF),
+                         ["the comment names no baseline owner by @login"])
 
 
 if __name__ == "__main__":
