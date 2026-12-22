@@ -7,8 +7,8 @@ use std::{cell::RefCell, cmp::Ordering, collections::BTreeSet, fmt};
 
 use scud_core::{
     ApplyOutcome, Backend, BackendFailure, BackendId, Capability, EnvironmentRecord,
-    InstalledPackage, Operation, PackageCandidate, PackageRequest, Relation, StateCode, Target,
-    TargetIdentity, VersionConstraint,
+    InstalledPackage, Lookup, Operation, PackageCandidate, PackageDetail, PackageIndex,
+    PackageRequest, Relation, StateCode, Target, TargetIdentity, VersionConstraint,
 };
 use serde::Deserialize;
 
@@ -32,11 +32,13 @@ struct Environment {
     #[serde(default)]
     progress: Vec<String>,
     #[serde(default)]
-    candidates: Vec<PackageCandidate>,
+    candidates: Vec<PackageDetail>,
     #[serde(default)]
     installed: Vec<InstalledPackage>,
     /// Makes every lookup in this environment answer with this native state.
     failure: Option<String>,
+    #[serde(default)]
+    indexes: Vec<PackageIndex>,
     /// The native state that an apply reports.
     apply: Option<String>,
 }
@@ -206,22 +208,31 @@ impl Backend for SyntheticBackend {
         target: &Target,
         request: &PackageRequest,
         progress: &mut dyn FnMut(&str),
-    ) -> Result<Vec<PackageCandidate>, BackendFailure> {
-        self.lookup(Operation::Search, target, progress, |environment| {
-            environment
-                .candidates
-                .iter()
-                .filter(|candidate| {
-                    candidate.name.contains(request.name.as_str())
-                        && request.sources.contains(&candidate.source_id)
-                        && request
-                            .version
-                            .as_ref()
-                            .is_none_or(|constraint| satisfies(&candidate.version_raw, constraint))
-                })
+    ) -> Result<Lookup<PackageCandidate>, BackendFailure> {
+        let found = self.lookup(Operation::Search, target, progress, |environment| {
+            candidates(environment, request, |name| {
+                name.contains(request.name.as_str())
+            })
+            .map(|detail| detail.candidate.clone())
+            .collect()
+        })?;
+        let indexes = self.environment(target).indexes.clone();
+        Ok(Lookup { found, indexes })
+    }
+
+    fn info(
+        &self,
+        target: &Target,
+        request: &PackageRequest,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Lookup<PackageDetail>, BackendFailure> {
+        let found = self.lookup(Operation::Info, target, progress, |environment| {
+            candidates(environment, request, |name| name == request.name.as_str())
                 .cloned()
                 .collect()
-        })
+        })?;
+        let indexes = self.environment(target).indexes.clone();
+        Ok(Lookup { found, indexes })
     }
 
     fn apply(
@@ -246,6 +257,28 @@ impl Backend for SyntheticBackend {
         );
         outcome
     }
+}
+
+fn candidates<'f>(
+    environment: &'f Environment,
+    request: &'f PackageRequest,
+    named: impl Fn(&str) -> bool + 'f,
+) -> impl Iterator<Item = &'f PackageDetail> {
+    environment
+        .candidates
+        .iter()
+        .filter(move |PackageDetail { candidate, .. }| {
+            named(&candidate.name)
+                && request.sources.contains(&candidate.source_id)
+                && request
+                    .repository
+                    .as_ref()
+                    .is_none_or(|wanted| wanted.as_str() == candidate.repository)
+                && request
+                    .version
+                    .as_ref()
+                    .is_none_or(|constraint| satisfies(&candidate.version_raw, constraint))
+        })
 }
 
 /// Orders fixture versions by their numbers. Real adapters call their native comparator.

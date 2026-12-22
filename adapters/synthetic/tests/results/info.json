@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "operation": "info",
+  "status": "success",
+  "target": {
+    "environmentId": "native",
+    "name": "Lab",
+    "backend": "synthetic",
+    "scope": "system",
+    "generation": 7
+  },
+  "payload": {
+    "package": {
+      "name": "jq",
+      "sourceId": "arch",
+      "repository": "extra",
+      "versionRaw": "1.7.1-2",
+      "arch": "x86_64",
+      "description": "Command-line JSON processor",
+      "url": null,
+      "licenses": [
+        "MIT",
+        "ICU"
+      ],
+      "downloadSizeRaw": "148.20 KiB",
+      "installedSizeRaw": null
+    },
+    "indexes": [
+      {
+        "sourceId": "arch",
+        "repository": "extra",
+        "publishedAt": "2026-12-15T04:13:58Z"
+      },
+      {
+        "sourceId": "arch",
+        "repository": "extra-testing",
+        "publishedAt": null
+      }
+    ]
+  },
+  "diagnostics": []
+}

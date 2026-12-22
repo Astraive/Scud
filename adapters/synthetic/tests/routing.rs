@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use scud_adapter_synthetic::{CallResult, SyntheticBackend};
 use scud_core::{
     ApplyOutcome, Backend, BackendFailure, BackendId, Capability, Cause, Domain, EffectiveSettings,
-    EnvironmentRecord, Error, InstalledPackage, LayerSettings, Operation, PackageCandidate,
-    PackageRequest, PackageSelector, Retry, Router, Scope, Status, Target,
+    EnvironmentRecord, Error, InstalledPackage, LayerSettings, Lookup, Operation, PackageCandidate,
+    PackageDetail, PackageRequest, PackageSelector, Retry, Router, Scope, Status, Target,
 };
 use serde_json::json;
 
@@ -44,7 +44,12 @@ fn search(
 ) -> Result<Vec<String>, Error> {
     let backends: [&dyn Backend; 1] = [backend];
     let answer = Router::new(&backends, settings).search(&package(text), &mut |_| {})?;
-    Ok(answer.value.into_iter().map(|found| found.name).collect())
+    Ok(answer
+        .value
+        .found
+        .into_iter()
+        .map(|found| found.name)
+        .collect())
 }
 
 fn apply(backend: &SyntheticBackend) -> Result<ApplyOutcome, Error> {
@@ -290,13 +295,24 @@ impl Backend for Careless {
         target: &Target,
         request: &PackageRequest,
         progress: &mut dyn FnMut(&str),
-    ) -> Result<Vec<PackageCandidate>, BackendFailure> {
-        let everything = ["arch", "aur"].map(|source| source.parse().unwrap()).into();
-        let request = PackageRequest {
-            sources: everything,
-            ..request.clone()
-        };
-        self.0.search(target, &request, progress)
+    ) -> Result<Lookup<PackageCandidate>, BackendFailure> {
+        self.0.search(target, &everywhere(request), progress)
+    }
+
+    fn info(
+        &self,
+        target: &Target,
+        request: &PackageRequest,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Lookup<PackageDetail>, BackendFailure> {
+        self.0.info(target, &everywhere(request), progress)
+    }
+}
+
+fn everywhere(request: &PackageRequest) -> PackageRequest {
+    PackageRequest {
+        sources: ["arch", "aur"].map(|source| source.parse().unwrap()).into(),
+        ..request.clone()
     }
 }
 
@@ -304,10 +320,15 @@ impl Backend for Careless {
 fn candidates_from_a_source_that_was_not_requested_are_not_passed_on() {
     let backend = Careless(lab());
     let (backends, settings): ([&dyn Backend; 1], _) = ([&backend], choose(None, None));
-    let error = Router::new(&backends, &settings)
-        .search(&package("arch:jq"), &mut |_| {})
-        .unwrap_err();
-    assert!(error.to_string().contains("unrequested-source"), "{error}");
+    let router = Router::new(&backends, &settings);
+    for error in [
+        router.search(&package("arch:jq"), &mut |_| {}).unwrap_err(),
+        router
+            .info(&package("arch:jq-git"), &mut |_| {})
+            .unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("unrequested-source"), "{error}");
+    }
 }
 
 #[test]

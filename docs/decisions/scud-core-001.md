@@ -6,7 +6,7 @@
 
 | Topic | Sources | Choice |
 | --- | --- | --- |
-| Crates | The [package architecture](../architecture/package-management-architecture.md#20-rust-implementation-and-project-structure) lists 13 crates and the [environment architecture](../architecture/environment-architecture.md#15-implementation-structure) lists 8. Both say to split only when it helps. | Two crates: `crates/scud-core` and `crates/scud-cli`. There is no `scud-api`, because the core types are the contract and have one frontend. Add a crate from the lists when code needs its own dependencies, privileges or build. |
+| Crates | The [package architecture](../architecture/package-management-architecture.md#20-rust-implementation-and-project-structure) lists 13 crates and the [environment architecture](../architecture/environment-architecture.md#15-implementation-structure) lists 8. Both say to split only when it helps. | Three crates: `crates/scud-core`, `crates/scud-cli` and `crates/scud-store`, which keeps Scud's own records. There is no `scud-api`, because the core types are the contract and have one frontend. Add a crate from the lists when code needs its own dependencies, privileges or build. |
 | Adapters | `adapters/<tool>/` in the package architecture, one `scud-backends` crate in the earlier naming examples. | `adapters/<tool>/`, one crate each, named `scud-adapter-<tool>`. An adapter's native libraries then stay out of every other build. |
 | Installed packages | `scud list --installed` in the architecture, `scud list-installed` in the naming examples. | `scud list`. It has nothing else to list, so a required flag would add nothing. |
 | Errors | `Conflict` has its own exit code in the architecture. SCUD-CORE-009 names six outcomes without it. | A conflict exits as `rejected` and has its own diagnostic code. A backend failure gets a seventh status, `failed`. |
@@ -26,5 +26,5 @@
 ## Build inputs
 
 - Rust 1.97.0, pinned in `rust-toolchain.toml`. `Cargo.lock` is committed and every check uses `--locked`.
-- Runtime libraries: `clap`, `serde`, `serde_json`, `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema` and `tempfile`.
+- Runtime libraries: `clap`, `rustix` (the terminal's width), `serde`, `serde_json`, `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema` and `tempfile`.
 - `scud --version` names the Git revision. Any other build, such as an archive unpacked inside a packaging repository, reads `SCUD_REVISION` or says `unknown`.
