@@ -7,11 +7,14 @@ use scud_core::{
     PackageDetail, PackageIndex, Payload, Setting, Severity,
 };
 
-/// Replaces control characters, so text from a backend cannot drive the terminal.
+/// Replaces control characters and the invisible ones that change the direction of text, so text
+/// from a backend can neither drive the terminal nor reorder a line.
 pub fn plain(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-        .collect()
+    let unsafe_in_line = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.replace(unsafe_in_line, "\u{fffd}")
 }
 
 /// `error[backend-unavailable]: backend ...`, on one line.
@@ -226,5 +229,6 @@ mod tests {
     #[test]
     fn backend_text_cannot_drive_the_terminal() {
         assert_eq!(plain("jq\u{1b}[2J\n1.7"), "jq\u{fffd}[2J\u{fffd}1.7");
+        assert_eq!(plain("a\u{202e}cba\u{2069}"), "a\u{fffd}cba\u{fffd}");
     }
 }
