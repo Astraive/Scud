@@ -212,7 +212,7 @@ def prepare_reset(work, target, vendor):
         print(machine.operator(PREPARE_TOOLS.format(snapshot=target["host"]["packageSnapshot"])))
         # Settle everything the first use of these tools creates, before the baseline.
         machine.user(f"""
-            mkdir -p ~/.local/bin {PRESERVED}
+            mkdir -p ~/.local/bin ~/.cache/distrobox {PRESERVED}
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bash_profile
             echo 'keep this file' > {PRESERVED}/marker
             podman info > /dev/null""")
@@ -290,7 +290,8 @@ def command_line_proof(machine, target, allocation, run, prepared):
     print("::group::Create the guest", flush=True)
     image = target["guest"]["image"]
     machine.user(f"for i in 1 2 3; do podman pull --quiet {image} && exit; sleep 20; done; exit 1")
-    machine.user(f"distrobox create --yes --name {names['container']} --image {image} "
+    # By default Distrobox also writes a desktop entry and an icon, which a command-line run must not do.
+    machine.user(f"distrobox create --yes --no-entry --name {names['container']} --image {image} "
                  f"--pre-init-hooks 'sh {names['directory']}/guest-sources.sh'")
     print(machine.user(f"distrobox enter --no-tty {names['container']} -- true 2>&1 | tail -n 40"))
     inspected = json.loads(machine.user(f"podman inspect {names['container']}"))[0]
