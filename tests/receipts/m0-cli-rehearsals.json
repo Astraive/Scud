@@ -1,0 +1,239 @@
+[
+  {
+    "run": {
+      "runId": "cli-51063157788-1",
+      "nickname": "m0-cli",
+      "status": "rehearsal",
+      "targetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+      "harnessRevision": "dd0f0d9cef440416ce48c609283852a78926c3fb",
+      "resetSha256": "c8bbda99fdbbdb5858eae7ffffbc96007fdd4596cc62ca15899ca3256a53a57b",
+      "overlayId": "66305:4725573",
+      "tools": {
+        "pacman": "7.1.0.r9.g54d9411-4",
+        "podman": "6.2.1-1",
+        "distrobox": "1.8.2.6-1",
+        "crun": "1.31-1",
+        "jq": "1.8.2-1",
+        "kernel": "7.3.8-arch1-1"
+      },
+      "preparationCutoff": "2026-12-22T12:59:20Z",
+      "preparedInventorySha256": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+      "startedAt": "2026-12-22T12:59:23Z"
+    },
+    "observations": {
+      "session": {
+        "uidMap": " 0 1100 1 1 165536 65536 ",
+        "rootless": "true",
+        "runtime": "crun systemd v2 overlay",
+        "session": "Name=scudlab Remote=yes Type=tty Class=user ",
+        "display": "",
+        "sudo": "refused",
+        "home": "/home/scudlab"
+      },
+      "containerId": "658de970d411aafb258cc6d4f51129818137c9effca8069321b4ee1a8ff89fce",
+      "containerName": "scud-lab-cli-51063157788-1",
+      "imageId": "6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+      "guestRelease": "ubuntu 24.04",
+      "guestPackagesBefore": 348,
+      "guestInventorySha256Before": "118f78d4f646c417aa8d25b630fe12ccab3158527f2c3b835e45dbc5f5c5dea1",
+      "guestDelta": [
+        "jq (amd64): absent -> 1.7.1-3ubuntu0.24.04.3 installed",
+        "libjq1 (amd64): absent -> 1.7.1-3ubuntu0.24.04.3 installed",
+        "libonig5 (amd64): absent -> 6.9.9-1build1 installed"
+      ],
+      "nativeInventorySha256": {
+        "beforeGuest": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+        "afterInstall": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+        "beforeCleanup": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+        "afterCleanup": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be"
+      },
+      "resolution": {
+        "alias": {
+          "path": "/home/scudlab/.local/bin/ubuntu-jq",
+          "realPath": "/home/scudlab/.local/bin/ubuntu-jq",
+          "nativeOwner": "",
+          "wrapperFor": "scud-lab-cli-51063157788-1",
+          "version": "jq-1.7",
+          "value": "expected",
+          "rootSeen": "ubuntu 24.04"
+        },
+        "native": {
+          "path": "/usr/bin/jq",
+          "realPath": "/usr/bin/jq",
+          "nativeOwner": "jq",
+          "wrapperFor": "",
+          "version": "jq-1.8.2",
+          "value": "expected",
+          "rootSeen": "arch"
+        },
+        "decoy": {
+          "path": "/home/scudlab/scud-lab-cli-51063157788-1/decoy/ubuntu-jq",
+          "realPath": "/usr/bin/jq",
+          "nativeOwner": "jq",
+          "wrapperFor": "",
+          "version": "jq-1.8.2",
+          "value": "expected",
+          "rootSeen": "arch"
+        }
+      },
+      "sharedPaths": [
+        "/",
+        "/dev",
+        "/dev/null",
+        "/etc/hostname",
+        "/etc/hosts",
+        "/etc/resolv.conf",
+        "/home/scudlab",
+        "/run/user/1100",
+        "/sys",
+        "/tmp",
+        "/usr/bin/distrobox-export",
+        "/usr/bin/distrobox-host-exec",
+        "/usr/bin/distrobox-init"
+      ],
+      "owned": [
+        "/home/scudlab/.local/bin/ubuntu-jq",
+        "/home/scudlab/scud-lab-cli-51063157788-1",
+        "/home/scudlab/scud-lab-cli-51063157788-1/decoy",
+        "/home/scudlab/scud-lab-cli-51063157788-1/decoy/ubuntu-jq",
+        "/home/scudlab/scud-lab-cli-51063157788-1/disposable-marker",
+        "/home/scudlab/scud-lab-cli-51063157788-1/fixture.json",
+        "/home/scudlab/scud-lab-cli-51063157788-1/guest-sources.sh",
+        "command:ubuntu-jq",
+        "container:658de970d411aafb258cc6d4f51129818137c9effca8069321b4ee1a8ff89fce",
+        "image:sha256:6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+        "volume:7ed64a80fb686685199a88f5d8126fd65e8fc8087ab254d9182d7438e721954d",
+        "volume:c9cdfa369d35c44489147e3d07b16d0d4ae06c8dd330e9b5a96b068f48564e28"
+      ],
+      "installedAt": "2026-12-22T13:03:35Z"
+    },
+    "teardown": {
+      "runId": "cli-51063157788-1",
+      "targetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+      "harnessRevision": "dd0f0d9cef440416ce48c609283852a78926c3fb",
+      "resetSha256": "c8bbda99fdbbdb5858eae7ffffbc96007fdd4596cc62ca15899ca3256a53a57b",
+      "overlayId": "66305:4725573",
+      "verdict": "complete",
+      "tornDownAt": "2026-12-22T13:03:38Z"
+    }
+  },
+  {
+    "run": {
+      "runId": "cli-51064655851-1",
+      "nickname": "m0-cli",
+      "status": "rehearsal",
+      "baselineOwner": null,
+      "targetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+      "harnessRevision": "37fd6657bf50ee7d73e5c6d094a769a4d07c02d2",
+      "resetSha256": "6f52caf062976b96db8cbed37afbd3c4e06d20acffead7bca3a74469f610a15b",
+      "overlayId": "2049:4726470",
+      "tools": {
+        "pacman": "7.1.0.r9.g54d9411-4",
+        "podman": "6.2.1-1",
+        "distrobox": "1.8.2.6-1",
+        "crun": "1.31-1",
+        "jq": "1.8.2-1",
+        "kernel": "7.3.8-arch1-1"
+      },
+      "preparationCutoff": "2026-12-22T13:07:00Z",
+      "preparedInventorySha256": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+      "startedAt": "2026-12-22T13:07:02Z"
+    },
+    "observations": {
+      "session": {
+        "uidMap": " 0 1100 1 1 165536 65536 ",
+        "rootless": "true",
+        "runtime": "crun systemd v2 overlay",
+        "session": "Name=scudlab Remote=yes Type=tty Class=user ",
+        "display": "",
+        "sudo": "refused",
+        "home": "/home/scudlab"
+      },
+      "containerId": "db754ecb4fbc049fa9098f3cd993368136af890fc4a6a3835d8dab2a89b25f0e",
+      "containerName": "scud-lab-cli-51064655851-1",
+      "imageId": "6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+      "guestRelease": "ubuntu 24.04",
+      "guestPackagesBefore": 348,
+      "guestInventorySha256Before": "118f78d4f646c417aa8d25b630fe12ccab3158527f2c3b835e45dbc5f5c5dea1",
+      "guestDelta": [
+        "jq (amd64): absent -> 1.7.1-3ubuntu0.24.04.3 installed",
+        "libjq1 (amd64): absent -> 1.7.1-3ubuntu0.24.04.3 installed",
+        "libonig5 (amd64): absent -> 6.9.9-1build1 installed"
+      ],
+      "nativeInventorySha256": {
+        "beforeGuest": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+        "afterInstall": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+        "beforeCleanup": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+        "afterCleanup": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be"
+      },
+      "resolution": {
+        "alias": {
+          "path": "/home/scudlab/.local/bin/ubuntu-jq",
+          "realPath": "/home/scudlab/.local/bin/ubuntu-jq",
+          "nativeOwner": "",
+          "wrapperFor": "scud-lab-cli-51064655851-1",
+          "version": "jq-1.7",
+          "value": "expected",
+          "rootSeen": "ubuntu 24.04"
+        },
+        "native": {
+          "path": "/usr/bin/jq",
+          "realPath": "/usr/bin/jq",
+          "nativeOwner": "jq",
+          "wrapperFor": "",
+          "version": "jq-1.8.2",
+          "value": "expected",
+          "rootSeen": "arch"
+        },
+        "decoy": {
+          "path": "/home/scudlab/scud-lab-cli-51064655851-1/decoy/ubuntu-jq",
+          "realPath": "/usr/bin/jq",
+          "nativeOwner": "jq",
+          "wrapperFor": "",
+          "version": "jq-1.8.2",
+          "value": "expected",
+          "rootSeen": "arch"
+        }
+      },
+      "sharedPaths": [
+        "/",
+        "/dev",
+        "/dev/null",
+        "/etc/hostname",
+        "/etc/hosts",
+        "/etc/resolv.conf",
+        "/home/scudlab",
+        "/run/user/1100",
+        "/sys",
+        "/tmp",
+        "/usr/bin/distrobox-export",
+        "/usr/bin/distrobox-host-exec",
+        "/usr/bin/distrobox-init"
+      ],
+      "owned": [
+        "/home/scudlab/.local/bin/ubuntu-jq",
+        "/home/scudlab/scud-lab-cli-51064655851-1",
+        "/home/scudlab/scud-lab-cli-51064655851-1/decoy",
+        "/home/scudlab/scud-lab-cli-51064655851-1/decoy/ubuntu-jq",
+        "/home/scudlab/scud-lab-cli-51064655851-1/disposable-marker",
+        "/home/scudlab/scud-lab-cli-51064655851-1/fixture.json",
+        "/home/scudlab/scud-lab-cli-51064655851-1/guest-sources.sh",
+        "command:ubuntu-jq",
+        "container:db754ecb4fbc049fa9098f3cd993368136af890fc4a6a3835d8dab2a89b25f0e",
+        "image:sha256:6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+        "volume:396704e3b6ae9f8bdf75b648a4551676d97d21dd344a6737d8e79519cd1f3976",
+        "volume:8a6042bcf96e1967eeca79715e79dc076a6bed92420e8276d692e6ace8d6569a"
+      ],
+      "installedAt": "2026-12-22T13:10:56Z"
+    },
+    "teardown": {
+      "runId": "cli-51064655851-1",
+      "targetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+      "harnessRevision": "37fd6657bf50ee7d73e5c6d094a769a4d07c02d2",
+      "resetSha256": "6f52caf062976b96db8cbed37afbd3c4e06d20acffead7bca3a74469f610a15b",
+      "overlayId": "2049:4726470",
+      "verdict": "complete",
+      "tornDownAt": "2026-12-22T13:11:02Z"
+    }
+  }
+]
