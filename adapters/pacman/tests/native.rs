@@ -50,7 +50,7 @@ impl Lab {
             directory: tempfile::tempdir().unwrap(),
         };
         let root = lab.directory.path().display();
-        for path in ["db/local", "db/sync", "cache"] {
+        for path in ["db/local", "db/sync", "cache", "gnupg"] {
             fs::create_dir_all(lab.path(path)).unwrap();
         }
         let config = format!(
