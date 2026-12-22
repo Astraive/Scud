@@ -38,8 +38,8 @@ impl Replies {
             fs::create_dir_all(directory.path().join(path)).unwrap();
         }
         let replies = Self { directory };
-        for list in ["sync/core.db", "sync/extra.db"] {
-            replies.set(list, "");
+        for file in ["sync/core.db", "sync/extra.db", "local/ALPM_DB_VERSION"] {
+            replies.set(file, "");
         }
         replies.set("-Qi.out", JQ);
         replies.set("-Ss.out", SEARCH);
@@ -123,6 +123,8 @@ fn a_broken_search_reply_is_not_an_empty_result() {
     replies.set("-Ss.out", "");
     replies.set("-Ss.code", "1");
     assert_eq!(replies.found().unwrap(), 0);
+    let queries = fs::read_to_string(replies.directory.path().join("queries")).unwrap();
+    assert!(queries.ends_with(" -Ss -- jq\n"), "{queries}");
 
     // The same exit code with an error message is a failure.
     replies.set("-Ss.err", "error: could not read a database\n");
@@ -184,6 +186,13 @@ fn an_interrupted_or_partial_inventory_is_an_error() {
     fs::remove_dir(path("local/other-1-1")).unwrap();
     assert_eq!(replies.installed().unwrap().len(), 1);
 
+    // Another program added a package while pacman was reading.
+    replies.set("-Qi.installs", "tree-2.2.1-1");
+    let error = replies.installed().unwrap_err();
+    assert_eq!(state(&error), "backend-unavailable");
+    fs::remove_file(path("-Qi.installs")).unwrap();
+    fs::remove_dir(path("local/tree-2.2.1-1")).unwrap();
+
     // Another program holds pacman's lock.
     replies.set("db.lck", "");
     let error = replies.installed().unwrap_err();
@@ -192,13 +201,23 @@ fn an_interrupted_or_partial_inventory_is_an_error() {
 
 #[test]
 fn an_absent_database_or_list_is_unavailable_and_not_queried() {
+    let unavailable = |replies: &Replies| {
+        for error in [
+            replies.installed().unwrap_err(),
+            replies.found().unwrap_err(),
+        ] {
+            assert_eq!(state(&error), "backend-unavailable");
+        }
+    };
     let replies = Replies::new();
     let path = |name: &str| replies.directory.path().join(name);
+    fs::remove_file(path("local/ALPM_DB_VERSION")).unwrap();
+    unavailable(&replies);
     fs::remove_dir_all(path("local")).unwrap();
-    assert_eq!(
-        state(&replies.installed().unwrap_err()),
-        "backend-unavailable"
-    );
+    unavailable(&replies);
+
+    let replies = Replies::new();
+    let path = |name: &str| replies.directory.path().join(name);
     fs::remove_dir_all(path("sync")).unwrap();
     assert_eq!(state(&replies.found().unwrap_err()), "backend-unavailable");
     // pacman would have created the database directories.

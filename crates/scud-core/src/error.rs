@@ -59,7 +59,7 @@ pub enum Cause {
     NoEnvironment(Scope),
     #[error("more than one environment fits ({}); name one with `--env`", join(.0))]
     AmbiguousEnvironment(Vec<EnvironmentId>),
-    #[error("no package list in this environment has `{0}`")]
+    #[error("none of the package lists that were looked through has `{0}`")]
     PackageNotFound(PackageSelector),
     #[error("more than one package fits: {}; name one of them", .0.join(", "))]
     AmbiguousPackage(Vec<String>),

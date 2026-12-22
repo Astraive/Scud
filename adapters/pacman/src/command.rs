@@ -57,12 +57,11 @@ impl Programs {
     /// One answer of `pacman-conf`, which resolves includes and defaults.
     pub fn configuration(
         &self,
-        question: &str,
+        question: &[&str],
         progress: Progress,
     ) -> Result<String, BackendFailure> {
         let mut command = self.command("pacman-conf");
-        let reply = reply(command.arg("--config").arg(&self.config).arg(question))?;
-        reply.complete(progress)
+        reply(command.arg("--config").arg(&self.config).args(question))?.complete(progress)
     }
 
     /// The first line of `pacman --version` that names one, such as `7.1.0`.

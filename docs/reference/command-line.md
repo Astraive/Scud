@@ -36,10 +36,11 @@ The environment `native` is the host's pacman. Its only source is `arch`, which 
 
 - **Search** matches names, provided names and descriptions, as pacman does. The name is taken literally. A match is a candidate, not a promise that it can be installed.
 - **Info** needs exactly one package. If several repositories have the name, Scud lists them and picks none. A field that pacman does not know is `unknown`; pacman prints a missing size as zero, so zero is unknown too. Sizes are pacman's rounded text.
+- **Which lists.** A repository whose `Usage` in `pacman.conf` leaves out searches is not looked through. Scud says so on standard error, leaves it out of the reported lists, and answers a request for exactly that repository with `missing-capability`.
 - **Age of the package lists.** Both commands report when each list was published. They never refresh it: that would be the first half of a partial upgrade.
-- **List** shows each package's version, architecture and native install reason. If pacman gives no reason, it is `unknown`, never `dependency`. If another program is changing packages, Scud reports `backend-unavailable` instead of half a result.
+- **List** shows each package's version, architecture and native install reason. If pacman gives no reason, it is `unknown`, never `dependency`. If another program is changing packages or left pacman's lock file behind, Scud reports `backend-unavailable` instead of half a result.
 
-pacman prints no locale-independent format for this, so Scud runs it in the C locale and accepts only pacman 7 and replies of the expected form.
+Without a complete installed database every one of these commands ends with `backend-unavailable`, because pacman would create an empty one. pacman prints no locale-independent format for its records, so Scud runs it in the C locale and accepts only pacman 7 and replies of the expected form.
 
 ## Record of installed packages
 
@@ -83,7 +84,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `source-refused` | `policy.allowed_sources` excludes the source. |
 | `target-not-configured` | No such environment. |
 | `target-ambiguous` | More than one environment fits. |
-| `package-not-found` | No package list has the package. A list that is `missing` was not looked through. |
+| `package-not-found` | None of the package lists that were looked through has the package. A list that is `missing` was not. |
 | `package-ambiguous` | More than one package fits. The message names them. |
 | `missing-capability` | The backend cannot do this in that environment. |
 | `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
