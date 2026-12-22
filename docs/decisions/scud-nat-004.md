@@ -7,6 +7,7 @@
 | SQLite, as the [architecture](../architecture/package-management-architecture.md#17-state-caches-and-storage) proposes, or files? | Files, for now. There is one kind of record, always read and written whole. A rename gives readers the old or the new one without another dependency. Requests, bindings and transactions will need queries across records; that is the time for SQLite. |
 | What is a generation? | A count of the different inventories that Scud has seen in one environment. pacman has no counter of its own, so its target reports none. Environment and generation together identify an observation. |
 | What does it keep? | The last generation, with what changed since the one before. It is not a history. |
+| What if two reads overlap? | A process locks the record before it asks pacman and dates the read afterwards, so an older read never replaces a newer one. |
 | When is a package the same one? | When its name and architecture are the same. A new version or reason is a change. A new architecture is a removal and an addition. |
 | Who owns a package? | Nobody in Scud yet: every package is `unmanaged`, which means that no automatic cleanup may take it. Reconciling keeps the ownership of known packages and never creates a request. |
 | How does a format change? | Reading accepts older formats without writing. The next write keeps the old contents beside the file and names the format and revision that they came from. A newer format is refused. |
