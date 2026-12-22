@@ -133,8 +133,9 @@ pub trait Backend {
     /// generations.
     fn environments(&self) -> Result<Vec<EnvironmentRecord>, BackendFailure>;
 
-    /// What this backend can do in `target`.
-    fn capabilities(&self, target: &Target) -> BTreeSet<Capability>;
+    /// What this backend can do in `target`. A probe that fails is an error, not an empty set,
+    /// which would claim that the backend supports nothing.
+    fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure>;
 
     fn inventory(
         &self,

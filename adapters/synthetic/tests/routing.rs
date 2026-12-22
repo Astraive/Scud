@@ -156,6 +156,18 @@ fn an_absent_apply_capability_refuses_dispatch_before_any_mutation() {
 }
 
 #[test]
+fn a_failed_capability_probe_is_not_a_missing_capability() {
+    let mut fixture: serde_json::Value = serde_json::from_str(LAB).unwrap();
+    fixture["environments"][0]["probeFailure"] = json!("unavailable");
+    let backend = SyntheticBackend::from_json(&fixture.to_string()).unwrap();
+    let error = search(&backend, &choose(None, Some("native")), "jq").unwrap_err();
+    assert_eq!(error.cause.code(), "backend-unavailable");
+    assert_eq!(error.cause.retry(), Retry::Safe);
+    assert_eq!(error.target.unwrap().environment_id.as_str(), "native");
+    assert_eq!(backend.calls(), []);
+}
+
+#[test]
 fn a_mutation_fails_the_read_only_check_with_its_trace() {
     let backend = writable("changed");
     assert_eq!(apply(&backend).unwrap(), ApplyOutcome::Changed);
@@ -261,7 +273,7 @@ impl Backend for Careless {
         self.0.environments()
     }
 
-    fn capabilities(&self, target: &Target) -> BTreeSet<Capability> {
+    fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure> {
         self.0.capabilities(target)
     }
 
