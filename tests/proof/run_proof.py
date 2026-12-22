@@ -414,7 +414,8 @@ def main():
         wrong_tools = [f"{name} is {prepared['tools'][name]}" for name, version in target["host"]["tools"].items()
                        if prepared["tools"][name] != version]
         require(wrong_tools + prepared["vendorPackagesChanged"], "the prepared host has the pinned tool versions")
-        print("Prepared inventory SHA-256:", prepared["inventorySha256"])
+        require([] if prepared["inventorySha256"] == target["host"]["preparedInventorySha256"]
+                else [f"measured {prepared['inventorySha256']}"], "the prepared inventory is the pinned one")
 
         overlay = args.work_dir / f"{args.run_id}.qcow2"
         run = {
@@ -433,8 +434,6 @@ def main():
         overlay.unlink()
         require(evidence.discharge_problems(run, teardown), "this run's own teardown receipt discharges it")
         print("Run record:", json.dumps({"run": run, "observations": record, "teardown": teardown}, indent=2), sep="\n")
-        require([] if prepared["inventorySha256"] == target["host"]["preparedInventorySha256"]
-                else [f"measured {prepared['inventorySha256']}"], "the prepared inventory is the pinned one")
         print(f"\nCLI proof finished. Status: {status}. The graphical run, the gate and any Scud command: Not run.")
     except Stop as stop:
         print(f"STOP {stop}\nObservations after this point: Not run.", file=sys.stderr)

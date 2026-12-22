@@ -62,15 +62,12 @@ jobs:
           signer=$(jq -r .host.imageSigner tests/proof/target.json)
           cd "$WORK/image"
           [[ -s host.qcow2.sig ]] || curl -fsSL --retry 3 -o host.qcow2.sig "$url.sig"
+          # The fingerprint pins the key, whoever serves it.
+          [[ -s signer.asc ]] || curl -fsSL --retry 3 -o signer.asc \
+            "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$signer"
           [[ -s host.qcow2 ]] || curl -fsSL --retry 3 -o host.qcow2 "$url"
           GNUPGHOME=$(mktemp -d) && export GNUPGHOME
-          for source in "--auto-key-locate clear,wkd --locate-external-keys arch-boxes@archlinux.org" \
-            "--keyserver hkps://keyserver.ubuntu.com --recv-keys $signer" \
-            "--keyserver hkps://keys.openpgp.org --recv-keys $signer"; do
-            # shellcheck disable=SC2086 # Each entry is a list of options.
-            gpg --batch $source && echo "worked: $source" || echo "failed: $source"
-          done
-          gpg --list-keys; gpg --armor --export "$signer"
+          gpg --batch --import signer.asc
           gpg --batch --status-fd 1 --verify host.qcow2.sig host.qcow2 | tee status
           grep -Eq "^\[GNUPG:\] VALIDSIG .* $signer$" status
 

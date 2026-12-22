@@ -1,6 +1,7 @@
 """Offline checks: python3 -B -m unittest discover -s tests/proof -v.
 
-Each class covers one issue's normal and boundary fixtures. All data here is synthetic.
+Each class covers one issue's normal and boundary fixtures. Data is synthetic, except host-inventory.txt:
+a capture of the prepared Arch VM made by the harness.
 """
 
 import copy
@@ -15,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 TARGET = json.loads((HERE / "target.json").read_text())
 CLI = json.loads((HERE / "allocation-cli.json").read_text())
 GUI = json.loads((HERE / "allocation-gui.json").read_text())
+CAPTURE = (HERE / "host-inventory.txt").read_text()
 NATIVE = "acl x86_64 2.3.2-1 dependency\njq x86_64 1.8.1-2 explicit\npacman x86_64 7.1.0-4 explicit\n"
 GUEST = "bash amd64 5.2.21-2ubuntu4 installed\nlibc6 amd64 2.39-0ubuntu8 installed\n"
 GUEST_JQ = "jq amd64 1.7.1-3 installed\nlibjq1 amd64 1.7.1-3 installed\n"
@@ -110,6 +112,13 @@ class NativeInventory(unittest.TestCase):
         rows = NATIVE.splitlines()
         random.Random(1).shuffle(rows)
         self.assertEqual(evidence.inventory_delta(NATIVE, "\n".join(reversed(rows))), [])
+
+    def test_the_calibration_holds_on_the_real_capture(self):
+        self.assertEqual(evidence.sha256(CAPTURE), TARGET["host"]["preparedInventorySha256"])
+        self.assertEqual(evidence.inventory_delta(CAPTURE, "\n".join(reversed(CAPTURE.splitlines()))), [])
+        changed = CAPTURE.replace("\njq x86_64 1.8.2-1 ", "\njq x86_64 1.8.2-2 ")
+        self.assertEqual(evidence.inventory_delta(CAPTURE, changed), ["jq (x86_64): 1.8.2-1 explicit -> 1.8.2-2 explicit"])
+        self.assertTrue(evidence.guest_install_problems(CAPTURE, changed, GUEST, GUEST + GUEST_JQ, ["jq", "libjq1"]))
 
     def test_a_changed_version_names_its_package(self):
         changed = NATIVE.replace("2.3.2-1", "2.3.2-2")

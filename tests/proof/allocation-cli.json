@@ -5,7 +5,9 @@
   "sharedPaths": [
     "/",
     "/dev",
+    "/dev/null",
     "/dev/shm",
+    "/etc/hostname",
     "/etc/hosts",
     "/etc/resolv.conf",
     "/home/scudlab",
