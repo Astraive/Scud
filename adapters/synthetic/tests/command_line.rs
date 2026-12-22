@@ -199,6 +199,13 @@ fn the_managed_allowlist_binds_every_request() {
     let refused = shell.json("search aur:jq-git");
     assert_eq!(refused["status"], "unauthorized");
     assert_eq!(refused["diagnostics"][0]["code"], "source-refused");
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    let excluded_by = shell.settings("system.toml");
+    assert!(
+        message.starts_with("source `aur` is excluded by")
+            && message.contains(excluded_by.to_str().unwrap()),
+        "{message}"
+    );
     assert_eq!(shell.backend.calls(), []);
     // `guest` serves only `ubuntu`, so nothing there may be searched.
     let refused = shell.json("search jq --env guest");
