@@ -15,9 +15,10 @@ import time
 from arch_root import Refused, disposable, enter, fingerprint, installed_digest, load, prepare, writes
 
 STATE = "root/.local/state/scud/inventory/native.json"
+# pacman's curl library makes a socket when it starts, to see whether there is IPv6. A refresh has to connect.
 TRACE = ("open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,rmdir,mkdir,mkdirat,mknod,mknodat,"
          "link,linkat,symlink,symlinkat,truncate,ftruncate,chmod,fchmod,fchmodat,chown,fchown,fchownat,lchown,"
-         "utimensat,setxattr,socket")
+         "utimensat,setxattr,connect,sendto,sendmsg")
 
 
 def heading(text):
@@ -125,7 +126,7 @@ def side_effects(root):
         # Only `scud list` keeps a record, and only there.
         attempts = [call for call in traced("/opt/scud", *command)
                     if command != ("list",) or '"/root/.local' not in call]
-        expect(attempts == [], f"scud {command[0]}: no attempt to write, lock or open a socket {attempts}")
+        expect(attempts == [], f"scud {command[0]}: no attempt to write, lock or connect {attempts}")
         if command != ("list",):
             ages = {i["publishedAt"] for i in scud.run(*command)["payload"]["indexes"]}
             expect(ages == {"2020-01-01T00:00:00Z"}, f"scud {command[0]} reports lists of 2020-01-01")
