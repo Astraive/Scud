@@ -16,7 +16,7 @@
 - **One path for every frontend.** `Router` applies source policy, binds the target and checks the capability before it calls an adapter. A frontend cannot skip a step, and an adapter never sees a refused request.
 - **The backend is the authority for environments.** It reports ID, owner, generation and sources. Settings only choose among them, so a settings file cannot invent a target. `Target` has no public constructor.
 - **Adapters return typed failures.** Anything an adapter does not recognize is `Unknown`, which ends as `failed`. Only an explicit statement from the backend counts as unchanged. A native state is shown only if it looks like a plain code, so log lines and paths do not leak.
-- **`apply` exists in the adapter trait but not on the command line.** The refusal of a missing capability needs something to refuse. The method takes the routed request today and will take a prepared plan once SCUD-NAT-005 defines one.
+- **`apply` takes only an authorized plan.** The type needs a current plan, an approval of its ID and evidence for every file, and nothing else can make one. See [SCUD-NAT-005](scud-nat-005.md).
 - **Contract version.** JSON results use schema version 1 and settings files use schema 1, independently. Both may still change without a migration until a release.
 
 ## Synthetic adapter
@@ -26,5 +26,5 @@
 ## Build inputs
 
 - Rust 1.97.0, pinned in `rust-toolchain.toml`. `Cargo.lock` is committed and every check uses `--locked`.
-- Runtime libraries: `clap`, `rustix` (the terminal's width), `serde`, `serde_json`, `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema` and `tempfile`.
+- Runtime libraries: `clap`, `rustix` (the terminal's width and the user), `serde`, `serde_json`, `sha2`, `tempfile` (private directories for pacman), `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema`.
 - `scud --version` names the Git revision. Any other build, such as an archive unpacked inside a packaging repository, reads `SCUD_REVISION` or says `unknown`.
