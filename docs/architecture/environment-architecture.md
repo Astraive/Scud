@@ -520,7 +520,7 @@ scud/
 └── docs/
 ```
 
-Rust is recommended for core, CLI and lifecycle coordination; `serde`, `tokio`, `clap`, `rusqlite`, `rustix`, `zbus`, `tracing`, `thiserror` are candidate libraries. Use native Linux facilities and supported Podman interfaces. System-scoped operations may use a narrowly privileged broker; user-scoped operations should not require a daemon or root by default. Logical crates are not mandatory individual services. Start with CLI adapters and tested typed output; replace with stable library/API bindings selectively as needed. Avoid rewriting OCI runtimes or Linux namespaces.
+Rust is recommended for core, CLI and lifecycle coordination; `serde`, `tokio`, `clap`, `rusqlite`, `rustix`, `zbus`, `tracing`, `thiserror` are candidate libraries. Use native Linux facilities and supported Podman interfaces. System-scoped operations may use a narrowly privileged broker; user-scoped operations should not require a daemon or root by default. Logical crates are not mandatory individual services. The [crate layout decision](../decisions/scud-core-001.md) records which crates exist. Start with CLI adapters and tested typed output; replace with stable library/API bindings selectively as needed. Avoid rewriting OCI runtimes or Linux namespaces.
 
 ## 16. Proof of concept
 

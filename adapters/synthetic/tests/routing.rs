@@ -1,0 +1,346 @@
+//! The core boundary: which requests reach a backend, and how its answers come back.
+
+use std::collections::BTreeSet;
+
+use scud_adapter_synthetic::{CallResult, SyntheticBackend};
+use scud_core::{
+    ApplyOutcome, Backend, BackendFailure, BackendId, Capability, Cause, Domain, EffectiveSettings,
+    EnvironmentRecord, Error, InstalledPackage, LayerSettings, Operation, PackageCandidate,
+    PackageRequest, PackageSelector, Retry, Router, Scope, Status, Target,
+};
+use serde_json::json;
+
+const LAB: &str = include_str!("fixtures/lab.json");
+
+fn lab() -> SyntheticBackend {
+    SyntheticBackend::from_json(LAB).unwrap()
+}
+
+/// One system environment that can apply and reports `state` when it does.
+fn writable(state: &str) -> SyntheticBackend {
+    let fixture = json!({
+        "backend": "synthetic",
+        "environments": [{
+            "environmentId": "native", "name": "Lab", "scope": "system", "generation": 1,
+            "sources": ["arch"], "capabilities": ["apply"], "apply": state,
+        }],
+    });
+    SyntheticBackend::from_json(&fixture.to_string()).unwrap()
+}
+
+fn choose(scope: Option<Scope>, environment: Option<&str>) -> EffectiveSettings {
+    let environment = environment.map(|id| id.parse().unwrap());
+    EffectiveSettings::resolve(vec![LayerSettings::invocation(scope, environment)])
+}
+
+fn package(text: &str) -> PackageSelector {
+    text.parse().unwrap()
+}
+
+fn search(
+    backend: &SyntheticBackend,
+    settings: &EffectiveSettings,
+    text: &str,
+) -> Result<Vec<String>, Error> {
+    let backends: [&dyn Backend; 1] = [backend];
+    let answer = Router::new(&backends, settings).search(&package(text), &mut |_| {})?;
+    Ok(answer.value.into_iter().map(|found| found.name).collect())
+}
+
+fn apply(backend: &SyntheticBackend) -> Result<ApplyOutcome, Error> {
+    let (backends, settings): ([&dyn Backend; 1], _) = ([backend], choose(None, None));
+    let answer = Router::new(&backends, &settings).apply(&package("jq"), &mut |_| {})?;
+    Ok(answer.value)
+}
+
+#[test]
+fn reads_reach_the_selected_environment_only() {
+    let backend = lab();
+    assert_eq!(
+        search(&backend, &choose(None, None), "jq").unwrap(),
+        ["jq", "jq-git"]
+    );
+    assert_eq!(
+        search(&backend, &choose(None, Some("guest")), "jq").unwrap(),
+        ["jq"]
+    );
+
+    let calls = backend.calls();
+    let bound: Vec<_> = calls
+        .iter()
+        .map(|call| call.target.environment_id.as_str())
+        .collect();
+    assert_eq!(bound, ["native", "guest"]);
+    // Same display name and generation, yet two identities.
+    assert_eq!(calls[0].target.name, calls[1].target.name);
+    assert_eq!(calls[0].target.generation, calls[1].target.generation);
+    assert_ne!(calls[0].target, calls[1].target);
+    backend.check_read_only().unwrap();
+}
+
+#[test]
+fn a_source_prefix_and_version_narrow_the_request() {
+    let backend = lab();
+    let settings = choose(None, None);
+    assert_eq!(search(&backend, &settings, "arch:jq").unwrap(), ["jq"]);
+    assert_eq!(search(&backend, &settings, "jq>=1.8").unwrap(), ["jq-git"]);
+    assert_eq!(search(&backend, &settings, "jq=1.7.1-2").unwrap(), ["jq"]);
+}
+
+#[test]
+fn a_source_that_the_environment_does_not_serve_is_refused_before_dispatch() {
+    let backend = lab();
+    let error = search(&backend, &choose(None, Some("native")), "ubuntu:jq").unwrap_err();
+    assert!(
+        matches!(*error.cause, Cause::SourceConflict { .. }),
+        "{error}"
+    );
+    assert_eq!(backend.calls(), []);
+    // The same selectors in the environment that serves them do go through.
+    search(&backend, &choose(None, Some("guest")), "ubuntu:jq").unwrap();
+    assert_eq!(backend.calls().len(), 1);
+}
+
+#[test]
+fn environment_and_scope_must_agree_within_a_layer() {
+    let backend = lab();
+    let error = search(&backend, &choose(Some(Scope::User), Some("native")), "jq").unwrap_err();
+    assert!(
+        matches!(*error.cause, Cause::ScopeConflict { .. }),
+        "{error}"
+    );
+    let error = search(&backend, &choose(Some(Scope::User), None), "jq").unwrap_err();
+    assert!(
+        matches!(*error.cause, Cause::AmbiguousEnvironment(_)),
+        "{error}"
+    );
+    let error = search(&backend, &choose(None, Some("absent")), "jq").unwrap_err();
+    assert!(
+        matches!(*error.cause, Cause::UnknownEnvironment(_)),
+        "{error}"
+    );
+    assert_eq!(backend.calls(), []);
+}
+
+#[test]
+fn an_absent_apply_capability_refuses_dispatch_before_any_mutation() {
+    let backend = lab();
+    let error = apply(&backend).unwrap_err();
+    assert!(
+        matches!(*error.cause, Cause::MissingCapability { .. }),
+        "{error}"
+    );
+    assert_eq!(error.cause.domain(), Domain::Capability);
+    assert_eq!(error.operation, Some(Operation::Apply));
+    assert_eq!(error.target.unwrap().environment_id.as_str(), "native");
+    assert_eq!(backend.calls(), []);
+    backend.check_read_only().unwrap();
+
+    // Every other capability together still does not add up to `apply`.
+    let mut fixture: serde_json::Value = serde_json::from_str(LAB).unwrap();
+    fixture["environments"][0]["capabilities"] = json!([
+        "inventory",
+        "search",
+        "prepare",
+        "verify",
+        "reconcile",
+        "recovery",
+        "offline"
+    ]);
+    let backend = SyntheticBackend::from_json(&fixture.to_string()).unwrap();
+    assert_eq!(
+        apply(&backend).unwrap_err().cause.code(),
+        "missing-capability"
+    );
+    assert_eq!(backend.calls(), []);
+}
+
+#[test]
+fn a_failed_capability_probe_is_not_a_missing_capability() {
+    let mut fixture: serde_json::Value = serde_json::from_str(LAB).unwrap();
+    fixture["environments"][0]["probeFailure"] = json!("unavailable");
+    let backend = SyntheticBackend::from_json(&fixture.to_string()).unwrap();
+    let error = search(&backend, &choose(None, Some("native")), "jq").unwrap_err();
+    assert_eq!(error.cause.code(), "backend-unavailable");
+    assert_eq!(error.cause.retry(), Retry::Safe);
+    assert_eq!(error.target.unwrap().environment_id.as_str(), "native");
+    assert_eq!(backend.calls(), []);
+}
+
+#[test]
+fn a_mutation_fails_the_read_only_check_with_its_trace() {
+    let backend = writable("changed");
+    assert_eq!(apply(&backend).unwrap(), ApplyOutcome::Changed);
+    let error = backend.check_read_only().unwrap_err();
+    assert_eq!(error.trace.len(), 1);
+    assert_eq!(error.trace[0].operation, Operation::Apply);
+    assert!(error.to_string().contains("1. Apply in native"), "{error}");
+
+    // A mutation that the backend refuses is still a mutation call.
+    let backend = writable("permission-denied");
+    apply(&backend).unwrap_err();
+    backend.check_read_only().unwrap_err();
+}
+
+#[test]
+fn invalid_input_differs_from_an_unavailable_authority() {
+    let invalid = "ubuntu:".parse::<PackageSelector>().unwrap_err();
+    let invalid = Error::new(invalid, Some(Operation::Search));
+    assert_eq!(invalid.cause.domain(), Domain::Request);
+    assert_eq!(invalid.cause.status(), Status::Rejected);
+    assert_eq!(invalid.cause.retry(), Retry::Never);
+
+    let backend = lab();
+    let unavailable = search(&backend, &choose(None, Some("offline")), "jq").unwrap_err();
+    assert_eq!(unavailable.cause.domain(), Domain::Backend);
+    assert_eq!(unavailable.cause.status(), Status::Failed);
+    assert_eq!(unavailable.cause.retry(), Retry::Safe);
+    assert_eq!(unavailable.operation, Some(Operation::Search));
+    assert_eq!(
+        unavailable.target.unwrap().environment_id.as_str(),
+        "offline"
+    );
+}
+
+#[test]
+fn the_trace_separates_no_match_from_a_failed_lookup() {
+    let backend = lab();
+    assert_eq!(
+        search(&backend, &choose(None, Some("guest")), "jq").unwrap(),
+        ["jq"]
+    );
+    assert!(
+        search(&backend, &choose(None, Some("guest")), "absent")
+            .unwrap()
+            .is_empty()
+    );
+    search(&backend, &choose(None, Some("offline")), "jq").unwrap_err();
+    let results: Vec<_> = backend
+        .calls()
+        .into_iter()
+        .map(|call| call.result)
+        .collect();
+    assert_eq!(
+        results,
+        [
+            CallResult::Found(1),
+            CallResult::Found(0),
+            CallResult::Failed(BackendFailure::Unavailable)
+        ]
+    );
+}
+
+#[test]
+fn a_backend_that_does_not_answer_hides_no_environment() {
+    let backend = SyntheticBackend::from_json(
+        r#"{ "backend": "silent", "failure": "unavailable", "environments": [] }"#,
+    )
+    .unwrap();
+    let lab = lab();
+    let backends: [&dyn Backend; 2] = [&backend, &lab];
+    let search = |settings| Router::new(&backends, &settings).search(&package("jq"), &mut |_| {});
+    // "Not configured" and "the only one" are both claims that need every backend's answer.
+    for settings in [choose(None, Some("absent")), choose(None, None)] {
+        let error = search(settings).unwrap_err();
+        assert_eq!(error.cause.code(), "backend-unavailable");
+    }
+    // An environment named by ID and found does not depend on the others.
+    search(choose(None, Some("native"))).unwrap();
+}
+
+#[test]
+fn two_environments_with_one_id_are_a_backend_fault() {
+    let mut fixture: serde_json::Value = serde_json::from_str(LAB).unwrap();
+    fixture["environments"][1]["environmentId"] = json!("native");
+    let backend = SyntheticBackend::from_json(&fixture.to_string()).unwrap();
+    let error = search(&backend, &choose(None, Some("native")), "jq").unwrap_err();
+    assert!(
+        error.to_string().contains("duplicate-environment-id"),
+        "{error}"
+    );
+    assert_eq!(backend.calls(), []);
+}
+
+/// Answers every search with everything it has.
+struct Careless(SyntheticBackend);
+
+impl Backend for Careless {
+    fn id(&self) -> &BackendId {
+        self.0.id()
+    }
+
+    fn environments(&self) -> Result<Vec<EnvironmentRecord>, BackendFailure> {
+        self.0.environments()
+    }
+
+    fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure> {
+        self.0.capabilities(target)
+    }
+
+    fn inventory(
+        &self,
+        target: &Target,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<InstalledPackage>, BackendFailure> {
+        self.0.inventory(target, progress)
+    }
+
+    fn search(
+        &self,
+        target: &Target,
+        request: &PackageRequest,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<PackageCandidate>, BackendFailure> {
+        let everything = ["arch", "aur"].map(|source| source.parse().unwrap()).into();
+        let request = PackageRequest {
+            sources: everything,
+            ..request.clone()
+        };
+        self.0.search(target, &request, progress)
+    }
+}
+
+#[test]
+fn candidates_from_a_source_that_was_not_requested_are_not_passed_on() {
+    let backend = Careless(lab());
+    let (backends, settings): ([&dyn Backend; 1], _) = ([&backend], choose(None, None));
+    let error = Router::new(&backends, &settings)
+        .search(&package("arch:jq"), &mut |_| {})
+        .unwrap_err();
+    assert!(error.to_string().contains("unrequested-source"), "{error}");
+}
+
+#[test]
+fn only_an_explicit_statement_counts_as_no_changes() {
+    assert_eq!(
+        apply(&writable("unchanged")).unwrap(),
+        ApplyOutcome::Unchanged
+    );
+    for state in [
+        "nothing-to-do",
+        "",
+        "unchanged ",
+        "error: /home/someone/secret: 13",
+    ] {
+        let error = apply(&writable(state)).unwrap_err();
+        assert_eq!(error.cause.code(), "unknown-backend-state");
+        assert_eq!(error.cause.status(), Status::Failed);
+        assert_eq!(error.cause.retry(), Retry::AfterReconcile);
+        assert!(
+            !error.to_string().contains("secret"),
+            "raw host output in {error}"
+        );
+    }
+}
+
+#[test]
+fn every_backend_failure_keeps_its_own_status() {
+    for (state, status) in [
+        ("permission-denied", Status::Unauthorized),
+        ("verification-failed", Status::VerificationFailed),
+        ("partial", Status::Partial),
+        ("unavailable", Status::Failed),
+    ] {
+        assert_eq!(apply(&writable(state)).unwrap_err().cause.status(), status);
+    }
+}

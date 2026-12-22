@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "operation": "inventory",
+  "status": "success",
+  "target": {
+    "environmentId": "native",
+    "name": "Lab",
+    "backend": "synthetic",
+    "scope": "system",
+    "generation": 7
+  },
+  "payload": {
+    "packages": [
+      {
+        "name": "jq",
+        "versionRaw": "1.7.1-2",
+        "arch": "x86_64"
+      },
+      {
+        "name": "pacman",
+        "versionRaw": "7.1.0.r9.g54d9411-4",
+        "arch": "x86_64"
+      }
+    ]
+  },
+  "diagnostics": []
+}
