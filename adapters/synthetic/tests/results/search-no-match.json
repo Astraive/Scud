@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "operation": "search",
+  "status": "success",
+  "target": {
+    "environmentId": "native",
+    "name": "Lab",
+    "backend": "synthetic",
+    "scope": "system",
+    "generation": 7
+  },
+  "payload": {
+    "candidates": []
+  },
+  "diagnostics": []
+}

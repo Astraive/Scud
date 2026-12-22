@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "operation": "search",
+  "status": "rejected",
+  "target": null,
+  "payload": null,
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "source-conflict",
+      "domain": "request",
+      "retry": "never",
+      "message": "environment `native` does not serve source `ubuntu`"
+    }
+  ]
+}
