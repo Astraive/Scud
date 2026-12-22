@@ -2,8 +2,10 @@ name: M0 CLI proof
 'on':
   pull_request:
     paths:
-      - tests/**
-      - docs/decisions/**
+      - tests/*.py
+      - tests/proof/**
+      - tests/receipts/m0-cli-rehearsals.json
+      - docs/decisions/scud-lab-001-approval.md
       - .github/workflows/m0-cli-proof.yml
   workflow_dispatch:
     inputs:
