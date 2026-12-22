@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in for unshare. The stand-in for pacman does not care who runs it.
+shift 2
+exec "$@"
