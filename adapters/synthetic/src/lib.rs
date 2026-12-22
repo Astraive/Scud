@@ -3,12 +3,18 @@
 //! It answers from a JSON fixture and records every operation dispatched to it. It reads no
 //! package database, and the `scud` binary does not include it.
 
-use std::{cell::RefCell, cmp::Ordering, collections::BTreeSet, fmt};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Ordering,
+    collections::BTreeSet,
+    fmt,
+};
 
 use scud_core::{
-    ApplyOutcome, Backend, BackendFailure, BackendId, Capability, EnvironmentRecord,
-    InstalledPackage, Lookup, Operation, PackageCandidate, PackageDetail, PackageIndex,
-    PackageRequest, Relation, StateCode, Target, TargetIdentity, VersionConstraint,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Digest,
+    EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate, PackageChange,
+    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Relation, StateCode, Target,
+    TargetIdentity, VersionConstraint,
 };
 use serde::Deserialize;
 
@@ -39,14 +45,22 @@ struct Environment {
     failure: Option<String>,
     #[serde(default)]
     indexes: Vec<PackageIndex>,
-    /// The native state that an apply reports.
+    /// The answer to every preparation. The digest of the installed packages is filled in.
+    proposal: Option<Proposal>,
+    #[serde(default)]
+    evidence: Vec<Evidence>,
+    /// The native state that an apply reports: `changed` means success.
     apply: Option<String>,
+    /// What is installed once an apply has started, whatever it reports.
+    installed_after: Option<Vec<InstalledPackage>>,
+    /// Makes every lookup answer with this native state once an apply has started.
+    failure_after: Option<String>,
 }
 
 /// One dispatched operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
-    pub operation: Operation,
+    pub operation: Capability,
     pub target: TargetIdentity,
     pub result: CallResult,
 }
@@ -55,13 +69,16 @@ pub struct Call {
 pub enum CallResult {
     /// The lookup worked and returned this many records. Zero means no match.
     Found(usize),
-    Applied(ApplyOutcome),
+    /// The backend stated what a change would do, or proved something about its files.
+    Answered,
+    Applied,
     Failed(BackendFailure),
 }
 
 pub struct SyntheticBackend {
     fixture: Fixture,
     calls: RefCell<Vec<Call>>,
+    started: Cell<bool>,
 }
 
 /// A read-only fixture received a mutation. Shows the whole trace.
@@ -94,6 +111,7 @@ impl SyntheticBackend {
         Ok(Self {
             fixture: serde_json::from_str(fixture)?,
             calls: RefCell::default(),
+            started: Cell::new(false),
         })
     }
 
@@ -106,7 +124,7 @@ impl SyntheticBackend {
     /// Fails when anything was asked to change, even if that request was refused.
     pub fn check_read_only(&self) -> Result<(), UnexpectedMutation> {
         let trace = self.calls();
-        if trace.iter().any(|call| call.operation == Operation::Apply) {
+        if trace.iter().any(|call| call.operation == Capability::Apply) {
             return Err(UnexpectedMutation { trace });
         }
         Ok(())
@@ -123,7 +141,7 @@ impl SyntheticBackend {
 
     fn lookup<T>(
         &self,
-        operation: Operation,
+        operation: Capability,
         target: &Target,
         progress: &mut dyn FnMut(&str),
         read: impl FnOnce(&Environment) -> Vec<T>,
@@ -133,7 +151,12 @@ impl SyntheticBackend {
             .progress
             .iter()
             .for_each(|message| progress(message));
-        let records = match &environment.failure {
+        let failure_now = if self.started.get() {
+            environment.failure_after.as_ref()
+        } else {
+            environment.failure.as_ref()
+        };
+        let records = match failure_now {
             Some(state) => Err(failure(state)),
             None => Ok(read(environment)),
         };
@@ -148,7 +171,14 @@ impl SyntheticBackend {
         records
     }
 
-    fn record(&self, operation: Operation, target: &Target, result: CallResult) {
+    fn installed<'e>(&self, environment: &'e Environment) -> &'e [InstalledPackage] {
+        match &environment.installed_after {
+            Some(after) if self.started.get() => after,
+            _ => &environment.installed,
+        }
+    }
+
+    fn record(&self, operation: Capability, target: &Target, result: CallResult) {
         self.calls.borrow_mut().push(Call {
             operation,
             target: target.identity().clone(),
@@ -161,6 +191,7 @@ impl SyntheticBackend {
 fn failure(state: &str) -> BackendFailure {
     match state {
         "unavailable" => BackendFailure::Unavailable,
+        "busy" => BackendFailure::Busy,
         "permission-denied" => BackendFailure::PermissionDenied,
         "verification-failed" => BackendFailure::VerificationFailed,
         "partial" => BackendFailure::Partial,
@@ -198,8 +229,8 @@ impl Backend for SyntheticBackend {
         target: &Target,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<InstalledPackage>, BackendFailure> {
-        self.lookup(Operation::Inventory, target, progress, |environment| {
-            environment.installed.clone()
+        self.lookup(Capability::Inventory, target, progress, |environment| {
+            self.installed(environment).to_owned()
         })
     }
 
@@ -209,7 +240,7 @@ impl Backend for SyntheticBackend {
         request: &PackageRequest,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Lookup<PackageCandidate>, BackendFailure> {
-        let found = self.lookup(Operation::Search, target, progress, |environment| {
+        let found = self.lookup(Capability::Search, target, progress, |environment| {
             candidates(environment, request, |name| {
                 name.contains(request.name.as_str())
             })
@@ -226,7 +257,7 @@ impl Backend for SyntheticBackend {
         request: &PackageRequest,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Lookup<PackageDetail>, BackendFailure> {
-        let found = self.lookup(Operation::Info, target, progress, |environment| {
+        let found = self.lookup(Capability::Info, target, progress, |environment| {
             candidates(environment, request, |name| name == request.name.as_str())
                 .cloned()
                 .collect()
@@ -235,23 +266,53 @@ impl Backend for SyntheticBackend {
         Ok(Lookup { found, indexes })
     }
 
+    fn prepare(
+        &self,
+        target: &Target,
+        _change: &PackageChange,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Proposal, BackendFailure> {
+        self.record(Capability::Prepare, target, CallResult::Answered);
+        let environment = self.environment(target);
+        let mut proposal = environment
+            .proposal
+            .clone()
+            .ok_or(BackendFailure::Unsupported)?;
+        proposal.inputs.installed = Digest::of_inventory(self.installed(environment));
+        Ok(proposal)
+    }
+
+    fn verify(
+        &self,
+        target: &Target,
+        _plan: &Plan,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<Evidence>, BackendFailure> {
+        self.record(Capability::Verify, target, CallResult::Answered);
+        Ok(self.environment(target).evidence.clone())
+    }
+
     fn apply(
         &self,
         target: &Target,
-        _request: &PackageRequest,
+        _plan: &AuthorizedPlan,
+        _operation_id: &str,
         _progress: &mut dyn FnMut(&str),
-    ) -> Result<ApplyOutcome, BackendFailure> {
+    ) -> Result<Completion, BackendFailure> {
+        self.started.set(true);
         let outcome = match self.environment(target).apply.as_deref() {
-            Some("changed") => Ok(ApplyOutcome::Changed),
-            Some("unchanged") => Ok(ApplyOutcome::Unchanged),
+            Some("changed") => Ok(Completion {
+                succeeded: true,
+                messages: Vec::new(),
+            }),
             Some(state) => Err(failure(state)),
             None => Err(BackendFailure::Unsupported),
         };
         self.record(
-            Operation::Apply,
+            Capability::Apply,
             target,
             match &outcome {
-                Ok(outcome) => CallResult::Applied(*outcome),
+                Ok(_) => CallResult::Applied,
                 Err(failure) => CallResult::Failed(failure.clone()),
             },
         );
