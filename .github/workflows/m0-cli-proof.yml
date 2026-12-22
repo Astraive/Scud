@@ -78,7 +78,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMENT: ${{ inputs.approval-comment }}
-        run: gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT" > "$WORK/approval.json"
+        run: |
+          [[ $COMMENT =~ ^[0-9]+$ ]] || { echo "approval-comment is not a comment ID"; exit 1; }
+          [[ $GITHUB_REF == refs/heads/main ]] || { echo "an approved run must start from main"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT" > "$WORK/approval.json"
 
       - name: Run the proof in a disposable Arch VM
         run: |
