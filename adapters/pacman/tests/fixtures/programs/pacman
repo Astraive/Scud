@@ -1,0 +1,13 @@
+#!/bin/sh
+# A stand-in for pacman. It repeats the reply that a test put beside its configuration file.
+if [ "$1" = --version ]; then
+    echo " .--.                  Pacman v7.1.0 - libalpm v16.0.1"
+    exit 0
+fi
+replies=${2%/*}
+query=$5
+echo "$query" >>"$replies/queries"
+[ ! -e "$replies/$query.err" ] || cat "$replies/$query.err" >&2
+[ ! -e "$replies/$query.out" ] || cat "$replies/$query.out"
+[ ! -e "$replies/$query.kill" ] || kill -9 $$
+exit "$(cat "$replies/$query.code" 2>/dev/null || echo 0)"
