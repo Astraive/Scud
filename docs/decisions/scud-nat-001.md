@@ -27,7 +27,7 @@ This fixture is separate from the host and guest pair of [SCUD-LAB-001](scud-lab
 | --- | --- | --- |
 | Search and info | Works. `-Ss` gives repository, name and version in any locale. The other fields exist only as text with labels. Sizes are rounded. | Works, with typed fields and exact sizes. |
 | Inventory | Works. `-Qi` has every field. Reasons are text. | Works. The `alpm` crate has no value for an unknown reason. |
-| Version comparison | `vercmp` | Function call |
+| Version comparison | `vercmp`, one short process for each match of a search with a version | Function call |
 | Preview of an installation | `-Sp --print-format` gives exact packages, sizes and digests, but **says nothing about conflicts** and exits with 0. | `trans_prepare` gives additions and removals and names the conflict. |
 | Preview of a removal | `-Rsp --print-format` gives the exact packages. | The same |
 | Errors | Exit code 0 or 1 and translated text. A search without a match is 1 without a message. | Typed |
@@ -60,7 +60,8 @@ The adapter reports the capabilities `inventory`, `search` and `info`. The route
 - It runs the programs by absolute path, with an empty environment and the C locale, in which pacman prints the text of its source.
 - It accepts pacman 7 only. Another major version is an error until its output has been tested.
 - A reply with an error message, a missing field, a repeated label or fewer records than expected is an error. It is never a shorter result.
-- Before an inventory it checks that the database exists. Afterwards it checks that no program changed it in the meantime and that every package was reported.
+- Before every query it checks that the installed database exists and has a version, because pacman would otherwise create one, even for a search. After an inventory it checks that no program changed it in the meantime and that every package was reported.
+- It reports only the lists that pacman searched. A repository whose `Usage` leaves out searches is never called searched.
 - Pacman counts a package without a recorded reason as explicit. Scud reports what pacman says, and `unknown` when pacman names none or one that it does not know.
 - `arch` is the source of everything that `pacman.conf` enables, third-party repositories included. A policy that allows `arch` allows those too.
 

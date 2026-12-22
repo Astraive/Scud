@@ -56,13 +56,18 @@ impl PacmanBackend {
         }
     }
 
+    /// pacman's database directory. Every query needs it first: where the installed database is
+    /// missing or has no version yet, pacman creates one, even for a search.
     fn database(&self, progress: Progress) -> Result<PathBuf, BackendFailure> {
-        let path = self.programs.configuration("DBPath", progress)?;
-        Ok(path.trim_end_matches('\n').into())
+        let path = self.programs.configuration(&["DBPath"], progress)?;
+        let database = PathBuf::from(path.trim_end_matches('\n'));
+        let version = database.join("local/ALPM_DB_VERSION");
+        fs::metadata(version).map_err(|error| read_failure(error.kind()))?;
+        Ok(database)
     }
 
-    /// The local package lists that the request may use, in pacman's own order. pacman gives a
-    /// downloaded list the date at which the server published it.
+    /// The local package lists that pacman searches for the request, in its own order. pacman
+    /// gives a downloaded list the date at which the server published it.
     fn indexes(
         &self,
         request: &PackageRequest,
@@ -70,7 +75,8 @@ impl PacmanBackend {
     ) -> Result<Vec<PackageIndex>, BackendFailure> {
         let database = self.database(progress)?;
         let mut indexes = Vec::new();
-        let names = self.programs.configuration("--repo-list", progress)?;
+        let names = self.programs.configuration(&["--repo-list"], progress)?;
+        let mut unsearched = false;
         for name in names.lines() {
             let repository: RepositoryName = name.parse().map_err(|_| malformed())?;
             if request
@@ -78,6 +84,16 @@ impl PacmanBackend {
                 .as_ref()
                 .is_some_and(|wanted| *wanted != repository)
             {
+                continue;
+            }
+            let usage = self
+                .programs
+                .configuration(&["--repo", name, "Usage"], progress)?;
+            if !usage.lines().any(|use_| matches!(use_, "All" | "Search")) {
+                progress(&format!(
+                    "pacman's configuration excludes `{name}` from searches."
+                ));
+                unsearched = true;
                 continue;
             }
             let list = database.join("sync").join(format!("{repository}.db"));
@@ -91,6 +107,10 @@ impl PacmanBackend {
                 repository: repository.into(),
                 published_at,
             });
+        }
+        // Nothing is known about a repository that pacman skips, so it has no "not found".
+        if indexes.is_empty() && unsearched {
+            return Err(BackendFailure::Unsupported);
         }
         if !indexes.is_empty() && indexes.iter().all(|index| index.published_at.is_none()) {
             progress("pacman has no package lists yet. A full system upgrade downloads them.");
@@ -212,8 +232,7 @@ fn literal(name: &PackageName) -> String {
     name.as_str().replace('.', "[.]").replace('+', "[+]")
 }
 
-/// The state of the installed database that every transaction changes. It fails while there is
-/// no database, because pacman itself would then create an empty one and report no packages.
+/// The state of the installed database that every transaction changes.
 fn installed_state(database: &Path) -> Result<(SystemTime, usize), BackendFailure> {
     let local = database.join("local");
     let read = || {
@@ -268,8 +287,16 @@ impl Backend for PacmanBackend {
         let before = installed_state(&database)?;
         let reply = self.programs.pacman(["-Qi"])?;
         // Half of a running transaction is not a state that anybody asked for.
-        if lock.exists() || installed_state(&database)? != before {
-            progress("Another program is changing the installed packages.");
+        if lock.exists() {
+            progress(&format!(
+                "pacman's lock file {} exists. Another program is changing the packages, or one \
+                 was interrupted.",
+                lock.display()
+            ));
+            return Err(BackendFailure::Unavailable);
+        }
+        if installed_state(&database)? != before {
+            progress("Another program changed the installed packages in the meantime.");
             return Err(BackendFailure::Unavailable);
         }
         // The record itself has the reason `Unknown` then.

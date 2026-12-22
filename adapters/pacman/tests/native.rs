@@ -325,8 +325,61 @@ fn an_unreadable_installed_database_is_an_error() {
     fs::rename(lab.path("db/local"), lab.path("db/away")).unwrap();
     let error = lab.installed().unwrap_err();
     assert_eq!(error.cause.code(), "backend-unavailable");
-    // Asked directly, pacman creates an empty database here.
-    assert!(!lab.path("db/local").exists());
+}
+
+#[test]
+#[ignore = "needs pacman 7"]
+fn no_query_creates_an_installed_database() {
+    let lab = Lab::new();
+    let refused = |state: &str| {
+        let before = lab.fingerprint();
+        for error in [
+            lab.search("jq").unwrap_err(),
+            lab.info("one/jq").unwrap_err(),
+            lab.installed().unwrap_err(),
+        ] {
+            assert_eq!(error.cause.code(), "backend-unavailable", "{state}");
+        }
+        assert_eq!(lab.fingerprint(), before, "{state}");
+    };
+    fs::rename(lab.path("db/local"), lab.path("db/away")).unwrap();
+    refused("missing");
+    fs::create_dir(lab.path("db/local")).unwrap();
+    refused("empty");
+
+    // Asked directly, pacman writes its version there, even for a search.
+    let programs = env::var("SCUD_TEST_PROGRAMS").unwrap_or("/usr/bin".to_owned());
+    let asked = Command::new(Path::new(&programs).join("pacman"))
+        .arg("--config")
+        .arg(lab.path("pacman.conf"))
+        .args(["-Ss", "jq"])
+        .status()
+        .unwrap();
+    assert!(asked.success());
+    assert!(lab.path("db/local/ALPM_DB_VERSION").exists());
+}
+
+#[test]
+#[ignore = "needs pacman 7"]
+fn a_repository_that_pacman_does_not_search_is_not_called_searched() {
+    let lab = Lab::new();
+    let config = fs::read_to_string(lab.path("pacman.conf")).unwrap();
+    fs::write(
+        lab.path("pacman.conf"),
+        config.replace("[two]\n", "[two]\nUsage = Sync Install\n"),
+    )
+    .unwrap();
+    let none = lab.search("gojq").unwrap();
+    assert_eq!(none.found, []);
+    let searched: Vec<_> = none.indexes.iter().map(|index| &index.repository).collect();
+    assert_eq!(searched, ["one"]);
+    // It does have the package, so "not found" would be wrong.
+    for error in [
+        lab.info("two/gojq").unwrap_err(),
+        lab.search("two/gojq").unwrap_err(),
+    ] {
+        assert_eq!(error.cause.code(), "missing-capability");
+    }
 }
 
 #[test]
