@@ -833,7 +833,7 @@ scud/
 └── README.md
 ```
 
-These are proposed logical boundaries, not mandatory separate processes or immediate crates. Start with a small Cargo workspace and split crates only when useful for API stability, testing, privilege separation or build independence.
+These are proposed logical boundaries, not mandatory separate processes or immediate crates. Start with a small Cargo workspace and split crates only when useful for API stability, testing, privilege separation or build independence. The [crate layout decision](../decisions/scud-core-001.md) records which crates exist.
 
 | Library candidate | Purpose |
 |---|---|
