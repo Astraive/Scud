@@ -27,6 +27,8 @@ struct Environment {
     #[serde(flatten)]
     record: EnvironmentRecord,
     capabilities: BTreeSet<Capability>,
+    /// Makes the capability probe in this environment answer with this native state.
+    probe_failure: Option<String>,
     #[serde(default)]
     progress: Vec<String>,
     #[serde(default)]
@@ -181,8 +183,12 @@ impl Backend for SyntheticBackend {
         }
     }
 
-    fn capabilities(&self, target: &Target) -> BTreeSet<Capability> {
-        self.environment(target).capabilities.clone()
+    fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure> {
+        let environment = self.environment(target);
+        match &environment.probe_failure {
+            Some(state) => Err(failure(state)),
+            None => Ok(environment.capabilities.clone()),
+        }
     }
 
     fn inventory(
