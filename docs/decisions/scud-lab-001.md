@@ -46,7 +46,7 @@ Signed offline Ubuntu APT media is a **candidate** only. Normal Distrobox bootst
 
 ## 2026-12-22 UTC: scripted rehearsals, still not approved
 
-A [harness](../../tests/proof/run_proof.py) now prepares this host and rehearses the CLI run in a disposable VM on a GitHub-hosted runner. A rehearsal tests the harness. It is not either experiment, needs no approval of the pair because it cannot count as a result, and says `rehearsal` in its record. The conditions above still block both experiments. The [proposed approval text](scud-lab-001-approval.md) names the exact values.
+A [harness](../../tests/proof/run_proof.py) now prepares this host and rehearses the CLI run in a disposable VM on a GitHub-hosted runner. A rehearsal tests the harness. It is not either experiment, cannot count as a result of any issue that needs the approved pair, and says `rehearsal` in its record. Running rehearsals before approval relaxes the rule above that selection does not permit setup or guest execution; the owner has yet to [confirm that](scud-lab-001-approval.md#a-choice-for-the-owner-to-confirm). The conditions above still block both experiments. The [proposed approval text](scud-lab-001-approval.md) names the exact values.
 
 What changed from the 2026-12-17 candidate:
 
