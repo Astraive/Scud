@@ -2,6 +2,8 @@
 
 [Harness](../proof/run_proof.py) · [Issue #14](https://github.com/Astraive/Scud/issues/14) · **2026-12-22 UTC**
 
+**Issue still open.** These are rehearsals on an unapproved pair, so they do not count as its result, and no baseline owner is named. Both wait on [#10](https://github.com/Astraive/Scud/issues/10); [#12](https://github.com/Astraive/Scud/issues/12) and [#13](https://github.com/Astraive/Scud/issues/13) also come first. An approved run has to repeat them.
+
 Rehearsed twice in disposable Arch VMs under KVM: A [cli-51063157788-1](https://github.com/Astraive/Scud/actions/runs/51063157788) at `dd0f0d9cef440416ce48c609283852a78926c3fb` and B [cli-51064655851-1](https://github.com/Astraive/Scud/actions/runs/51064655851) at `37fd6657bf50ee7d73e5c6d094a769a4d07c02d2`. Both gave the results below. The [records](m0-cli-rehearsals.json) list what each run owned before teardown.
 
 The comparison covers the native inventory, pacman's transaction log, the resolution of `jq` and `ubuntu-jq`, every file of the test account outside Podman's storage directory, and Podman's own lists of containers, images and volumes.
@@ -18,8 +20,8 @@ The comparison covers the native inventory, pacman's transaction log, the resolu
 
 | Field | Value |
 | --- | --- |
-| Approved image digest | **Omitted: none is approved.** The [proposed](../../docs/decisions/scud-lab-001-approval.md) guest digest `sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a` was used. Approval is [#10](https://github.com/Astraive/Scud/issues/10). |
+| Approved image digest | **Missing: none is approved.** The [proposed](../../docs/decisions/scud-lab-001-approval.md) guest digest `sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a` was used. Approval is [#10](https://github.com/Astraive/Scud/issues/10). |
 | Tool-preparation cutoff | A `2026-12-22T12:59:20Z`; B `2026-12-22T13:07:00Z` |
-| Baseline owner | **Omitted: none is named.** Only the repository owner can name one. The workflow prepared the baseline. |
+| Baseline owner | **Missing: none is named.** Only the repository owner can name one. The workflow prepared the baseline. |
 | Reset reference | Sealed prepared disk, SHA-256 A `c8bbda99fdbbdb5858eae7ffffbc96007fdd4596cc62ca15899ca3256a53a57b`; B `6f52caf062976b96db8cbed37afbd3c4e06d20acffead7bca3a74469f610a15b` |
 | Reviewer | Self-check by the author. Independent review happens on the pull request. |

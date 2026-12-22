@@ -4,17 +4,26 @@
 
 ## What the owner would post
 
-Post this as a comment on issue #10, from your own account, with a real name in the last line:
+Post this as a comment on issue #10, from your own account, with the GitHub login of the accountable person in the last line:
 
 ```text
 I approve one disposable CLI proof run of this exact target for SCUD-LAB-001.
 
 Target ID: ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e
 Scope: CLI run only
-Baseline owner: <name>
+Baseline owner: @<login>
 ```
 
-Then start the workflow **M0 CLI proof** on `main` with that comment's ID (the number after `#issuecomment-` in its link) as `approval-comment`. The harness refuses a comment that is on another issue, comes from outside the organization, was posted by an app, names another target or scope, or leaves the baseline owner as a placeholder. The comment gives the reviewer and the date.
+Then start the workflow **M0 CLI proof** on `main` with that comment's ID (the number after `#issuecomment-` in its link) as `approval-comment`. The harness refuses a comment that is on another issue, comes from outside the organization, was posted by an app, was edited, names another target or scope, or names no `@login` as baseline owner. If the text needs a correction, post a new comment. The run record keeps the comment's link, author, date and the SHA-256 of its text.
+
+Two things the harness cannot check:
+
+- **Who wrote it.** GitHub shows which account posted the comment, and accepts any organization member. The reviewer confirms that it is the owner's.
+- **Single use.** One comment covers one run. The reviewer checks that no other run record names the same comment.
+
+## A choice for the owner to confirm
+
+The target sheet said that selection does not permit setup or guest execution. The rehearsals did both, on this unapproved pair, in machines that were thrown away. They test the harness and do not count as results of #10 to #14 or of either experiment. If the owner wants no rehearsals either, remove the workflow's `pull_request` trigger.
 
 ## What the target ID covers
 

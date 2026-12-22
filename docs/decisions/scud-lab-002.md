@@ -17,7 +17,7 @@ The two allocation manifests are [allocation-cli.json](../../tests/proof/allocat
 ## Rules
 
 1. Only the graphical run may request a display session, and it must name one.
-2. Any home other than the synthetic one disqualifies the target. The check compares declared and mounted paths. It never opens a home to look for personal data.
+2. A manifest may declare only the synthetic home and the fixed paths that Distrobox itself shares. Anything else, so any other home wherever it lies, disqualifies the target. The check compares paths. It never opens a home to look for personal data. `/` is one of the fixed paths, so another home on that host would be closed to the guest by file permissions only; the prepared machine has the operator's account and no personal one.
 3. A path that the created container mounts but the manifest does not declare stops the run before the guest installs anything for the proof.
 4. `distrobox create` writes a desktop entry and an icon by default. The CLI run turns that off with `--no-entry`, because launchers belong to the graphical run.
 
