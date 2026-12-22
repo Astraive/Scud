@@ -36,6 +36,17 @@ impl<'a> Router<'a> {
         Self { backends, settings }
     }
 
+    /// The environment that an operation without a package would use. It asks the backends which
+    /// environments they have and dispatches nothing.
+    pub fn target(&self, operation: Operation) -> Result<TargetIdentity, Error> {
+        let bound = self
+            .bind(None)
+            .map_err(|cause| Error::new(cause, Some(operation)))?;
+        Ok(Target::bind(bound.backend.id(), &bound.record)
+            .identity()
+            .clone())
+    }
+
     pub fn inventory(&self, progress: Progress) -> Result<Answer<Vec<InstalledPackage>>, Error> {
         let bound = self
             .bind(None)

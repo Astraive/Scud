@@ -94,7 +94,8 @@ pub struct Context<'a> {
     pub user_settings: Option<PathBuf>,
     /// Where Scud keeps its own records. Absent when the user has no state directory.
     pub state: Option<PathBuf>,
-    pub now: SystemTime,
+    /// The clock.
+    pub now: &'a dyn Fn() -> SystemTime,
     /// The width of the terminal, when standard output is one.
     pub width: Option<usize>,
 }
@@ -106,7 +107,7 @@ pub fn main(backends: &[&dyn Backend], system_settings: impl AsRef<Path>) -> Exi
         system_settings: system_settings.as_ref(),
         user_settings: xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("settings.toml")),
         state: xdg("XDG_STATE_HOME", ".local/state"),
-        now: SystemTime::now(),
+        now: &SystemTime::now,
         width: rustix::termios::tcgetwinsize(io::stdout())
             .ok()
             .map(|size| size.ws_col.into())
@@ -262,6 +263,11 @@ fn list(
             observation,
         }))
     };
+    // From here on the read that follows is newer than any stored one.
+    let recorder = match &store {
+        Some(store) => Some(store.lock(&router.target(Operation::Inventory)?)),
+        None => None,
+    };
     let answer = match router.inventory(progress) {
         Ok(answer) => answer,
         Err(error) => {
@@ -277,9 +283,9 @@ fn list(
             return Ok(envelope);
         }
     };
-    let now = Timestamp::from(context.now);
-    let recorded =
-        store.map(|store| store.record(&answer.target, answer.value.clone(), now.clone()));
+    let now = Timestamp::from((context.now)());
+    let recorded = recorder
+        .map(|recorder| recorder.and_then(|lock| lock.record(answer.value.clone(), now.clone())));
     let mut warning = None;
     let observation = match recorded {
         Some(Ok(observation)) => observation,

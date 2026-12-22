@@ -4,13 +4,17 @@ mod support;
 
 use std::{
     fs,
+    io::{self, Write},
     path::PathBuf,
+    sync::mpsc,
+    thread,
     time::{Duration, UNIX_EPOCH},
 };
 
 use scud_adapter_synthetic::SyntheticBackend;
 use scud_cli::{Context, run};
-use scud_core::{Envelope, Status};
+use scud_core::{Envelope, InstallReason, InstalledPackage, Status};
+use scud_store::InventoryStore;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -42,25 +46,31 @@ impl Shell {
     }
 
     fn run(&self, line: &str) -> Ran {
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let mut stderr = Vec::new();
+        let (status, stdout) = self.run_with(line, &mut stderr);
+        Ran {
+            status,
+            stdout,
+            stderr: String::from_utf8(stderr).unwrap(),
+        }
+    }
+
+    fn run_with(&self, line: &str, stderr: &mut dyn Write) -> (Status, String) {
+        let mut stdout = Vec::new();
         let context = Context {
             backends: &[&self.backend],
             system_settings: &self.settings("system.toml"),
             user_settings: Some(self.settings("user.toml")),
             state: Some(self.directory.path().join("state")),
-            now: UNIX_EPOCH + Duration::from_secs(self.now),
+            now: &|| UNIX_EPOCH + Duration::from_secs(self.now),
             width: self.width,
         };
         let arguments = ["scud"]
             .into_iter()
             .chain(line.split_whitespace())
             .map(Into::into);
-        let status = run(arguments, &context, &mut stdout, &mut stderr).unwrap();
-        Ran {
-            status,
-            stdout: String::from_utf8(stdout).unwrap(),
-            stderr: String::from_utf8(stderr).unwrap(),
-        }
+        let status = run(arguments, &context, &mut stdout, stderr).unwrap();
+        (status, String::from_utf8(stdout).unwrap())
     }
 
     /// Runs with `--json`. Standard output must hold one valid result and nothing else.
@@ -417,6 +427,53 @@ fn the_last_observation_replaces_an_unavailable_backend_but_is_never_current() {
     let never = later.json("list --env offline");
     assert_eq!(never["status"], "failed");
     assert_eq!(never["payload"], Value::Null);
+}
+
+#[test]
+fn the_backend_is_asked_only_after_the_record_is_locked() {
+    /// Tells the test when the backend starts to answer.
+    struct Told(mpsc::Sender<()>);
+    impl Write for Told {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(());
+            Ok(text.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let shell = Shell::new();
+    let target: Envelope = serde_json::from_value(shell.json("list")).unwrap();
+    let store = InventoryStore::new(shell.settings("state/inventory"), "test");
+    let slower = store.lock(&target.target.unwrap()).unwrap();
+    let (told, asked) = mpsc::channel();
+    thread::scope(|scope| {
+        let directory = &shell.directory;
+        let overlapping = scope.spawn(move || {
+            let shell = Shell {
+                directory: tempfile::tempdir_in(directory.path()).unwrap(),
+                ..Shell::new()
+            };
+            // The same record, through another directory.
+            std::os::unix::fs::symlink(directory.path().join("state"), shell.settings("state"))
+                .unwrap();
+            shell.run_with("list --json", &mut Told(told)).0
+        });
+        let early = asked.recv_timeout(Duration::from_millis(300));
+        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+        // `tree` appeared, and this process read it before the other one could read anything.
+        let tree = InstalledPackage {
+            name: "tree".into(),
+            arch: "x86_64".into(),
+            version_raw: "2.2.1-1".into(),
+            reason: InstallReason::Explicit,
+        };
+        let now = (UNIX_EPOCH + Duration::from_secs(shell.now)).into();
+        slower.record(vec![tree], now).unwrap();
+        assert_eq!(overlapping.join().unwrap(), Status::Success);
+        asked.recv().unwrap();
+    });
 }
 
 #[test]
