@@ -16,7 +16,20 @@
         "sourceId": "arch",
         "repository": "extra",
         "versionRaw": "1.7.1-2",
-        "arch": "x86_64"
+        "arch": "x86_64",
+        "description": "Command-line JSON processor"
+      }
+    ],
+    "indexes": [
+      {
+        "sourceId": "arch",
+        "repository": "extra",
+        "publishedAt": "2026-12-15T04:13:58Z"
+      },
+      {
+        "sourceId": "arch",
+        "repository": "extra-testing",
+        "publishedAt": null
       }
     ]
   },

@@ -10,13 +10,16 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    time::SystemTime,
 };
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use scud_core::{
-    Backend, Cause, EffectiveSettings, Envelope, Error, Layer, LayerSettings, Operation,
-    PackageSelector, Payload, Router, Scope, Status,
+    Backend, Cause, Diagnostic, Domain, EffectiveSettings, Envelope, Error, Inventory, Layer,
+    LayerSettings, Observation, Operation, PackageSelector, Payload, Retry, Router, Scope,
+    SelectorError, Severity, Status, Timestamp,
 };
+use scud_store::{InventoryStore, StoreError, reconcile};
 
 mod human;
 
@@ -57,7 +60,12 @@ enum ScopeArgument {
 enum Command {
     /// Search the sources of one environment.
     Search {
-        /// `[source:]name[version]`, such as `jq`, `arch:jq` or `jq>=1.7`.
+        /// `[source:][repository/]name[version]`, such as `jq`, `arch:jq` or `jq>=1.7`.
+        package: String,
+    },
+    /// Show everything known about one package.
+    Info {
+        /// `[source:][repository/]name[version]`. It has to fit exactly one package.
         package: String,
     },
     /// List the installed packages of one environment.
@@ -84,6 +92,11 @@ pub struct Context<'a> {
     pub system_settings: &'a Path,
     /// Absent when the user has no configuration directory.
     pub user_settings: Option<PathBuf>,
+    /// Where Scud keeps its own records. Absent when the user has no state directory.
+    pub state: Option<PathBuf>,
+    pub now: SystemTime,
+    /// The width of the terminal, when standard output is one.
+    pub width: Option<usize>,
 }
 
 /// Runs the process's own command line.
@@ -91,7 +104,13 @@ pub fn main(backends: &[&dyn Backend], system_settings: impl AsRef<Path>) -> Exi
     let context = Context {
         backends,
         system_settings: system_settings.as_ref(),
-        user_settings: user_settings(),
+        user_settings: xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("settings.toml")),
+        state: xdg("XDG_STATE_HOME", ".local/state"),
+        now: SystemTime::now(),
+        width: rustix::termios::tcgetwinsize(io::stdout())
+            .ok()
+            .map(|size| size.ws_col.into())
+            .filter(|columns| *columns > 0),
     };
     match run(
         env::args_os(),
@@ -105,15 +124,15 @@ pub fn main(backends: &[&dyn Backend], system_settings: impl AsRef<Path>) -> Exi
     }
 }
 
-/// `$XDG_CONFIG_HOME/scud/settings.toml`. The XDG specification ignores relative paths.
-fn user_settings() -> Option<PathBuf> {
+/// Scud's directory in one of the XDG base directories. The specification ignores relative paths.
+fn xdg(variable: &str, default: &str) -> Option<PathBuf> {
     let absolute = |name| {
         env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let config = absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?;
-    Some(config.join("scud/settings.toml"))
+    let base = absolute(variable).or_else(|| Some(absolute("HOME")?.join(default)))?;
+    Some(base.join("scud"))
 }
 
 /// Runs one command line and writes its result. Fails only when the result cannot be written.
@@ -150,25 +169,19 @@ pub fn run(
         }
     };
 
-    let result = execute(&parsed, context, &mut |message| {
+    let envelope = execute(&parsed, context, &mut |message| {
         let _ = writeln!(stderr, "{}", human::plain(message));
-    });
+    })
+    .unwrap_or_else(|error| Envelope::failure(&error));
     if parsed.json {
-        let envelope = result.unwrap_or_else(|error| Envelope::failure(&error));
         return write_json(&envelope, stdout);
     }
-    match result {
-        Ok(envelope) => {
-            stdout.write_all(human::render(&envelope).as_bytes())?;
-            stdout.flush()?;
-            Ok(envelope.status)
-        }
-        Err(error) => {
-            let message = human::plain(&error.to_string());
-            let _ = writeln!(stderr, "error[{}]: {message}", error.cause.code());
-            Ok(error.cause.status())
-        }
+    stdout.write_all(human::render(&envelope, context.width).as_bytes())?;
+    stdout.flush()?;
+    for diagnostic in &envelope.diagnostics {
+        let _ = writeln!(stderr, "{}", human::diagnostic(diagnostic));
     }
+    Ok(envelope.status)
 }
 
 fn write_json(envelope: &Envelope, stdout: &mut dyn Write) -> io::Result<Status> {
@@ -189,24 +202,31 @@ fn execute(
     match &arguments.command {
         Command::Search { package } => {
             let operation = Operation::Search;
-            let selector = package
-                .parse::<PackageSelector>()
-                .map_err(|error| Error::new(error, Some(operation)))?;
+            let selector = selector(package, operation)?;
             let settings = settings(operation)?;
             let answer = Router::new(context.backends, &settings).search(&selector, progress)?;
             let payload = Payload::Search {
-                candidates: answer.value,
+                candidates: answer.value.found,
+                indexes: answer.value.indexes,
+            };
+            Ok(Envelope::success(operation, Some(answer.target), payload))
+        }
+        Command::Info { package } => {
+            let operation = Operation::Info;
+            let selector = selector(package, operation)?;
+            let settings = settings(operation)?;
+            let answer = Router::new(context.backends, &settings).info(&selector, progress)?;
+            let (package, indexes) = answer.value;
+            let payload = Payload::Info {
+                package: Box::new(package),
+                indexes,
             };
             Ok(Envelope::success(operation, Some(answer.target), payload))
         }
         Command::List => {
             let operation = Operation::Inventory;
             let settings = settings(operation)?;
-            let answer = Router::new(context.backends, &settings).inventory(progress)?;
-            let payload = Payload::Inventory {
-                packages: answer.value,
-            };
-            Ok(Envelope::success(operation, Some(answer.target), payload))
+            list(&Router::new(context.backends, &settings), context, progress)
         }
         Command::Settings => {
             let operation = Operation::Settings;
@@ -216,6 +236,79 @@ fn execute(
                 Payload::Settings(Box::new(settings(operation)?)),
             ))
         }
+    }
+}
+
+fn selector(package: &str, operation: Operation) -> Result<PackageSelector, Error> {
+    package
+        .parse()
+        .map_err(|error: SelectorError| Error::new(error, Some(operation)))
+}
+
+/// Lists what is installed now and records it. When the backend cannot say, the command fails but
+/// still shows the last observation, marked as such.
+fn list(
+    router: &Router,
+    context: &Context,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Envelope, Error> {
+    let store = context
+        .state
+        .as_ref()
+        .map(|state| InventoryStore::new(state.join("inventory"), VERSION));
+    let payload = |current, observation| {
+        Payload::Inventory(Box::new(Inventory {
+            current,
+            observation,
+        }))
+    };
+    let answer = match router.inventory(progress) {
+        Ok(answer) => answer,
+        Err(error) => {
+            let mut envelope = Envelope::failure(&error);
+            if let (Some(store), Some(target)) = (&store, &error.target) {
+                match store.last(target) {
+                    Ok(last) => {
+                        envelope.payload = last.map(|observation| payload(false, observation));
+                    }
+                    Err(error) => envelope.diagnostics.push(store_warning(&error)),
+                }
+            }
+            return Ok(envelope);
+        }
+    };
+    let now = Timestamp::from(context.now);
+    let recorded =
+        store.map(|store| store.record(&answer.target, answer.value.clone(), now.clone()));
+    let mut warning = None;
+    let observation = match recorded {
+        Some(Ok(observation)) => observation,
+        failed => {
+            warning = failed.and_then(Result::err);
+            Observation {
+                generation: None,
+                ..reconcile(None, answer.value, now)
+            }
+        }
+    };
+    let mut envelope = Envelope::success(
+        Operation::Inventory,
+        Some(answer.target),
+        payload(true, observation),
+    );
+    envelope
+        .diagnostics
+        .extend(warning.as_ref().map(store_warning));
+    Ok(envelope)
+}
+
+fn store_warning(error: &StoreError) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Warning,
+        code: "inventory-record-unusable".to_owned(),
+        domain: Domain::Store,
+        retry: Retry::Safe,
+        message: format!("Scud's own record of this environment was not used: {error}"),
     }
 }
 

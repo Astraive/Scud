@@ -10,7 +10,19 @@
     "generation": 7
   },
   "payload": {
-    "candidates": []
+    "candidates": [],
+    "indexes": [
+      {
+        "sourceId": "arch",
+        "repository": "extra",
+        "publishedAt": "2026-12-15T04:13:58Z"
+      },
+      {
+        "sourceId": "arch",
+        "repository": "extra-testing",
+        "publishedAt": null
+      }
+    ]
   },
   "diagnostics": []
 }

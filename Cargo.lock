@@ -552,7 +552,9 @@ name = "scud-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "rustix",
  "scud-core",
+ "scud-store",
  "serde_json",
 ]
 
@@ -565,6 +567,17 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "scud-store"
+version = "0.0.0"
+dependencies = [
+ "scud-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
