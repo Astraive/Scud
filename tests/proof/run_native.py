@@ -17,6 +17,8 @@ PREPARE = """echo 'Server = {snapshot}/$repo/os/$arch' | sudo tee /etc/pacman.d/
 sudo pacman -Syu --noconfirm
 ! pacman -Q jq || exit 1
 sudo install -m 755 /tmp/scud /usr/local/bin/scud
+# The program itself has to survive the power cut. Nothing is synchronized after this.
+sync
 """
 # pacman waits in this hook after it has taken its lock and before it changes a package.
 SLOW_HOOK = """[Trigger]
@@ -51,6 +53,8 @@ class Guest(Machine):
     def scud(self, command, user="laboperator"):
         prefix = "sudo " if user == "laboperator" else ""
         done = self.ssh(user, f"{prefix}/usr/local/bin/scud {command} --json", check=False)
+        if not done.stdout:
+            raise Stop(f"scud {command} printed no result, exit {done.returncode}: {done.stderr}")
         result = json.loads(done.stdout)
         return result | {"exit": done.returncode, "code": next((d["code"] for d in result["diagnostics"]), None)}
 
