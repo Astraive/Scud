@@ -27,4 +27,4 @@
 
 - Rust 1.97.0, pinned in `rust-toolchain.toml`. `Cargo.lock` is committed and every check uses `--locked`.
 - Runtime libraries: `clap`, `serde`, `serde_json`, `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema` and `tempfile`.
-- `scud --version` names the Git revision. A build outside a Git checkout reads `SCUD_REVISION`, or says `unknown`.
+- `scud --version` names the Git revision. Any other build, such as an archive unpacked inside a packaging repository, reads `SCUD_REVISION` or says `unknown`.
