@@ -51,6 +51,9 @@ struct Environment {
     evidence: Vec<Evidence>,
     /// The native state that an apply reports: `changed` means success.
     apply: Option<String>,
+    /// Whether the native log says that an interrupted operation ran to its end.
+    #[serde(default)]
+    finished: bool,
     /// What is installed once an apply has started, whatever it reports.
     installed_after: Option<Vec<InstalledPackage>>,
     /// Makes every lookup answer with this native state once an apply has started.
@@ -290,6 +293,11 @@ impl Backend for SyntheticBackend {
     ) -> Result<Vec<Evidence>, BackendFailure> {
         self.record(Capability::Verify, target, CallResult::Answered);
         Ok(self.environment(target).evidence.clone())
+    }
+
+    fn finished(&self, target: &Target, _operation_id: &str) -> Result<bool, BackendFailure> {
+        self.record(Capability::Reconcile, target, CallResult::Answered);
+        Ok(self.environment(target).finished)
     }
 
     fn apply(

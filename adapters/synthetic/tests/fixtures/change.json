@@ -7,7 +7,7 @@
       "scope": "system",
       "generation": 1,
       "sources": ["arch"],
-      "capabilities": ["inventory", "info", "prepare", "verify", "apply"],
+      "capabilities": ["inventory", "info", "prepare", "verify", "apply", "reconcile"],
       "candidates": [
         { "name": "jq", "sourceId": "arch", "repository": "extra", "versionRaw": "1.8.1-1", "arch": "x86_64" }
       ],

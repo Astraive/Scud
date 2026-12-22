@@ -1,8 +1,10 @@
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, DirBuilder, File, TryLockError},
     io::{self, ErrorKind},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use scud_core::{InstalledPackage, Receipt, Timestamp};
@@ -73,15 +75,24 @@ impl Journal {
         paths.iter().map(|path| self.read(path)).collect()
     }
 
-    /// Waits until no other process changes the machine through Scud.
-    pub fn lock(&self) -> Result<JournalWriter<'_>, StoreError> {
+    /// Waits until the deadline for another process that changes the machine through Scud.
+    pub fn lock(&self, deadline: Instant) -> Result<JournalWriter<'_>, StoreError> {
         // Everybody may see what changed the system, as in the native log.
         let mut builder = DirBuilder::new();
         builder.recursive(true).mode(0o755);
         let at = |error| self.at(&self.directory, error);
         builder.create(&self.directory).map_err(at)?;
         let lock = File::create(self.directory.join("lock")).map_err(at)?;
-        lock.lock().map_err(at)?;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::Error(error)) => return Err(at(error)),
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                    return Err(StoreError::Busy);
+                }
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
+            }
+        }
         Ok(JournalWriter {
             journal: self,
             _lock: lock,

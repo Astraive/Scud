@@ -75,15 +75,17 @@ pub struct Receipt {
 
 impl Outcome {
     /// Compares what is installed now with the packages before the operation and with the plan.
-    /// What the native package manager reported plays no part in it.
+    /// A report of success never replaces an effect that is missing. Without one (`finished`),
+    /// the effects are not enough: scripts that belong to them may not have run.
     pub fn observe(
         plan: &Plan,
         baseline: &[InstalledPackage],
         current: &[InstalledPackage],
+        finished: bool,
         observed_at: Timestamp,
     ) -> Self {
         let changes = differences(baseline, current);
-        let problems: Vec<_> = differences(&expected(&plan.proposal, baseline), current)
+        let mut problems: Vec<_> = differences(&expected(&plan.proposal, baseline), current)
             .iter()
             .map(|difference| {
                 let state = |package: &Option<InstalledPackage>| match package {
@@ -100,6 +102,13 @@ impl Outcome {
                 )
             })
             .collect();
+        if problems.is_empty() && !finished {
+            problems.push(
+                "every package is as planned, but the transaction did not end properly, so scripts \
+                 and hooks may not have run"
+                    .to_owned(),
+            );
+        }
         Self {
             state: if problems.is_empty() {
                 OutcomeState::Succeeded
