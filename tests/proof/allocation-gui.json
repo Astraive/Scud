@@ -1,0 +1,25 @@
+{
+  "kind": "gui",
+  "status": "planned; no graphical run exists",
+  "testHome": "/home/scudlab",
+  "sharedPaths": [
+    "/",
+    "/dev",
+    "/dev/null",
+    "/dev/shm",
+    "/etc/hostname",
+    "/etc/hosts",
+    "/etc/resolv.conf",
+    "/home/scudlab",
+    "/run/user/1100",
+    "/sys",
+    "/tmp",
+    "/usr/bin/distrobox-export",
+    "/usr/bin/distrobox-host-exec",
+    "/usr/bin/distrobox-init"
+  ],
+  "displaySession": "a dedicated X11 server for the scudlab account inside the disposable VM",
+  "installerPermission": "The operator account may use sudo before the cutoff. The scudlab account has no sudo; APT runs as root only inside the rootless guest.",
+  "testOwned": ["container", "guest image", "desktop entry", "disposable marker"],
+  "teardownOwner": "the run that created them"
+}
