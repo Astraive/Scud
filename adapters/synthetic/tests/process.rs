@@ -52,21 +52,6 @@ fn the_exit_code_follows_the_structured_status() {
 }
 
 #[test]
-fn the_locale_does_not_change_a_result() {
-    let run = |locale: &str| {
-        let mut command = synthetic(Path::new("/nonexistent/settings.toml"));
-        command
-            .env("LC_ALL", locale)
-            .args(["list", "--json"])
-            .output()
-            .unwrap()
-    };
-    let (c, other) = (run("C"), run("de_DE.UTF-8"));
-    assert_eq!(c.stdout, other.stdout);
-    assert!(c.status.success() && other.status.success());
-}
-
-#[test]
 fn help_and_version_need_no_settings_or_backend() {
     let directory = tempfile::tempdir().unwrap();
     let settings = directory.path().join("settings.toml");

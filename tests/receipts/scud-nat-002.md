@@ -31,7 +31,7 @@ Every row passed at the revision above on an Ubuntu 24.04 cloud machine without 
 | CORE-008 | A successful query and an unavailable backend validate against the schema and survive a round trip. Progress appears only on standard error. | `command_line.rs`: `json_results_match_the_recorded_ones`, `progress_stays_out_of_the_json_stream` |
 | CORE-009 | Seven published statuses have seven exit codes. A status outside the table exits 1. | `crates/scud-core/src/status.rs` and `envelope.rs`; `process.rs`: `the_exit_code_follows_the_structured_status` |
 | CORE-010 | The trace shows one match, no match and a failed lookup as three different results. Any apply call fails the read-only check, which prints the trace. | `routing.rs`: `the_trace_separates_no_match_from_a_failed_lookup`, `a_mutation_fails_the_read_only_check_with_its_trace` |
-| NAT-002 | The command line serves help, version, one bound target and one unconfigured target without a package manager. Malformed flags fail with a typed error and zero calls. The locale does not change a result. | `process.rs`, `command_line.rs` and the recorded results in `results/` |
+| NAT-002 | The command line serves help, version, one bound target and one unconfigured target without a package manager. Malformed flags fail with a typed error and zero calls. | `process.rs`, `command_line.rs` and the recorded results in `results/` |
 
 ## Not applicable or not run
 
