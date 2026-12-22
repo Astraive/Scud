@@ -211,5 +211,41 @@ class Cleanup(unittest.TestCase):
         self.assertEqual((lost["verdict"], lost["unownedChanges"]), ("review", ["/h/preserved"]))
 
 
+
+class Rehearsals(unittest.TestCase):
+    """The committed records of real runs, and the approval text that quotes their target."""
+
+    ROOT = HERE.parents[1]
+    RECORDS = json.loads((ROOT / "tests/receipts/m0-cli-rehearsals.json").read_text())
+    TARGET_ID = evidence.sha256((HERE / "target.json").read_text())
+
+    def test_two_real_runs_share_a_nickname_and_nothing_else(self):
+        first, second = self.RECORDS
+        self.assertEqual(first["run"]["nickname"], second["run"]["nickname"])
+        for record in self.RECORDS:
+            self.assertEqual(record["run"]["targetId"], self.TARGET_ID)
+            self.assertEqual(evidence.discharge_problems(record["run"], record["teardown"]), [])
+        self.assertEqual(
+            evidence.discharge_problems(second["run"], first["teardown"]),
+            [f"{key} differs or is missing" for key in ("runId", "harnessRevision", "resetSha256", "overlayId")])
+
+    def test_records_say_rehearsal_and_kept_the_pinned_native_inventory(self):
+        for record in self.RECORDS:
+            self.assertEqual(record["run"]["status"], "rehearsal")
+            self.assertEqual(set(record["observations"]["nativeInventorySha256"].values()),
+                             {TARGET["host"]["preparedInventorySha256"]})
+
+    def test_the_approval_text_names_this_target_and_no_baseline_owner(self):
+        text = (self.ROOT / "docs/decisions/scud-lab-001-approval.md").read_text()
+        for value in (
+            TARGET["host"]["imageSha256"], TARGET["host"]["imageSigner"], *TARGET["host"]["tools"].values(),
+            TARGET["host"]["preparedInventorySha256"], TARGET["guest"]["image"], TARGET["guest"]["indexDigest"],
+        ):
+            self.assertIn(value, text)
+        comment = {"issue_url": "issue", "author_association": "MEMBER", "body": text.split("```")[1]}
+        self.assertEqual(evidence.approval_problems(comment, "issue", self.TARGET_ID),
+                         ["the comment names no baseline owner"])
+
+
 if __name__ == "__main__":
     unittest.main()
