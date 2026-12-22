@@ -1,0 +1,21 @@
+{
+  "host": {
+    "image": "https://geo.mirror.pkgbuild.com/images/v20261215.640028/Arch-Linux-x86_64-cloudimg-20261215.640028.qcow2",
+    "imageSha256": "3de1de012f79d1a1f7b06be245563f37074f02502361016419e3dcb35e64cb29",
+    "imageSigner": "1B9A16984A4E8CB448712D2AE0B78BF4326C6F8F",
+    "architecture": "x86_64",
+    "packageSnapshot": "https://archive.archlinux.org/repos/2026/12/15",
+    "tools": {
+      "pacman": "7.1.0.r9.g54d9411-4",
+      "podman": "6.2.1-1",
+      "distrobox": "1.8.2.6-1"
+    },
+    "preparedInventorySha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "guest": {
+    "image": "docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+    "indexDigest": "sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",
+    "release": "24.04",
+    "packageSnapshot": "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z"
+  }
+}
