@@ -523,6 +523,26 @@ fn pacman_is_told_to_go_on_only_with_the_authorized_transaction() {
 }
 
 #[test]
+fn the_end_of_an_operation_is_found_in_the_log() {
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    let finished = |id: &str| replies.ask(|router| router.finished(&plan, id)).unwrap();
+    replies.set(
+        "pacman.log",
+        "[time] [PACMAN] Running 'pacman --config /tmp/scud-A-1-x/pacman.conf -S -- core/jq'\n\
+         [time] [ALPM] transaction started\n\
+         [time] [PACMAN] Running 'pacman --config /tmp/scud-A-11-y/pacman.conf -S -- core/jq'\n\
+         [time] [ALPM] transaction started\n\
+         [time] [ALPM] transaction completed\n",
+    );
+    // The completion belongs to the next one.
+    assert!(!finished("A-1"));
+    assert!(finished("A-11"));
+    // pacman was never started for it.
+    assert!(!finished("A-2"));
+}
+
+#[test]
 fn a_transaction_that_ended_badly_has_no_success() {
     for (name, contents, expected) in [
         ("-S.code", "1", "unknown-backend-state"),

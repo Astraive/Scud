@@ -8,15 +8,16 @@ use std::{
 
 use scud_core::{
     Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest, Completion,
-    Component, Diagnostic, Digest, Domain, Envelope, Error, InstalledPackage, NotAuthorized,
-    Operation, Outcome, OutcomeState, PackageSelector, Payload, Plan, PlanId, Receipt, Retry,
-    Router, Severity, Status, Timestamp,
+    Component, Digest, Envelope, Error, InstalledPackage, NotAuthorized, Operation, Outcome,
+    OutcomeState, PackageSelector, Payload, Plan, PlanId, Receipt, Router, Status, Timestamp,
 };
 use scud_store::{Entry, Journal, StoreError};
 
 use crate::{Context, VERSION, human};
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
+
+const DEFAULT_WAIT: u16 = 10;
 
 #[derive(clap::Args)]
 pub struct ChangeOptions {
@@ -28,7 +29,7 @@ pub struct ChangeOptions {
     #[arg(long, value_name = "ID")]
     plan: Option<PlanId>,
     /// How long to wait for another package manager to finish.
-    #[arg(long, value_name = "SECONDS", default_value_t = 10)]
+    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
 }
 
@@ -55,7 +56,7 @@ pub fn run(
         target: target.clone().map(Box::new),
         ..Error::new(cause, Some(operation))
     };
-    let unusable = |error: StoreError| failed(Cause::Journal(error.to_string()));
+    let unusable = |error: StoreError| failed(journal_cause(&error));
 
     let may_apply = !options.dry_run && (options.plan.is_some() || context.ask.is_some());
     let is_root = context.actor_uid == 0;
@@ -63,7 +64,7 @@ pub fn run(
         let mut receipt = unchanged(plan, now());
         if may_apply && is_root {
             let journal = journal(context);
-            let writer = journal.lock().map_err(unusable)?;
+            let writer = journal.lock(deadline).map_err(unusable)?;
             let id = writer.new_id(&receipt.started_at);
             receipt.operation_id = Some(id.clone());
             let entry = Entry {
@@ -111,7 +112,7 @@ pub fn run(
     };
 
     let journal = journal(context);
-    let writer = journal.lock().map_err(unusable)?;
+    let writer = journal.lock(deadline).map_err(unusable)?;
     if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
         return Err(failed(Cause::Unresolved(open.0)));
     }
@@ -191,7 +192,9 @@ pub fn run(
         });
     } else {
         let seen = router.observe(&entry.receipt.plan, progress);
-        entry.receipt.outcome = seen.ok().map(|packages| outcome(&entry, &packages, now()));
+        entry.receipt.outcome = seen
+            .ok()
+            .map(|packages| outcome(&entry, &packages, applied.is_ok(), now()));
     }
     writer.write(&id, &entry).map_err(unusable)?;
     Ok(finished(operation, entry.receipt, applied.err()))
@@ -206,7 +209,7 @@ pub fn reconcile(
 ) -> Result<Envelope, Error> {
     let operation = Operation::Reconcile;
     let failed = |cause| Error::new(cause, Some(operation));
-    let unusable = |error: StoreError| failed(Cause::Journal(error.to_string()));
+    let unusable = |error: StoreError| failed(journal_cause(&error));
     let journal = journal(context);
     if unresolved(&journal).map_err(unusable)?.is_empty() {
         let operations = Vec::new();
@@ -218,12 +221,22 @@ pub fn reconcile(
     if context.actor_uid != 0 {
         return Err(failed(Cause::RootRequired));
     }
-    let writer = journal.lock().map_err(unusable)?;
+    let deadline = Instant::now() + Duration::from_secs(DEFAULT_WAIT.into());
+    let writer = journal.lock(deadline).map_err(unusable)?;
     let mut operations = Vec::new();
     let mut repairs = Vec::new();
     for (id, mut entry) in unresolved(&journal).map_err(unusable)? {
         let packages = router.observe(&entry.receipt.plan, progress)?;
-        entry.receipt.outcome = Some(outcome(&entry, &packages, Timestamp::from((context.now)())));
+        let finished = match &entry.receipt.completion {
+            Some(completion) => completion.succeeded,
+            None => router.finished(&entry.receipt.plan, &id)?,
+        };
+        entry.receipt.outcome = Some(outcome(
+            &entry,
+            &packages,
+            finished,
+            Timestamp::from((context.now)()),
+        ));
         writer.write(&id, &entry).map_err(unusable)?;
         repairs.extend(not_as_planned(&entry.receipt).filter(|_| {
             entry
@@ -269,6 +282,13 @@ pub fn history(id: Option<&str>, context: &Context) -> Result<Envelope, Error> {
     }
 }
 
+fn journal_cause(error: &StoreError) -> Cause {
+    match error {
+        StoreError::Busy => Cause::OperationRunning,
+        error => Cause::Journal(error.to_string()),
+    }
+}
+
 fn unresolved(journal: &Journal) -> Result<Vec<(String, Entry)>, StoreError> {
     Ok(journal
         .entries()?
@@ -278,8 +298,19 @@ fn unresolved(journal: &Journal) -> Result<Vec<(String, Entry)>, StoreError> {
         .collect())
 }
 
-fn outcome(entry: &Entry, packages: &[InstalledPackage], now: Timestamp) -> Outcome {
-    Outcome::observe(&entry.receipt.plan, &entry.baseline, packages, now)
+fn outcome(
+    entry: &Entry,
+    packages: &[InstalledPackage],
+    finished: bool,
+    now: Timestamp,
+) -> Outcome {
+    Outcome::observe(
+        &entry.receipt.plan,
+        &entry.baseline,
+        packages,
+        finished,
+        now,
+    )
 }
 
 fn unchanged(plan: Plan, now: Timestamp) -> Receipt {
@@ -336,15 +367,6 @@ fn finished(operation: Operation, receipt: Receipt, error: Option<Error>) -> Env
         }),
         None => Envelope::success(operation, Some(target), receipt_payload(receipt.clone())),
     };
-    if let (Status::Success, Some(error)) = (envelope.status, error) {
-        envelope.diagnostics.push(Diagnostic {
-            severity: Severity::Warning,
-            code: "native-report-differs".to_owned(),
-            domain: Domain::Backend,
-            retry: Retry::Never,
-            message: format!("every planned change was found, although {error}"),
-        });
-    }
     envelope.payload = Some(receipt_payload(receipt));
     envelope
 }

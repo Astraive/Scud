@@ -1,10 +1,11 @@
 //! `scud install` and `scud remove` over the synthetic adapter: what is dispatched, what is
 //! recorded and what the user learns. The real pacman is in `tests/arch-root`.
 
-use std::{cell::RefCell, fs};
+use std::{cell::RefCell, fs, time::Instant};
 
 use scud_adapter_synthetic::SyntheticBackend;
 use scud_core::{Capability, Plan, Status};
+use scud_store::Journal;
 use serde_json::{Value, json};
 
 use super::{Shell, recorded};
@@ -441,6 +442,30 @@ fn an_interrupted_change_stays_unresolved_until_it_is_inspected() {
 }
 
 #[test]
+fn an_unheard_end_is_looked_up_in_the_native_log() {
+    for (finished, state) in [(true, "succeeded"), (false, "needs-repair")] {
+        let shell = shell(|_| {});
+        let result = shell.install();
+        // What is left when Scud was killed after the native package manager had started.
+        let id = &result["payload"]["receipt"]["operationId"];
+        let record = shell.settings(&format!("operations/{}.json", id.as_str().unwrap()));
+        let mut open: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        open["receipt"]["completion"] = Value::Null;
+        open["receipt"]["outcome"] = Value::Null;
+        fs::write(&record, open.to_string()).unwrap();
+
+        let shell = shell.with(|e| {
+            e["installed"] = e["installedAfter"].clone();
+            e["finished"] = json!(finished);
+        });
+        let inspected = shell.json("reconcile");
+        let found = &inspected["payload"]["operations"][0];
+        assert_eq!(found["outcome"]["state"], state);
+        assert_eq!(found["completion"], Value::Null);
+    }
+}
+
+#[test]
 fn a_reported_success_without_the_planned_effects_needs_repair() {
     let shell = shell(|e| {
         e["installedAfter"].as_array_mut().unwrap().pop();
@@ -491,7 +516,7 @@ fn a_failure_is_told_apart_by_what_it_left() {
     let result = shell.install();
     assert_eq!(
         (code(&result), &result["status"]),
-        ("native-report-differs", &json!("success"))
+        ("needs-repair", &json!("partial"))
     );
 }
 
@@ -502,7 +527,7 @@ fn a_busy_backend_is_waited_for_and_then_reported() {
         e["installedAfter"] = e["installed"].clone();
     });
     let id = shell.plan_id();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let result = shell.json(&format!("install jq --wait 1 --plan {id}"));
     assert!(started.elapsed().as_secs() < 5);
     assert!(shell.applied() > 1, "it tried again while it waited");
@@ -519,6 +544,19 @@ fn a_busy_backend_is_waited_for_and_then_reported() {
     let shell = shell.with(|_| {});
     let result = shell.json(&format!("install jq --plan {id}"));
     assert_eq!(result["status"], "success");
+}
+
+#[test]
+fn a_second_operation_waits_for_the_first_one_and_no_longer() {
+    let shell = shell(|_| {});
+    let journal = Journal::new(shell.settings("operations"), "test");
+    let first = journal.lock(Instant::now()).unwrap();
+    let id = shell.plan_id();
+    let line = format!("install jq --wait 0 --plan {id}");
+    assert_eq!(code(&shell.json(&line)), "backend-busy");
+    assert_eq!(shell.applied(), 0);
+    drop(first);
+    assert_eq!(shell.json(&line)["status"], "success");
 }
 
 #[test]

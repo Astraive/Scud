@@ -87,6 +87,8 @@ pub enum Cause {
         changed: bool,
         problems: Vec<String>,
     },
+    #[error("another Scud operation is running")]
+    OperationRunning,
     #[error("there is no operation {0}")]
     UnknownOperation(String),
     /// Without its record an operation may not start.
@@ -233,6 +235,7 @@ impl Cause {
             Self::NotAsPlanned { changed: false, .. } => {
                 ("not-applied", Domain::Backend, Failed, Retry::Safe)
             }
+            Self::OperationRunning => ("backend-busy", Domain::Store, Failed, Retry::Safe),
             Self::UnknownOperation(_) => {
                 ("unknown-operation", Domain::Request, Rejected, Retry::Never)
             }

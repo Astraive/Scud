@@ -249,6 +249,12 @@ pub trait Backend {
         Err(BackendFailure::Unsupported)
     }
 
+    /// Whether the native log says that the transaction of an operation ran to its end. Asked when
+    /// Scud itself was interrupted and never heard the result.
+    fn finished(&self, _target: &Target, _operation_id: &str) -> Result<bool, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
     /// The only method that may change installed packages. It holds the native lock, checks once
     /// more that the native solver still selects exactly the plan, and only then lets it go on.
     /// `operation_id` has to reach the native log.

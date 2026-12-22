@@ -331,8 +331,8 @@ def interruptions(root):
     result = lab.scud("reconcile")
     [receipt] = result["payload"]["operations"]
     print(json.dumps(receipt["outcome"], indent=2))
-    expect(receipt["outcome"]["state"] in ("succeeded", "needs-repair"),
-           f"after the administrator removed it, the packages decide: {receipt['outcome']['state']}")
+    expect((result["exit"], receipt["outcome"]["state"]) == (6, "needs-repair") and "scud-slow" in lab.installed(),
+           "after the administrator removed it: the package is there, but its script did not finish")
 
 
 def removals(root):

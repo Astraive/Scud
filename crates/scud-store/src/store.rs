@@ -26,6 +26,8 @@ pub enum StoreError {
     },
     #[error("{} belongs to another backend, `{backend}`", path.display())]
     OtherTarget { path: PathBuf, backend: String },
+    #[error("another Scud operation is running")]
+    Busy,
     #[error("the backend reported a package twice")]
     DuplicatePackage,
 }

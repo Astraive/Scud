@@ -209,6 +209,16 @@ impl<'a> Router<'a> {
             .map(|answer| answer.value)
     }
 
+    /// Whether the transaction of an operation ran to its end, from the native log.
+    pub fn finished(&self, plan: &Plan, operation_id: &str) -> Result<bool, Error> {
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Reconcile, |target| {
+                bound.backend.finished(target, operation_id)
+            })
+            .map(|answer| answer.value)
+    }
+
     /// The only way to a mutation.
     pub fn apply(
         &self,

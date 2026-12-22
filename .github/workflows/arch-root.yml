@@ -5,6 +5,8 @@ name: Arch root
       - adapters/pacman/**
       - crates/**
       - tests/arch-root/**
+      - tests/proof/run_*.py
+      - tests/proof/target.json
       - Cargo.lock
       - .github/workflows/arch-root.yml
   workflow_dispatch:
@@ -40,3 +42,31 @@ jobs:
           sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           sudo python3 -B tests/arch-root/run.py --measure \
             --scud target/debug/scud --native-tests "$NATIVE_TESTS"
+
+  guest:
+    name: Scud in an Arch virtual machine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build Scud
+        run: rustup toolchain install && cargo build --locked --bin scud
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cloud-image-utils qemu-system-x86 qemu-utils
+          # The runner user may not open /dev/kvm by default. This machine is thrown away after the job.
+          sudo chmod 666 /dev/kvm
+      # Shared with the M0 proof. The image is compared with its pin again every time.
+      - name: Restore the host image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lab/image
+          key: m0-host-image-${{ hashFiles('tests/proof/target.json') }}
+      - name: Install, remove and interrupt in the guest
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab"
+          python3 -B tests/proof/run_native.py --work-dir "$RUNNER_TEMP/lab" --scud target/debug/scud

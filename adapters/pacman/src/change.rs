@@ -26,6 +26,8 @@ const PROCEED: [&str; 2] = [
     ":: Proceed with installation? [Y/n] ",
     ":: Do you want to remove these packages? [Y/n] ",
 ];
+/// How the names of Scud's own temporary directories start.
+const TEMPORARY_PREFIX: &str = "scud-";
 const DOWNLOAD: &str = ":: Proceed with download? [Y/n] ";
 const DELETE_DAMAGED: &str = "Do you want to delete it? [Y/n] ";
 const PROXIES: [&str; 10] = [
@@ -272,7 +274,7 @@ impl PacmanBackend {
             .iter()
             .filter_map(|action| Some((action, action.artifact.as_ref()?)))
             .collect();
-        let directory = private_directory("scud-")?;
+        let directory = private_directory(TEMPORARY_PREFIX)?;
         let mut command = self.programs.command("pacman");
         command.arg("--config").arg(&self.programs.config);
         command.args(["--color", "never", "-Sw", "--"]).args(
@@ -350,7 +352,7 @@ impl PacmanBackend {
         let database = self.database(progress)?;
 
         // pacman logs its own command line, and with this path the ID of the operation.
-        let directory = private_directory(&format!("scud-{operation_id}-"))?;
+        let directory = private_directory(&format!("{TEMPORARY_PREFIX}{operation_id}-"))?;
         let config = directory.path().join("pacman.conf");
         let include = format!("Include = {}\n", self.programs.config.display());
         fs::write(&config, include).map_err(failed)?;
@@ -402,6 +404,23 @@ impl PacmanBackend {
         } else {
             Err(transcript.failure(progress))
         }
+    }
+
+    /// Looks for the end of the transaction that a command line with this operation started.
+    /// pacman runs its last hooks after it has logged that, so it says nothing about those.
+    pub(crate) fn log_has_completion(&self, operation_id: &str) -> Result<bool, BackendFailure> {
+        let log = self.programs.configuration(&["LogFile"], &mut |_| {})?;
+        let log = fs::read(log.trim_end_matches('\n')).map_err(failed)?;
+        let log = String::from_utf8_lossy(&log);
+        let mark = format!("{TEMPORARY_PREFIX}{operation_id}-");
+        let starts = |line: &&str| line.contains(" [PACMAN] Running '");
+        // Without that command line, Scud ended before it could start pacman.
+        Ok(log
+            .lines()
+            .skip_while(|line| !(starts(line) && line.contains(&mark)))
+            .skip(1)
+            .take_while(|line| !starts(line))
+            .any(|line| line.ends_with(" [ALPM] transaction completed")))
     }
 
     /// Compares the prepared transaction and everything it depends on with the plan.
@@ -542,7 +561,7 @@ impl PacmanBackend {
         arguments: &[String],
         progress: Progress,
     ) -> Result<Rehearsal, BackendFailure> {
-        let directory = private_directory("scud-")?;
+        let directory = private_directory(TEMPORARY_PREFIX)?;
         for name in ["local", "sync"] {
             symlink(database.join(name), directory.path().join(name)).map_err(failed)?;
         }

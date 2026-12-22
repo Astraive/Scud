@@ -342,6 +342,7 @@ impl Backend for PacmanBackend {
             Capability::Prepare,
             Capability::Verify,
             Capability::Apply,
+            Capability::Reconcile,
         ]))
     }
 
@@ -407,6 +408,10 @@ impl Backend for PacmanBackend {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<Evidence>, BackendFailure> {
         self.stage(plan, progress)
+    }
+
+    fn finished(&self, _target: &Target, operation_id: &str) -> Result<bool, BackendFailure> {
+        self.log_has_completion(operation_id)
     }
 
     fn apply(

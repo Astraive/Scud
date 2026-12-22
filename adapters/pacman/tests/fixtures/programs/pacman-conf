@@ -3,6 +3,7 @@
 replies=${2%/*}
 case $3 in
     '') cat "$replies/configuration" 2>/dev/null || echo '[options]' ;;
+    LogFile) echo "$replies/pacman.log" ;;
     DBPath) echo "$replies/" ;;
     --repo-list) printf 'core\nextra\n' ;;
     --repo) cat "$replies/$5.$4" 2>/dev/null || { [ "$5" != Usage ] || echo All; } ;;
