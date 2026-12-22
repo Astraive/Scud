@@ -46,10 +46,9 @@ struct Match<'t> {
 impl PacmanBackend {
     /// `programs` holds `pacman`, `pacman-conf` and `vercmp`.
     pub fn new(programs: impl Into<PathBuf>, config: impl Into<PathBuf>) -> Self {
-        let id = |text: &str| text.to_owned().try_into().expect("a valid identifier");
         Self {
             id: "pacman".parse().expect("a valid identifier"),
-            source: id("arch"),
+            source: "arch".parse().expect("a valid identifier"),
             programs: Programs {
                 directory: programs.into(),
                 config: config.into(),
