@@ -135,8 +135,12 @@ impl Lab {
     }
 
     fn search(&self, text: &str) -> Result<Lookup<PackageCandidate>, Error> {
-        self.ask(|router| router.search(&text.parse().unwrap(), &mut |_| {}))
-            .map(|answer| answer.value)
+        self.ask(|router| {
+            router.search(&text.parse().unwrap(), &mut |message| {
+                eprintln!("{message}")
+            })
+        })
+        .map(|answer| answer.value)
     }
 
     fn identities(&self, text: &str) -> Vec<String> {
@@ -153,12 +157,16 @@ impl Lab {
     }
 
     fn info(&self, text: &str) -> Result<(PackageDetail, Vec<PackageIndex>), Error> {
-        self.ask(|router| router.info(&text.parse().unwrap(), &mut |_| {}))
-            .map(|answer| answer.value)
+        self.ask(|router| {
+            router.info(&text.parse().unwrap(), &mut |message| {
+                eprintln!("{message}")
+            })
+        })
+        .map(|answer| answer.value)
     }
 
     fn installed(&self) -> Result<Vec<InstalledPackage>, Error> {
-        self.ask(|router| router.inventory(&mut |_| {}))
+        self.ask(|router| router.inventory(&mut |message| eprintln!("{message}")))
             .map(|answer| answer.value)
     }
 

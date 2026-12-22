@@ -22,8 +22,11 @@ pub struct Programs {
 pub struct Reply {
     pub text: String,
     code: Option<i32>,
-    reported_error: bool,
+    errors: Vec<String>,
 }
+
+/// Takes pacman's own messages. They are for people and never part of a result.
+pub type Progress<'p> = &'p mut dyn FnMut(&str);
 
 pub fn unknown(state: &str) -> BackendFailure {
     BackendFailure::Unknown(StateCode::new(state))
@@ -52,15 +55,19 @@ impl Programs {
     }
 
     /// One answer of `pacman-conf`, which resolves includes and defaults.
-    pub fn configuration(&self, question: &str) -> Result<String, BackendFailure> {
+    pub fn configuration(
+        &self,
+        question: &str,
+        progress: Progress,
+    ) -> Result<String, BackendFailure> {
         let mut command = self.command("pacman-conf");
         let reply = reply(command.arg("--config").arg(&self.config).arg(question))?;
-        reply.complete()
+        reply.complete(progress)
     }
 
     /// The first line of `pacman --version` that names one, such as `7.1.0`.
     pub fn version(&self) -> Result<String, BackendFailure> {
-        let text = reply(self.command("pacman").arg("--version"))?.complete()?;
+        let text = reply(self.command("pacman").arg("--version"))?.complete(&mut |_| {})?;
         text.split_once("Pacman v")
             .and_then(|(_, rest)| rest.split_whitespace().next())
             .map(str::to_owned)
@@ -73,7 +80,7 @@ impl Programs {
         left: &str,
         right: &str,
     ) -> Result<std::cmp::Ordering, BackendFailure> {
-        let text = reply(self.command("vercmp").args([left, right]))?.complete()?;
+        let text = reply(self.command("vercmp").args([left, right]))?.complete(&mut |_| {})?;
         match text.trim_end().parse::<i32>() {
             Ok(order) => Ok(order.cmp(&0)),
             Err(_) => Err(unknown("malformed-vercmp-reply")),
@@ -99,27 +106,33 @@ fn reply(command: &mut Command) -> Result<Reply, BackendFailure> {
     Ok(Reply {
         text: String::from_utf8_lossy(&output.stdout).into_owned(),
         code: output.status.code(),
-        reported_error: messages.lines().any(|line| line.starts_with("error: ")),
+        errors: messages
+            .lines()
+            .filter(|line| line.starts_with("error: "))
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
 impl Reply {
     /// The text of a query that has to succeed. pacman can print an error and still exit with
     /// zero, so both are checked.
-    pub fn complete(self) -> Result<String, BackendFailure> {
-        if self.code == Some(0) && !self.reported_error {
-            Ok(self.text)
-        } else {
-            Err(unknown("pacman-error"))
+    pub fn complete(self, progress: Progress) -> Result<String, BackendFailure> {
+        if self.code == Some(0) && self.errors.is_empty() {
+            return Ok(self.text);
         }
+        for error in &self.errors {
+            progress(&format!("pacman: {error}"));
+        }
+        Err(unknown("pacman-error"))
     }
 
     /// The text of a search. pacman ends a search without a match with 1 and no message.
-    pub fn matches(self) -> Result<String, BackendFailure> {
-        if self.code == Some(1) && self.text.is_empty() && !self.reported_error {
+    pub fn matches(self, progress: Progress) -> Result<String, BackendFailure> {
+        if self.code == Some(1) && self.text.is_empty() && self.errors.is_empty() {
             Ok(self.text)
         } else {
-            self.complete()
+            self.complete(progress)
         }
     }
 }
