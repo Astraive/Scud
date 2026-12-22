@@ -6,6 +6,12 @@ import re
 DIGEST = re.compile(r"[0-9a-f]{64}")
 PINNED_IMAGE = re.compile(r"[a-z0-9.-]+/[a-z0-9./_-]+@sha256:[0-9a-f]{64}")
 TEST_HOME = "/home/scudlab"
+APPROVED_REF = "refs/heads/main"
+# What rootless Distrobox itself shares. `/` holds other homes, which only file permissions keep closed.
+DISTROBOX_PATHS = {
+    "/", "/dev", "/dev/null", "/dev/shm", "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/run/user/1100",
+    "/sys", "/tmp", "/usr/bin/distrobox-export", "/usr/bin/distrobox-host-exec", "/usr/bin/distrobox-init",
+}
 IDENTITY = ("runId", "targetId", "harnessRevision", "resetSha256", "overlayId")
 
 
@@ -30,8 +36,11 @@ def approval_fields(comment):
     return dict(re.findall(r"^(Target ID|Scope|Baseline owner): *(.*?)[ \r]*$", comment["body"], re.M))
 
 
-def approval_problems(comment, issue_url, target_id):
-    """Check a GitHub issue comment as the approval of exactly this target."""
+def approval_problems(comment, issue_url, target_id, ref):
+    """Check a GitHub issue comment as the approval of exactly this target, for a run on main.
+
+    It shows which member's account posted the text, not that a person wrote it.
+    """
     problems = []
     fields = approval_fields(comment)
     if comment["issue_url"] != issue_url:
@@ -40,17 +49,22 @@ def approval_problems(comment, issue_url, target_id):
         problems.append("the author does not own or belong to the organization")
     if comment.get("performed_via_github_app"):
         problems.append("an app posted the comment, not the person")
+    # Others with write access can edit a comment, and it keeps its author.
+    if not comment.get("created_at") or comment.get("updated_at") != comment["created_at"]:
+        problems.append("the comment was edited, or its times are missing")
+    if ref != APPROVED_REF:
+        problems.append("an approved run must start from main")
     if fields.get("Target ID") != target_id:
         problems.append("the comment does not name this target ID")
     if fields.get("Scope") != "CLI run only":
         problems.append("the comment does not authorize the CLI run")
-    if not re.fullmatch(r"@?\w[\w .-]*", fields.get("Baseline owner", "")):
-        problems.append("the comment names no baseline owner")
+    if not re.fullmatch(r"@[A-Za-z0-9](-?[A-Za-z0-9])*", fields.get("Baseline owner", "")):
+        problems.append("the comment names no baseline owner by @login")
     return problems
 
 
 def allocation_problems(allocation, actual_mounts=()):
-    """Refuse a home other than the synthetic one, and a session the run kind does not need.
+    """Refuse any path beyond Distrobox's own and the synthetic home, and a session the run kind does not need.
 
     Paths are compared as declared. The contents of a home are never opened.
     """
@@ -58,8 +72,8 @@ def allocation_problems(allocation, actual_mounts=()):
     if allocation["testHome"] != TEST_HOME:
         problems.append("the test home is not the synthetic home")
     for path in allocation["sharedPaths"]:
-        if path.startswith("/home") and path != TEST_HOME:
-            problems.append(f"a home that is not synthetic is shared: {path}")
+        if path != TEST_HOME and path not in DISTROBOX_PATHS:
+            problems.append(f"neither the synthetic home nor one of Distrobox's paths: {path}")
     if (allocation["kind"] == "gui") != bool(allocation["displaySession"]):
         problems.append("only the graphical run may request a display session, and it must name one")
     problems += [

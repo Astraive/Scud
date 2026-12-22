@@ -406,10 +406,11 @@ def main():
         require(evidence.allocation_problems(allocation), "the allocation has a synthetic home and no display")
         if args.approval:
             comment = json.loads(args.approval.read_text())
-            require(evidence.approval_problems(comment, ISSUE, target_id), "the owner approved this target")
+            require(evidence.approval_problems(comment, ISSUE, target_id, os.environ.get("GITHUB_REF")),
+                    "an organization member's comment approves this target")
             approval = {
                 "status": "approved", "approvedBy": comment["user"]["login"], "approvedAt": comment["created_at"],
-                "approval": comment["html_url"],
+                "approval": comment["html_url"], "approvalBodySha256": evidence.sha256(comment["body"]),
                 "baselineOwner": evidence.approval_fields(comment)["Baseline owner"],
             }
         vendor = args.host_image.resolve()
