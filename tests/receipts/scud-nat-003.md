@@ -6,8 +6,8 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `1e3c1e580f22f55b8b05201004756dda88cb4d3b` |
-| Run | [Arch root, 51156910080](https://github.com/Astraive/Scud/actions/runs/51156910080/job/157991737949): every check passed |
+| Revision under test | `782584438cc4f44c67c42915f363780e896f03e1` |
+| Run | [Arch root, 51187059314](https://github.com/Astraive/Scud/actions/runs/51187059314/job/158096226000): every check passed |
 | Target | [target.json](../arch-root/target.json), SHA-256 `431f84878476757ce9f69b99caa92d8db7e90bc657589fcbddd7e48d9800a32d` |
 | Kind of target | **A chroot on a GitHub `ubuntu-24.04` runner**, without a network except to prepare it. Not a virtual machine, not a real host. |
 | Starting state | 142 packages; the digest of `pacman -Q` is `3824c8121cb741ebbcbd4816b474e32243f4eec883d824166e30052c18e887b4` |
@@ -32,6 +32,9 @@ Tests in [native.rs](../../adapters/pacman/tests/native.rs) ran in that root wit
 | NAT-003 | `jq` is found by name with pacman's version and source. | `extra`, `jq`, `1.8.2-1`, `x86_64`; all 12 matches of `pacman -Ss jq` had the same repository and version |
 | NAT-003 | No match, a filter and a missing capability have fixed results. | Exit 0 with no candidates, and exit 2 with `package-not-found` or `target-not-configured`. `missing-capability`: replies.rs, `nothing_can_be_applied` |
 | NAT-003 | Inventory, package lists and configuration are unchanged. | Contents and modification times under `/var/lib/pacman`, `/etc/pacman.conf`, `/etc/pacman.d`, `/var/cache/pacman` and `/var/log/pacman.log` were equal |
+| NAT-003 | A damaged system is not repaired or changed by a query. | Without `local/` and with it empty, search, info and list fail with `backend-unavailable` and write nothing. pacman alone creates the database: run.py, and native.rs, `no_query_creates_an_installed_database` |
+| NAT-003 | A repository that pacman does not search is not called searched. | With `Usage = Sync Install` it is missing from the lists, and `info two/gojq` ends with `missing-capability`: native.rs, `a_repository_that_pacman_does_not_search_is_not_called_searched` |
+| NAT-003 | The caller's language changes nothing. | Equal results with `LC_ALL=de_DE.UTF-8`, where pacman itself translates |
 
 ## Review record
 
