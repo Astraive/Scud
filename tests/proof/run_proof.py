@@ -373,7 +373,8 @@ def command_line_proof(machine, target, allocation, run, prepared):
     record |= {
         "containerId": container_id, "containerName": names["container"], "imageId": inspected["Image"],
         "guestRelease": release, "guestPackagesBefore": len(guest_before.splitlines()),
-        "guestInventorySha256Before": evidence.sha256(guest_before), "guestDelta": evidence.inventory_delta(guest_before, guest_after),
+        "guestInventorySha256Before": evidence.sha256(guest_before),
+        "guestDelta": evidence.inventory_delta(guest_before, guest_after),
         "nativeInventorySha256": {
             "beforeGuest": evidence.sha256(native_before), "afterInstall": evidence.sha256(native_after_install),
             "beforeCleanup": evidence.sha256(native_before_cleanup), "afterCleanup": evidence.sha256(native_final),
