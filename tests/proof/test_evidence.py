@@ -46,7 +46,8 @@ class Approval(unittest.TestCase):
 
     def comment(self, **changes):
         body = "Target ID: {}\r\nScope: CLI run only\r\nBaseline owner: @someone\r\n".format("a" * 64)
-        return {"issue_url": self.URL, "author_association": "MEMBER", "body": body} | changes
+        return {"issue_url": self.URL, "author_association": "MEMBER", "performed_via_github_app": None,
+                "body": body} | changes
 
     def test_a_member_comment_for_this_target_is_accepted(self):
         self.assertEqual(evidence.approval_problems(self.comment(), self.URL, "a" * 64), [])
@@ -56,6 +57,7 @@ class Approval(unittest.TestCase):
         for changes in (
             {"issue_url": self.URL + "0"},
             {"author_association": "CONTRIBUTOR"},
+            {"performed_via_github_app": {"slug": "some-agent"}},
             {"body": body.replace("a" * 64, "b" * 64)},
             {"body": body.replace("CLI run only", "everything")},
             {"body": body.replace("@someone", "<name>")},
