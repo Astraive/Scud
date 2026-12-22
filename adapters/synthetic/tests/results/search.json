@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "operation": "search",
+  "status": "success",
+  "target": {
+    "environmentId": "native",
+    "name": "Lab",
+    "backend": "synthetic",
+    "scope": "system",
+    "generation": 7
+  },
+  "payload": {
+    "candidates": [
+      {
+        "name": "jq",
+        "sourceId": "arch",
+        "repository": "extra",
+        "versionRaw": "1.7.1-2",
+        "arch": "x86_64"
+      }
+    ]
+  },
+  "diagnostics": []
+}

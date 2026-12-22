@@ -1,0 +1,26 @@
+[package]
+name = "scud-adapter-synthetic"
+description = "A recording adapter that answers from a JSON fixture, for contract tests only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "scud-synthetic"
+path = "src/main.rs"
+
+[dependencies]
+scud-cli.workspace = true
+scud-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -4,5 +4,7 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
+- [Command line reference](reference/command-line.md) for the read-only commands on `main`
+- [Crate layout decision](decisions/scud-core-001.md)
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)

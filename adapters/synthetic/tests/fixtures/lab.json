@@ -1,0 +1,46 @@
+{
+  "backend": "synthetic",
+  "environments": [
+    {
+      "environmentId": "native",
+      "name": "Lab",
+      "scope": "system",
+      "generation": 7,
+      "sources": ["arch", "aur"],
+      "capabilities": ["inventory", "search"],
+      "progress": ["Reading the synthetic database"],
+      "candidates": [
+        { "name": "jq-git", "sourceId": "aur", "repository": "aur", "versionRaw": "1.8.r12-1", "arch": "x86_64" },
+        { "name": "jq", "sourceId": "arch", "repository": "extra", "versionRaw": "1.7.1-2", "arch": "x86_64" },
+        { "name": "ripgrep", "sourceId": "arch", "repository": "extra", "versionRaw": "14.1.1-1", "arch": "x86_64" }
+      ],
+      "installed": [
+        { "name": "pacman", "versionRaw": "7.1.0.r9.g54d9411-4", "arch": "x86_64" },
+        { "name": "jq", "versionRaw": "1.7.1-2", "arch": "x86_64" }
+      ]
+    },
+    {
+      "environmentId": "guest",
+      "name": "Lab",
+      "scope": "user",
+      "ownerUid": 1000,
+      "generation": 7,
+      "sources": ["ubuntu"],
+      "capabilities": ["inventory", "search"],
+      "candidates": [
+        { "name": "jq", "sourceId": "ubuntu", "repository": "main", "versionRaw": "1.7.1-3ubuntu0.24.04.1", "arch": "amd64" }
+      ]
+    },
+    {
+      "environmentId": "offline",
+      "name": "Offline",
+      "scope": "user",
+      "ownerUid": 1000,
+      "generation": 1,
+      "sources": ["ubuntu"],
+      "capabilities": ["inventory", "search"],
+      "progress": ["Contacting the synthetic authority"],
+      "failure": "unavailable"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "operation": "search",
+  "status": "failed",
+  "target": {
+    "environmentId": "offline",
+    "name": "Offline",
+    "backend": "synthetic",
+    "scope": "user",
+    "ownerUid": 1000,
+    "generation": 1
+  },
+  "payload": null,
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "backend-unavailable",
+      "domain": "backend",
+      "retry": "safe",
+      "message": "backend `synthetic` is unavailable"
+    }
+  ]
+}
