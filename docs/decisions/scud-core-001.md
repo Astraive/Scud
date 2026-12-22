@@ -1,6 +1,6 @@
 # SCUD-CORE-001: crate layout and command contract
 
-**Decided with the first Rust workspace**, for [SCUD-NAT-002](https://github.com/Astraive/Scud/issues/24) and its child tickets. It does not choose how Scud talks to pacman; [SCUD-NAT-001](https://github.com/Astraive/Scud/issues/22) does.
+**Decided with the first Rust workspace**, for [SCUD-NAT-002](https://github.com/Astraive/Scud/issues/24) and its child tickets. It does not choose how Scud talks to pacman; [SCUD-NAT-001](scud-nat-001.md) does.
 
 ## Where the documents disagree
 
