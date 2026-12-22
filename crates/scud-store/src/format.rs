@@ -69,7 +69,7 @@ pub fn parse(contents: &[u8]) -> Result<Document, Unusable> {
                 observation: Observation {
                     generation: Some(old.generation),
                     observed_at: old.observed_at,
-                    ..reconcile(None, old.packages, old.first_observed_at)
+                    ..reconcile(None, old.packages, old.first_observed_at, &[])
                 },
                 upgraded_from: Some(Upgrade {
                     format: old.format,

@@ -7,7 +7,7 @@
 use std::{
     env,
     ffi::OsString,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::SystemTime,
@@ -15,12 +15,15 @@ use std::{
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use scud_core::{
-    Backend, Cause, Diagnostic, Domain, EffectiveSettings, Envelope, Error, Inventory, Layer,
-    LayerSettings, Observation, Operation, PackageSelector, Payload, Retry, Router, Scope,
-    SelectorError, Severity, Status, Timestamp,
+    Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope, Error,
+    Inventory, Layer, LayerSettings, Observation, Operation, PackageSelector, Payload, Retry,
+    Router, Scope, SelectorError, Severity, Status, Timestamp,
 };
 use scud_store::{InventoryStore, StoreError, reconcile};
 
+use change::ChangeOptions;
+
+mod change;
 mod human;
 
 /// One package interface for native and foreign Linux packages.
@@ -70,6 +73,27 @@ enum Command {
     },
     /// List the installed packages of one environment.
     List,
+    /// Show what installing a package would do, and do it once you agree.
+    Install {
+        /// `[source:][repository/]name[version]`.
+        package: String,
+        #[command(flatten)]
+        options: ChangeOptions,
+    },
+    /// Show what removing a package would do, and do it once you agree.
+    Remove {
+        /// The name of an installed package.
+        package: String,
+        #[command(flatten)]
+        options: ChangeOptions,
+    },
+    /// Show the recorded operations.
+    History {
+        /// Show only this one.
+        id: Option<String>,
+    },
+    /// Find out how interrupted operations ended. Changes no package.
+    Reconcile,
     /// Show the settings in effect and where each one comes from.
     Settings,
 }
@@ -87,6 +111,7 @@ fn exit_code_help() -> String {
 }
 
 /// What a frontend provides besides the arguments.
+#[derive(Clone)]
 pub struct Context<'a> {
     pub backends: &'a [&'a dyn Backend],
     pub system_settings: &'a Path,
@@ -96,18 +121,41 @@ pub struct Context<'a> {
     pub state: Option<PathBuf>,
     /// The clock.
     pub now: &'a dyn Fn() -> SystemTime,
+    /// Where the operations that change the machine are recorded.
+    pub operations: PathBuf,
+    /// The effective user.
+    pub actor_uid: u32,
+    /// Shows a plan and returns whether the user agrees. Absent when nobody can answer.
+    pub ask: Option<&'a dyn Fn(&str) -> bool>,
     /// The width of the terminal, when standard output is one.
     pub width: Option<usize>,
 }
 
+impl Context<'_> {
+    fn without_questions(&self, silent: bool) -> Self {
+        Self {
+            ask: self.ask.filter(|_| !silent),
+            ..self.clone()
+        }
+    }
+}
+
 /// Runs the process's own command line.
-pub fn main(backends: &[&dyn Backend], system_settings: impl AsRef<Path>) -> ExitCode {
+pub fn main(
+    backends: &[&dyn Backend],
+    system_settings: impl AsRef<Path>,
+    operations: impl Into<PathBuf>,
+) -> ExitCode {
+    let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let context = Context {
         backends,
         system_settings: system_settings.as_ref(),
         user_settings: xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("settings.toml")),
         state: xdg("XDG_STATE_HOME", ".local/state"),
         now: &SystemTime::now,
+        operations: operations.into(),
+        actor_uid: rustix::process::geteuid().as_raw(),
+        ask: interactive.then_some(&ask),
         width: rustix::termios::tcgetwinsize(io::stdout())
             .ok()
             .map(|size| size.ws_col.into())
@@ -123,6 +171,16 @@ pub fn main(backends: &[&dyn Backend], system_settings: impl AsRef<Path>) -> Exi
         // The result could not be delivered, so the caller must not read this as an outcome.
         Err(_) => Status::Unknown.exit_code().into(),
     }
+}
+
+/// Asks on standard error, so that standard output holds only the result.
+fn ask(question: &str) -> bool {
+    let mut answer = String::new();
+    let mut stderr = io::stderr().lock();
+    let asked = write!(stderr, "{question}").and_then(|()| stderr.flush());
+    asked.is_ok()
+        && io::stdin().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
 /// Scud's directory in one of the XDG base directories. The specification ignores relative paths.
@@ -229,6 +287,29 @@ fn execute(
             let settings = settings(operation)?;
             list(&Router::new(context.backends, &settings), context, progress)
         }
+        Command::Install { package, options } => change::run(
+            ChangeRequest::Install,
+            &selector(package, Operation::Install)?,
+            options,
+            &Router::new(context.backends, &settings(Operation::Install)?),
+            // Whoever reads JSON is no person who could answer.
+            &context.without_questions(arguments.json),
+            progress,
+        ),
+        Command::Remove { package, options } => change::run(
+            ChangeRequest::Remove,
+            &selector(package, Operation::Remove)?,
+            options,
+            &Router::new(context.backends, &settings(Operation::Remove)?),
+            &context.without_questions(arguments.json),
+            progress,
+        ),
+        Command::History { id } => change::history(id.as_deref(), context),
+        Command::Reconcile => change::reconcile(
+            &Router::new(context.backends, &settings(Operation::Reconcile)?),
+            context,
+            progress,
+        ),
         Command::Settings => {
             let operation = Operation::Settings;
             Ok(Envelope::success(
@@ -284,8 +365,17 @@ fn list(
         }
     };
     let now = Timestamp::from((context.now)());
-    let recorded = recorder
-        .map(|recorder| recorder.and_then(|lock| lock.record(answer.value.clone(), now.clone())));
+    // Without the journal, a change that Scud made itself looks external.
+    let journal = change::journal(context).entries();
+    let unreadable = journal.as_ref().err().map(store_warning);
+    let operations: Vec<_> = journal
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| entry.receipt.outcome)
+        .collect();
+    let recorded = recorder.map(|recorder| {
+        recorder.and_then(|lock| lock.record(answer.value.clone(), now.clone(), &operations))
+    });
     let mut warning = None;
     let observation = match recorded {
         Some(Ok(observation)) => observation,
@@ -293,7 +383,7 @@ fn list(
             warning = failed.and_then(Result::err);
             Observation {
                 generation: None,
-                ..reconcile(None, answer.value, now)
+                ..reconcile(None, answer.value, now, &[])
             }
         }
     };
@@ -302,9 +392,13 @@ fn list(
         Some(answer.target),
         payload(true, observation),
     );
-    envelope
-        .diagnostics
-        .extend(warning.as_ref().map(store_warning));
+    envelope.diagnostics.extend(
+        warning
+            .as_ref()
+            .map(store_warning)
+            .into_iter()
+            .chain(unreadable),
+    );
     Ok(envelope)
 }
 
@@ -314,7 +408,7 @@ fn store_warning(error: &StoreError) -> Diagnostic {
         code: "inventory-record-unusable".to_owned(),
         domain: Domain::Store,
         retry: Retry::Safe,
-        message: format!("Scud's own record of this environment was not used: {error}"),
+        message: format!("one of Scud's own records was not used: {error}"),
     }
 }
 
