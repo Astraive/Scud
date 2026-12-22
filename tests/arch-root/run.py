@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import time
 
+import lifecycle
+from lifecycle import expect, heading
 from arch_root import Refused, disposable, enter, fingerprint, installed_digest, load, prepare, writes
 
 STATE = "root/.local/state/scud/inventory/native.json"
@@ -19,16 +21,6 @@ STATE = "root/.local/state/scud/inventory/native.json"
 TRACE = ("open,openat,openat2,creat,rename,renameat,renameat2,unlink,unlinkat,rmdir,mkdir,mkdirat,mknod,mknodat,"
          "link,linkat,symlink,symlinkat,truncate,ftruncate,chmod,fchmod,fchmodat,chown,fchown,fchownat,lchown,"
          "utimensat,setxattr,connect,sendto,sendmsg")
-
-
-def heading(text):
-    print(f"\n## {text}", flush=True)
-
-
-def expect(condition, claim):
-    print(f"{'ok  ' if condition else 'FAIL'} {claim}", flush=True)
-    if not condition:
-        raise SystemExit(1)
 
 
 def show(root, *command):
@@ -297,7 +289,7 @@ def main():
         heading("Adapter tests with the real pacman")
         with disposable(root, work) as copy:
             enter(copy, "/opt/native-tests", "--include-ignored", capture_output=False)
-        for step in (queries, side_effects, drift):
+        for step in (queries, side_effects, drift, *lifecycle.STEPS):
             with disposable(root, work) as copy:
                 step(copy)
         if args.measure:
