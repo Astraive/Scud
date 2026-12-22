@@ -1,6 +1,8 @@
 use std::process::ExitCode;
 
+use scud_adapter_pacman::PacmanBackend;
+
 fn main() -> ExitCode {
-    // No native adapter exists yet, so every package command reports an unconfigured target.
-    scud_cli::main(&[], "/etc/scud/settings.toml")
+    // On a system without pacman no environment exists, so a package command says so.
+    scud_cli::main(&[&PacmanBackend::default()], "/etc/scud/settings.toml")
 }

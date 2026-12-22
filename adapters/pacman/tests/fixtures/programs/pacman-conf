@@ -1,0 +1,7 @@
+#!/bin/sh
+# A stand-in for pacman-conf. The database is the directory of the configuration file.
+case $3 in
+    DBPath) echo "${2%/*}/" ;;
+    --repo-list) printf 'core\nextra\n' ;;
+    *) exit 1 ;;
+esac

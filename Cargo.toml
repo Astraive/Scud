@@ -14,6 +14,7 @@ publish = false
 clap = { version = "4.6", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 jsonschema = { version = "0.67", default-features = false }
 rustix = { version = "1.1", default-features = false, features = ["std", "termios"] }
+scud-adapter-pacman = { path = "adapters/pacman" }
 scud-cli = { path = "crates/scud-cli" }
 scud-core = { path = "crates/scud-core" }
 scud-store = { path = "crates/scud-store" }
