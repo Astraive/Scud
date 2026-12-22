@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Astraive/Scud/schemas/result-envelope.schema.json",
+  "title": "Scud command result",
+  "description": "What a Scud command prints with --json, schema version 1. Match on status and code; message text is for people and may change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "operation", "status", "target", "payload", "diagnostics"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "operation": {
+      "description": "Null when the command line was too malformed to name one.",
+      "enum": ["settings", "inventory", "search", null]
+    },
+    "status": {
+      "enum": ["success", "unchanged", "rejected", "unauthorized", "verification-failed", "partial", "failed"]
+    },
+    "target": {
+      "description": "Null when the operation has no target or failed before one was resolved.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/target" }]
+    },
+    "payload": { "description": "Null when the operation failed." },
+    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
+  },
+  "if": { "properties": { "status": { "const": "success" } } },
+  "then": {
+    "oneOf": [
+      {
+        "properties": {
+          "operation": { "const": "search" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/searchPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "inventory" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/inventoryPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "settings" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/settingsPayload" }
+        }
+      }
+    ]
+  },
+  "else": {
+    "properties": {
+      "payload": { "type": "null" },
+      "diagnostics": {
+        "contains": { "properties": { "severity": { "const": "error" } } }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$", "maxLength": 128 },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environmentId", "name", "backend", "scope", "generation"],
+      "properties": {
+        "environmentId": { "$ref": "#/$defs/id" },
+        "name": { "description": "A display name. It may not be unique.", "type": "string" },
+        "backend": { "$ref": "#/$defs/id" },
+        "scope": { "enum": ["system", "user"] },
+        "ownerUid": { "type": "integer", "minimum": 0 },
+        "generation": { "type": "integer", "minimum": 0 }
+      },
+      "if": { "properties": { "scope": { "const": "user" } } },
+      "then": { "required": ["ownerUid"] },
+      "else": { "properties": { "ownerUid": false } }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["severity", "code", "domain", "retry", "message"],
+      "properties": {
+        "severity": { "enum": ["warning", "error"] },
+        "code": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
+        "domain": { "enum": ["request", "settings", "target", "policy", "capability", "backend"] },
+        "retry": { "enum": ["never", "safe", "after-reconcile"] },
+        "message": { "type": "string" }
+      }
+    },
+    "searchPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["candidates"],
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "sourceId", "repository", "versionRaw", "arch"],
+            "properties": {
+              "name": { "type": "string" },
+              "sourceId": { "$ref": "#/$defs/id" },
+              "repository": { "type": "string" },
+              "versionRaw": { "type": "string" },
+              "arch": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "inventoryPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["packages"],
+      "properties": {
+        "packages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "versionRaw", "arch"],
+            "properties": {
+              "name": { "type": "string" },
+              "versionRaw": { "type": "string" },
+              "arch": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layer", "file", "field"],
+      "properties": {
+        "layer": { "enum": ["default", "system", "user", "invocation"] },
+        "file": { "type": ["string", "null"] },
+        "field": { "type": "string" }
+      }
+    },
+    "scopeValue": { "properties": { "value": { "enum": ["system", "user"] } } },
+    "environmentValue": { "properties": { "value": { "$ref": "#/$defs/id" } } },
+    "setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "origin", "overridden"],
+      "properties": {
+        "value": { "type": "string" },
+        "origin": { "$ref": "#/$defs/origin" },
+        "overridden": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "origin"],
+            "properties": {
+              "value": { "type": "string" },
+              "origin": { "$ref": "#/$defs/origin" }
+            }
+          }
+        }
+      }
+    },
+    "settingsPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "environment", "sources"],
+      "properties": {
+        "scope": {
+          "allOf": [{ "$ref": "#/$defs/setting" }, { "$ref": "#/$defs/scopeValue" }],
+          "properties": { "overridden": { "items": { "$ref": "#/$defs/scopeValue" } } }
+        },
+        "environment": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "allOf": [{ "$ref": "#/$defs/setting" }, { "$ref": "#/$defs/environmentValue" }],
+              "properties": { "overridden": { "items": { "$ref": "#/$defs/environmentValue" } } }
+            }
+          ]
+        },
+        "sources": {
+          "description": "Null when no settings layer restricts sources.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["permitted", "limits", "refused"],
+              "properties": {
+                "permitted": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                "limits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["allowed", "origin"],
+                    "properties": {
+                      "allowed": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+                      "origin": { "$ref": "#/$defs/origin" }
+                    }
+                  }
+                },
+                "refused": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["sourceId", "requestedBy", "excludedBy"],
+                    "properties": {
+                      "sourceId": { "$ref": "#/$defs/id" },
+                      "requestedBy": { "$ref": "#/$defs/origin" },
+                      "excludedBy": { "$ref": "#/$defs/origin" }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

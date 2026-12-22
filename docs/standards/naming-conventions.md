@@ -30,8 +30,8 @@ Cargo package names can contain hyphens; Rust imports use the underscore form wh
 
 - Package, backend, and environment identifiers: `visual-studio-code`, `arch-native`, and `python-development`; registry path: `official/firefox`.
 - Manifest: `scud.toml`; key: `package_name`; SemVer example: `1.2.0`; archive example: `firefox-1.2.0-x86_64.scud`.
-- CLI example: `scud list-installed --no-cache`; environment variable: `SCUD_CACHE_DIR`; event: `scud.package.removed`.
-- Proposed layout examples: `crates/scud-core/`, `crates/scud-cli/`, `crates/scud-resolver/`, `crates/scud-registry/`, `crates/scud-sandbox/`, `crates/scud-backends/src/arch_linux.rs` (alongside `debian.rs` and `oci.rs`), `schemas/package-manifest.schema.json`, and `examples/`.
+- CLI example: `scud list --scope system`; environment variable: `SCUD_CACHE_DIR`; event: `scud.package.removed`.
+- Proposed layout examples: `crates/scud-core/`, `crates/scud-cli/`, `crates/scud-resolver/`, `crates/scud-registry/`, `crates/scud-sandbox/`, `schemas/package-manifest.schema.json`, and `examples/`. An adapter is a crate of its own, named after the native tool: `adapters/pacman/` holds `scud-adapter-pacman`. See the [crate layout decision](../decisions/scud-core-001.md).
 
 ## Compatibility and verification
 
