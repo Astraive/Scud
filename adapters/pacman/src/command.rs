@@ -115,6 +115,12 @@ fn reply(command: &mut Command) -> Result<Reply, BackendFailure> {
 }
 
 impl Reply {
+    /// Leaves out messages about something that the reply itself shows as unknown.
+    pub fn ignoring(mut self, message: &str) -> Self {
+        self.errors.retain(|error| !error.starts_with(message));
+        self
+    }
+
     /// The text of a query that has to succeed. pacman can print an error and still exit with
     /// zero, so both are checked.
     pub fn complete(self, progress: Progress) -> Result<String, BackendFailure> {

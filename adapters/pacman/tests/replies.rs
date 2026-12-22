@@ -106,6 +106,14 @@ fn an_absent_or_new_reason_is_unknown() {
         assert_eq!(installed[0].reason, InstallReason::Unknown, "{line}");
         assert_eq!(installed[0].version_raw, "1.8.1-1");
     }
+    // pacman 7.1 also prints this for a reason that it does not know.
+    replies.set(
+        "-Qi.err",
+        "error: unknown install reason for package jq: 2\n",
+    );
+    replies.installed().unwrap();
+    replies.set("-Qi.err", "error: could not open file desc\n");
+    assert_eq!(state(&replies.installed().unwrap_err()), "pacman-error");
 }
 
 #[test]
