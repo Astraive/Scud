@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "operation": "search",
+  "status": "rejected",
+  "target": null,
+  "payload": null,
+  "diagnostics": [
+    {
+      "severity": "error",
+      "code": "target-not-configured",
+      "domain": "target",
+      "retry": "never",
+      "message": "environment `absent` is not configured"
+    }
+  ]
+}
