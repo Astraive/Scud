@@ -14,7 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+rustix.workspace = true
 scud-core.workspace = true
+scud-store.workspace = true
 serde_json.workspace = true
 
 [lints]

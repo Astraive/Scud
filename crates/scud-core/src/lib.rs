@@ -8,19 +8,26 @@ mod backend;
 mod envelope;
 mod error;
 mod identifier;
+mod inventory;
 mod router;
 mod selector;
 mod settings;
 mod status;
 mod target;
+mod timestamp;
 
 pub use backend::{
-    ApplyOutcome, Backend, BackendFailure, Capability, InstalledPackage, Operation,
-    PackageCandidate, PackageRequest, StateCode,
+    ApplyOutcome, Backend, BackendFailure, Capability, InstallReason, InstalledPackage, Lookup,
+    Operation, PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
 };
 pub use envelope::{Diagnostic, Envelope, Payload, SCHEMA_VERSION, Severity};
 pub use error::{Cause, Domain, Error, Retry};
-pub use identifier::{BackendId, EnvironmentId, IdentifierError, PackageName, SourceId};
+pub use identifier::{
+    BackendId, EnvironmentId, IdentifierError, PackageName, RepositoryName, SourceId,
+};
+pub use inventory::{
+    Change, ChangeCause, ChangeKind, Inventory, Observation, ObservedPackage, Ownership,
+};
 pub use router::{Answer, Router};
 pub use selector::{PackageSelector, Relation, SelectorError, VersionConstraint};
 pub use settings::{
@@ -29,3 +36,4 @@ pub use settings::{
 };
 pub use status::Status;
 pub use target::{EnvironmentRecord, Generation, Owner, Scope, Target, TargetIdentity};
+pub use timestamp::Timestamp;

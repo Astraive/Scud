@@ -2,7 +2,10 @@
 
 use std::fmt::Display;
 
-use scud_core::{EffectiveSettings, Envelope, Payload, Setting};
+use scud_core::{
+    Diagnostic, EffectiveSettings, Envelope, InstalledPackage, Inventory, PackageCandidate,
+    PackageDetail, PackageIndex, Payload, Setting, Severity,
+};
 
 /// Replaces control characters, so text from a backend cannot drive the terminal.
 pub fn plain(text: &str) -> String {
@@ -11,37 +14,161 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
-pub fn render(envelope: &Envelope) -> String {
+/// `error[backend-unavailable]: backend ...`, on one line.
+pub fn diagnostic(diagnostic: &Diagnostic) -> String {
+    let severity = match diagnostic.severity {
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+    };
+    plain(&format!(
+        "{severity}[{}]: {}",
+        diagnostic.code, diagnostic.message
+    ))
+}
+
+/// Only descriptions are cut to `width`. An identity is always written in full.
+pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
     let place = envelope.target.as_ref().map_or_else(String::new, |target| {
-        format!(
-            " in {} (generation {})",
-            target.environment_id, target.generation.0
-        )
+        format!(" in {}", target.environment_id)
     });
     let lines = match &envelope.payload {
-        Some(Payload::Search { candidates }) if candidates.is_empty() => {
-            vec![format!("No matching packages{place}.")]
+        Some(Payload::Search {
+            candidates,
+            indexes,
+        }) => {
+            let mut lines = Vec::new();
+            for found in candidates {
+                lines.push(identity(found));
+                if let Some(description) = &found.description {
+                    lines.push(clip(&format!("    {description}"), width));
+                }
+            }
+            if candidates.is_empty() {
+                lines.push(format!("No matching packages{place}."));
+            }
+            lines.push(index_line(indexes));
+            lines
         }
-        Some(Payload::Search { candidates }) => candidates
-            .iter()
-            .map(|found| {
-                format!(
-                    "{}/{}/{} {} {}",
-                    found.source_id, found.repository, found.name, found.version_raw, found.arch
-                )
-            })
-            .collect(),
-        Some(Payload::Inventory { packages }) if packages.is_empty() => {
-            vec![format!("No installed packages{place}.")]
+        Some(Payload::Info { package, indexes }) => {
+            let mut lines = detail_lines(package);
+            lines.push(index_line(indexes));
+            lines
         }
-        Some(Payload::Inventory { packages }) => packages
-            .iter()
-            .map(|package| format!("{} {} {}", package.name, package.version_raw, package.arch))
-            .collect(),
+        Some(Payload::Inventory(inventory)) => {
+            let authority = envelope
+                .target
+                .as_ref()
+                .map_or("unknown", |target| target.backend.as_str());
+            inventory_lines(inventory, &place, authority)
+        }
         Some(Payload::Settings(settings)) => settings_lines(settings),
         None => Vec::new(),
     };
     lines.iter().map(|line| plain(line) + "\n").collect()
+}
+
+/// `arch:extra/jq 1.8.1-1 x86_64`. The first word is also what `scud info` takes.
+fn identity(found: &PackageCandidate) -> String {
+    format!(
+        "{}:{}/{} {} {}",
+        found.source_id, found.repository, found.name, found.version_raw, found.arch
+    )
+}
+
+fn clip(line: &str, width: Option<usize>) -> String {
+    match width {
+        Some(width) if line.chars().count() > width => {
+            let kept: String = line.chars().take(width.saturating_sub(1)).collect();
+            kept + "\u{2026}"
+        }
+        _ => line.to_owned(),
+    }
+}
+
+/// Says how old the package lists are that were looked through.
+fn index_line(indexes: &[PackageIndex]) -> String {
+    let lists: Vec<_> = indexes
+        .iter()
+        .map(|index| match &index.published_at {
+            Some(time) => format!("{} of {time}", index.repository),
+            None => format!("{} is missing", index.repository),
+        })
+        .collect();
+    if lists.is_empty() {
+        "No package list was looked through.".to_owned()
+    } else {
+        format!(
+            "Package lists: {}. Nothing was refreshed.",
+            lists.join(", ")
+        )
+    }
+}
+
+fn detail_lines(package: &PackageDetail) -> Vec<String> {
+    let licenses = package.licenses.as_ref().map(|names| names.join(", "));
+    let mut lines = vec![identity(&package.candidate)];
+    for (label, value) in [
+        ("description", &package.candidate.description),
+        ("url", &package.url),
+        ("licenses", &licenses),
+        ("download size", &package.download_size_raw),
+        ("installed size", &package.installed_size_raw),
+    ] {
+        lines.push(format!(
+            "  {label}: {}",
+            value.as_deref().unwrap_or("unknown")
+        ));
+    }
+    lines
+}
+
+fn inventory_lines(inventory: &Inventory, place: &str, authority: &str) -> Vec<String> {
+    let observation = &inventory.observation;
+    let generation = observation.generation.map_or_else(
+        || "not recorded".to_owned(),
+        |generation| format!("generation {}", generation.0),
+    );
+    let mut lines = vec![format!(
+        "{}{place}: {} packages, reported by {authority} at {}, {generation}",
+        if inventory.current {
+            "Installed"
+        } else {
+            "Last known, may be out of date"
+        },
+        observation.packages.len(),
+        observation.observed_at
+    )];
+    lines.extend(observation.packages.iter().map(|observed| {
+        let package = &observed.package;
+        format!(
+            "{} {} {} {}",
+            package.name, package.version_raw, package.arch, package.reason
+        )
+    }));
+    if !observation.changes.is_empty() {
+        lines.push(format!(
+            "Changed outside Scud, first seen at {}:",
+            observation.first_observed_at
+        ));
+    }
+    let state = |package: &Option<InstalledPackage>| {
+        package.as_ref().map_or_else(
+            || "absent".to_owned(),
+            |package| format!("{} {}", package.version_raw, package.reason),
+        )
+    };
+    lines.extend(observation.changes.iter().filter_map(|change| {
+        let package = change.after.as_ref().or(change.before.as_ref())?;
+        Some(format!(
+            "  {} {} {}: {} -> {}",
+            change.kind,
+            package.name,
+            package.arch,
+            state(&change.before),
+            state(&change.after)
+        ))
+    }));
+    lines
 }
 
 fn settings_lines(settings: &EffectiveSettings) -> Vec<String> {
