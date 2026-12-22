@@ -195,21 +195,26 @@ impl Bound<'_> {
         call: impl FnOnce(&Target) -> Result<T, BackendFailure>,
     ) -> Result<Answer<T>, Error> {
         let target = Target::bind(self.backend.id(), &self.record);
-        let missing = || Cause::MissingCapability {
-            backend: self.backend.id().clone(),
-            capability,
-        };
-        let result = if self.backend.capabilities(&target).contains(&capability) {
-            call(&target).map_err(|failure| match failure {
-                BackendFailure::Unsupported => missing(),
+        let result = self
+            .backend
+            .capabilities(&target)
+            .and_then(|supported| {
+                if supported.contains(&capability) {
+                    call(&target)
+                } else {
+                    Err(BackendFailure::Unsupported)
+                }
+            })
+            .map_err(|failure| match failure {
+                BackendFailure::Unsupported => Cause::MissingCapability {
+                    backend: self.backend.id().clone(),
+                    capability,
+                },
                 failure => Cause::Backend {
                     backend: self.backend.id().clone(),
                     failure,
                 },
-            })
-        } else {
-            Err(missing())
-        };
+            });
         let identity = target.identity().clone();
         match result {
             Ok(value) => Ok(Answer {
