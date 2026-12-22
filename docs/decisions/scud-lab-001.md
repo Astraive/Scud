@@ -43,3 +43,15 @@ This baseline is **provisional**. Condition 2 is not met, because rootless Podma
 A synthetic non-root account mapped a real **native** X11 window in a direct-shell diagnostic. The subsequent unmasked stock-init VGA-only diagnostic did not reach a managed login or X11 session. A working display path is not rootless Podman, a Distrobox GUI application, or an M0 pass.
 
 Signed offline Ubuntu APT media is a **candidate** only. Normal Distrobox bootstrap uses APT; first review file-only sources and reproduce dependency selection with Ubuntu APT `2.8.4ubuntu0.1` in the exact guest. Capture the guest baseline (G0) after normal bootstrap and before either app. The [preparation receipt](../../tests/receipts/scud-lab-001.md#2026-12-17-utc-preparation-observations) separates measured checkpoints, diagnostic observations and checks still blocked. A supported normal session, rootless checks and independently approved CLI and GUI windows are still required. The pinning and tag-only refusal rules above are unchanged.
+
+## 2026-12-22 UTC: scripted rehearsals, still not approved
+
+A [harness](../../tests/proof/run_proof.py) now prepares this host and rehearses the CLI run in a disposable VM on a GitHub-hosted runner. A rehearsal tests the harness. It is not either experiment, needs no approval of the pair because it cannot count as a result, and says `rehearsal` in its record. The conditions above still block both experiments. The [proposed approval text](scud-lab-001-approval.md) names the exact values.
+
+What changed from the 2026-12-17 candidate:
+
+- **Rootless Podman** worked in a normal login, which closes the check that condition 2 was missing for this host. The [receipt](../../tests/receipts/scud-proof-cli-rehearsal.md) has the observation.
+- **The baseline** is 209 packages without Xorg, because the CLI run needs no display. Each run builds and seals its own reset from pinned inputs, so the earlier private disk is no longer needed for the CLI run. A graphical run needs its own baseline.
+- **Guest packages** come from the same signed Ubuntu snapshot of 2026-12-15, fetched online. The offline media, whose window lapsed, is not used.
+
+The accountable baseline owner is still unnamed.
