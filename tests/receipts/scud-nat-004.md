@@ -6,8 +6,8 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `1e3c1e580f22f55b8b05201004756dda88cb4d3b` |
-| Run | [Arch root, 51156910080](https://github.com/Astraive/Scud/actions/runs/51156910080/job/157991737949): every check passed |
+| Revision under test | `782584438cc4f44c67c42915f363780e896f03e1` |
+| Run | [Arch root, 51187059314](https://github.com/Astraive/Scud/actions/runs/51187059314/job/158096226000): every check passed |
 | Target | [target.json](../arch-root/target.json), SHA-256 `431f84878476757ce9f69b99caa92d8db7e90bc657589fcbddd7e48d9800a32d` |
 | Kind of target | **A chroot on a GitHub `ubuntu-24.04` runner**, without a network except to prepare it. Not a virtual machine, not a real host. |
 | Starting state | 142 packages; the digest of `pacman -Q` is `3824c8121cb741ebbcbd4816b474e32243f4eec883d824166e30052c18e887b4` |
@@ -26,6 +26,7 @@ Repeat with [run.py](../arch-root/run.py), as [arch-root.yml](../../.github/work
 | INV-001 | An absent reason is unknown. | replies.rs, `an_absent_or_new_reason_is_unknown`; with the real pacman, native.rs, `inventory_keeps_native_versions_and_reasons` |
 | INV-002 | Readers see a whole old or new inventory. | A reader during 39 writes of 500 packages never saw a mixture: store.rs, `a_reader_sees_a_whole_old_or_a_whole_new_inventory` |
 | INV-002 | An incomplete read marks nothing as removed. | pacman killed after one record, and one record short: both fail (replies.rs, `an_interrupted_or_partial_inventory_is_an_error`). In the root, the record kept every byte after a failed read. |
+| INV-002 | An older read does not replace a newer record. | The backend is asked only after the record is locked: command_line.rs, `the_backend_is_asked_only_after_the_record_is_locked` |
 | INV-003 | Counts, target and reasons survive an upgrade and its reversal. | Format 1 to 2 and back, byte for byte, with the old revision kept: store.rs, `an_upgrade_keeps_every_row_and_can_be_undone` |
 | INV-003 | A newer format is not written. | File and date unchanged: store.rs, `a_file_that_scud_does_not_understand_is_not_written` |
 | INV-004 | Each change has its old and new identity. | With pacman in the root: added `scud-sample 1-1`, changed `1-1` to `2-1`, changed from explicit to dependency, removed. One generation each |

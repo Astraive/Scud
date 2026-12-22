@@ -8,8 +8,8 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `1e3c1e580f22f55b8b05201004756dda88cb4d3b` |
-| Run | [Arch root, 51156910080](https://github.com/Astraive/Scud/actions/runs/51156910080/job/157991737949): every check passed |
+| Revision under test | `782584438cc4f44c67c42915f363780e896f03e1` |
+| Run | [Arch root, 51187059314](https://github.com/Astraive/Scud/actions/runs/51187059314/job/158096226000): every check passed |
 | Target | [target.json](../arch-root/target.json), SHA-256 `431f84878476757ce9f69b99caa92d8db7e90bc657589fcbddd7e48d9800a32d` |
 | Kind of target | **A chroot on a GitHub `ubuntu-24.04` runner**, without a network except to prepare it. Not a virtual machine, not a real host. |
 | Starting state | 142 packages; the digest of `pacman -Q` is `3824c8121cb741ebbcbd4816b474e32243f4eec883d824166e30052c18e887b4` |
