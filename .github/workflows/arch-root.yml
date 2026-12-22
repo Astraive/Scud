@@ -36,5 +36,7 @@ jobs:
           echo "NATIVE_TESTS=$tests" >> "$GITHUB_ENV"
       - name: Run them in the pinned Arch root
         run: |
+          # Arch lets an ordinary user make a user namespace, and Ubuntu does not. This machine is thrown away.
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
           sudo python3 -B tests/arch-root/run.py --measure \
             --scud target/debug/scud --native-tests "$NATIVE_TESTS"
