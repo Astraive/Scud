@@ -1,0 +1,90 @@
+name: M0 CLI proof
+'on':
+  pull_request:
+    paths:
+      - tests/**
+      - docs/decisions/**
+      - .github/workflows/m0-cli-proof.yml
+  workflow_dispatch:
+    inputs:
+      approval-comment:
+        description: ID of the issue 10 comment that approves this target. Empty means a rehearsal.
+        type: string
+        default: ''
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: m0-cli-proof-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      WORK: ${{ github.workspace }}/../lab
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit itself, not GitHub's temporary merge, so that receipts name a real revision.
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+
+      - name: Offline checks
+        run: |
+          python3 -B -m unittest discover -s tests -v
+          python3 -B -m unittest discover -s tests/proof -v
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cloud-image-utils qemu-system-x86 qemu-utils
+          # The runner user may not open /dev/kvm by default. This machine is thrown away after the job.
+          sudo chmod 666 /dev/kvm
+          mkdir -p "$WORK/image"
+
+      # Saves the mirror half a gigabyte per run. The image is verified again every time.
+      - name: Restore the host image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../lab/image
+          key: m0-host-image-${{ hashFiles('tests/proof/target.json') }}
+
+      - name: Fetch and verify the host image
+        run: |
+          url=$(jq -r .host.image tests/proof/target.json)
+          signer=$(jq -r .host.imageSigner tests/proof/target.json)
+          cd "$WORK/image"
+          [[ -s host.qcow2.sig ]] || curl -fsSL --retry 3 -o host.qcow2.sig "$url.sig"
+          [[ -s host.qcow2 ]] || curl -fsSL --retry 3 -o host.qcow2 "$url"
+          GNUPGHOME=$(mktemp -d) && export GNUPGHOME
+          for source in "--auto-key-locate clear,wkd --locate-external-keys arch-boxes@archlinux.org" \
+            "--keyserver hkps://keyserver.ubuntu.com --recv-keys $signer" \
+            "--keyserver hkps://keys.openpgp.org --recv-keys $signer"; do
+            # shellcheck disable=SC2086 # Each entry is a list of options.
+            gpg --batch $source && echo "worked: $source" || echo "failed: $source"
+          done
+          gpg --list-keys; gpg --armor --export "$signer"
+          gpg --batch --status-fd 1 --verify host.qcow2.sig host.qcow2 | tee status
+          grep -Eq "^\[GNUPG:\] VALIDSIG .* $signer$" status
+
+      - name: Read the approval
+        if: inputs.approval-comment != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT: ${{ inputs.approval-comment }}
+        run: gh api "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT" > "$WORK/approval.json"
+
+      - name: Run the proof in a disposable Arch VM
+        run: |
+          approval=()
+          if [[ -e $WORK/approval.json ]]; then approval=(--approval "$WORK/approval.json"); fi
+          cp "$WORK/image/host.qcow2" "$WORK/host.qcow2"
+          python3 -B tests/proof/run_proof.py --work-dir "$WORK" --host-image "$WORK/host.qcow2" \
+            --run-id "cli-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${approval[@]}"
