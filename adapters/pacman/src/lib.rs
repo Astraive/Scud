@@ -18,7 +18,7 @@ use scud_core::{
 
 mod command;
 
-use command::{Programs, Record, malformed, read_failure, unknown};
+use command::{Programs, Progress, Record, malformed, read_failure, unknown};
 
 /// The release whose replies this adapter was tested with. Another one may print other text.
 const SUPPORTED_MAJOR_VERSION: &str = "7";
@@ -57,8 +57,8 @@ impl PacmanBackend {
         }
     }
 
-    fn database(&self) -> Result<PathBuf, BackendFailure> {
-        let path = self.programs.configuration("DBPath")?;
+    fn database(&self, progress: Progress) -> Result<PathBuf, BackendFailure> {
+        let path = self.programs.configuration("DBPath", progress)?;
         Ok(path.trim_end_matches('\n').into())
     }
 
@@ -67,11 +67,12 @@ impl PacmanBackend {
     fn indexes(
         &self,
         request: &PackageRequest,
-        progress: &mut dyn FnMut(&str),
+        progress: Progress,
     ) -> Result<Vec<PackageIndex>, BackendFailure> {
-        let database = self.database()?;
+        let database = self.database(progress)?;
         let mut indexes = Vec::new();
-        for name in self.programs.configuration("--repo-list")?.lines() {
+        let names = self.programs.configuration("--repo-list", progress)?;
+        for name in names.lines() {
             let repository: RepositoryName = name.parse().map_err(|_| malformed())?;
             if request
                 .repository
@@ -105,10 +106,13 @@ impl PacmanBackend {
         request: &PackageRequest,
         pattern: &str,
         fits: impl Fn(&Match) -> bool,
-        progress: &mut dyn FnMut(&str),
+        progress: Progress,
     ) -> Result<Lookup<PackageDetail>, BackendFailure> {
         let indexes = self.indexes(request, progress)?;
-        let text = self.programs.pacman(["-Ss", "--", pattern])?.matches()?;
+        let text = self
+            .programs
+            .pacman(["-Ss", "--", pattern])?
+            .matches(progress)?;
         let mut matches = Vec::new();
         // Each match has a header and an indented description.
         for header in text.lines().filter(|line| !line.starts_with(' ')) {
@@ -135,7 +139,7 @@ impl PacmanBackend {
         let text = self
             .programs
             .pacman(options.into_iter().chain(targets))?
-            .complete()?;
+            .complete(progress)?;
         let records = Record::parse_all(&text)?;
         if records.len() != matches.len() {
             return Err(unknown("incomplete-package-records"));
@@ -260,7 +264,7 @@ impl Backend for PacmanBackend {
         _target: &Target,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<InstalledPackage>, BackendFailure> {
-        let database = self.database()?;
+        let database = self.database(progress)?;
         let lock = database.join("db.lck");
         let before = installed_state(&database)?;
         let reply = self.programs.pacman(["-Qi"])?;
@@ -269,7 +273,7 @@ impl Backend for PacmanBackend {
             progress("Another program is changing the installed packages.");
             return Err(BackendFailure::Unavailable);
         }
-        let text = reply.complete()?;
+        let text = reply.complete(progress)?;
         let packages = Record::parse_all(&text)?
             .iter()
             .map(|record| {
