@@ -5,7 +5,7 @@
 | Field | Meaning | In the identity |
 | --- | --- | --- |
 | `runId` | `<kind>-<workflow run ID>-<attempt>`. A repeated attempt is a new run. | Yes |
-| `targetId` | SHA-256 of the pinned [target.json](../../tests/proof/target.json) | Yes |
+| `targetId` | SHA-256 of the pinned [target.json](../../tests/proof/target.json): which pair was tested | Yes |
 | `harnessRevision` | Commit of this repository that ran | Yes |
 | `resetSha256` | Hash of the sealed post-tool disk that the run started from | Yes |
 | `overlayId` | Device and inode of the run's own writable disk | Yes |
@@ -13,6 +13,8 @@
 | `status`, `baselineOwner` | `rehearsal`, or `approved` with the approval's link, author and date | No |
 | `tools` | Measured pacman, Podman, Distrobox, crun, jq and kernel versions | No |
 | `preparationCutoff`, `startedAt`, `installedAt`, `tornDownAt` | UTC observation times | No |
+
+Two runs of one pinned pair have the same `targetId`, because they test the same thing. The machine each one ran on is told apart by `resetSha256` and `overlayId`. Runs of different pairs differ in `targetId` too.
 
 The container and the run directory carry the run ID in their names. The launcher keeps the readable name `ubuntu-jq`; its text names the container. The record lists the full container, image and volume IDs before teardown.
 
