@@ -17,7 +17,7 @@
 
 ## Observations
 
-Every row passed at the revision above, on a cloud machine with Debian-style userland and no pacman. File names are relative to `adapters/synthetic/tests` unless they start with `crates` or `tests`.
+Every row passed at the revision above on an Ubuntu 24.04 cloud machine without pacman, and again in [CI on the pull request](https://github.com/Astraive/Scud/actions/runs/51060066074) with the same code and this receipt added. File names are relative to `adapters/synthetic/tests` unless they start with `crates` or `tests`.
 
 | Ticket | Expected | Observed in |
 | --- | --- | --- |
