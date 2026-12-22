@@ -9,7 +9,7 @@ The inputs are the records of two real rehearsals in disposable Arch VMs, kept i
 | Check | Expected | Observed |
 | --- | --- | --- |
 | Compare two runs with one nickname | Their immutable target and run IDs stay distinct. | Same nickname. Run ID, harness revision, reset hash and overlay ID all differ. Both name the same target ID, because they tested the same pinned pair; the reset hash and overlay ID tell the two machines apart. |
-| Two pairs under one nickname, everything else equal (synthetic) | The target IDs differ and neither receipt settles the other run. | Refused: only the target ID differs. |
+| Two pairs under one nickname, everything else equal (synthetic) | The target IDs differ, and the first run's teardown receipt cannot settle the second run. | Refused: only the target ID differs. |
 | Reconcile B with A's teardown receipt | A teardown receipt from one run cannot discharge the other. | Refused: those four fields differ. Neither record changed. |
 | The same, with B's run ID copied into A's receipt (synthetic) | Still refused. | Refused: the overlay ID differs. |
 | Reconcile each run with its own receipt | Discharged. | No problems. The harness made the same check at the end of each run. |
