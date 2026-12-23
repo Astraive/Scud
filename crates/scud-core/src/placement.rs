@@ -96,9 +96,15 @@ const NAMES: [(HostComponent, &[&str]); 4] = [
     ),
 ];
 
+/// Fedora calls the library of the utility `kmod` as it calls drivers.
+const LIBRARIES: [&str; 2] = ["kmod-libs", "kmod-devel"];
+
 impl HostComponent {
     /// What a package of this name would be. `None` for everything that an environment can hold.
     pub fn of(package: &str) -> Option<Self> {
+        if LIBRARIES.contains(&package) {
+            return None;
+        }
         let fits = |pattern: &&str| match pattern.split_once('*') {
             Some((start, end)) => {
                 let rest = package.strip_prefix(start);
@@ -121,6 +127,8 @@ mod tests {
         for utility in [
             "jq",
             "kmod",
+            "kmod-libs",
+            "kmod-devel",
             "linux-headers-amd64",
             "linux-libc-dev",
             "kernel-headers",
@@ -137,6 +145,7 @@ mod tests {
             ("kernel-core", HostComponent::Kernel),
             ("v4l2loopback-dkms", HostComponent::Driver),
             ("akmod-nvidia", HostComponent::Driver),
+            ("kmod-nvidia", HostComponent::Driver),
             ("microcode_ctl", HostComponent::Firmware),
             ("grub-efi-amd64", HostComponent::Boot),
             ("initramfs-tools-core", HostComponent::Boot),
