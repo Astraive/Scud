@@ -1,7 +1,8 @@
 //! Runs pacman's own programs and reads their replies.
 //!
-//! Every program runs with an emptied environment in the C locale, where pacman prints the
-//! untranslated text of its source code. What a reply must look like is checked: anything else is
+//! Every program runs with an emptied environment in the locale C.UTF-8, where pacman prints the
+//! untranslated text of its source code. In plain C it could not unpack a file whose name is not
+//! ASCII. What a reply must look like is checked: anything else is
 //! an error, never a shorter result.
 
 use std::{
@@ -86,11 +87,12 @@ impl Programs {
         }
     }
 
-    fn command(&self, program: &str) -> Command {
+    /// One of pacman's programs, in the environment that all of them get.
+    pub fn command(&self, program: &str) -> Command {
         let mut command = Command::new(self.directory.join(program));
         command
             .env_clear()
-            .env("LC_ALL", "C")
+            .env("LC_ALL", "C.UTF-8")
             .env("PATH", "/usr/bin")
             .stdin(Stdio::null());
         command

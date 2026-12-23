@@ -1,14 +1,9 @@
 use std::collections::BTreeMap;
 
 use scud_core::{
-    Change, ChangeCause, ChangeKind, Generation, InstalledPackage, Observation, ObservedPackage,
-    Ownership, Timestamp,
+    Change, ChangeCause, ChangeKind, Difference, Generation, InstalledPackage, Observation,
+    ObservedPackage, Outcome, Ownership, Timestamp, differences,
 };
-
-/// A package keeps its identity when its version or install reason changes.
-fn identity(package: &InstalledPackage) -> (&str, &str) {
-    (&package.name, &package.arch)
-}
 
 /// Turns one complete read into the next observation.
 ///
@@ -16,35 +11,47 @@ fn identity(package: &InstalledPackage) -> (&str, &str) {
 /// result is a new generation that lists every difference. Nothing here creates or drops a
 /// request: a known package keeps its ownership and a new one is unmanaged. Without a `previous`
 /// observation there is nothing to compare with, so no change is claimed.
+///
+/// A difference is external unless one of the `operations` since then made exactly that one.
 pub fn reconcile(
     previous: Option<Observation>,
     mut packages: Vec<InstalledPackage>,
     now: Timestamp,
+    operations: &[Outcome],
 ) -> Observation {
     packages.sort();
-    let known: BTreeMap<_, _> = previous
+    let changes: Vec<_> = previous.as_ref().map_or_else(Vec::new, |previous| {
+        let known: Vec<_> = previous
+            .packages
+            .iter()
+            .map(|known| known.package.clone())
+            .collect();
+        differences(&known, &packages)
+            .into_iter()
+            .map(|difference| {
+                let ours = operations.iter().any(|operation| {
+                    operation.observed_at >= previous.observed_at
+                        && operation.changes.contains(&difference)
+                });
+                change(difference, ours)
+            })
+            .collect()
+    });
+    let ownership: BTreeMap<_, _> = previous
         .iter()
         .flat_map(|observation| &observation.packages)
-        .map(|known| (identity(&known.package), known))
+        .map(|known| {
+            let key = (known.package.name.as_str(), known.package.arch.as_str());
+            (key, known.ownership)
+        })
         .collect();
-    let mut changes = Vec::new();
-    let mut gone = known.clone();
-    for package in &packages {
-        let before = gone.remove(&identity(package)).map(|known| &known.package);
-        if previous.is_some() && before != Some(package) {
-            changes.push(change(before, Some(package)));
-        }
-    }
-    changes.extend(
-        gone.into_values()
-            .map(|known| change(Some(&known.package), None)),
-    );
     let observed = packages
         .into_iter()
         .map(|package| ObservedPackage {
-            ownership: known
-                .get(&identity(&package))
-                .map_or(Ownership::Unmanaged, |known| known.ownership),
+            ownership: ownership
+                .get(&(package.name.as_str(), package.arch.as_str()))
+                .copied()
+                .unwrap_or(Ownership::Unmanaged),
             package,
         })
         .collect();
@@ -69,15 +76,19 @@ pub fn reconcile(
     }
 }
 
-fn change(before: Option<&InstalledPackage>, after: Option<&InstalledPackage>) -> Change {
+fn change(Difference { before, after }: Difference, ours: bool) -> Change {
     Change {
-        kind: match (before, after) {
+        kind: match (&before, &after) {
             (None, _) => ChangeKind::Added,
             (Some(_), None) => ChangeKind::Removed,
             (Some(_), Some(_)) => ChangeKind::Changed,
         },
-        cause: ChangeCause::External,
-        before: before.cloned(),
-        after: after.cloned(),
+        cause: if ours {
+            ChangeCause::Operation
+        } else {
+            ChangeCause::External
+        },
+        before,
+        after,
     }
 }

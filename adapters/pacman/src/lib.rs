@@ -1,7 +1,8 @@
-//! Reads the native packages of an Arch system through pacman's command line.
+//! Reads and changes the native packages of an Arch system through pacman's command line.
 //!
-//! It only looks: it never refreshes a package list, takes no lock and has no apply. See
-//! `docs/decisions/scud-nat-001.md` for why it does not link libalpm.
+//! Every method but `verify` and `apply` only looks and takes no lock. Nothing refreshes a package
+//! list. `docs/decisions/scud-nat-001.md` says why it does not link libalpm, and
+//! `docs/decisions/scud-nat-005.md` how it plans and applies a change.
 
 use std::{
     collections::BTreeSet,
@@ -11,12 +12,15 @@ use std::{
 };
 
 use scud_core::{
-    Backend, BackendFailure, BackendId, Capability, EnvironmentRecord, InstallReason,
-    InstalledPackage, Lookup, Owner, PackageCandidate, PackageDetail, PackageIndex, PackageName,
-    PackageRequest, Relation, RepositoryName, SourceId, Target,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
+    EnvironmentRecord, Evidence, InstallReason, InstalledPackage, Lookup, Owner, PackageCandidate,
+    PackageChange, PackageDetail, PackageIndex, PackageName, PackageRequest, Plan, Proposal,
+    Relation, RepositoryName, SourceId, Target,
 };
 
+mod change;
 mod command;
+mod dialogue;
 
 use command::{Programs, Progress, Record, malformed, read_failure, unknown};
 
@@ -44,7 +48,8 @@ struct Match<'t> {
 }
 
 impl PacmanBackend {
-    /// `programs` holds `pacman`, `pacman-conf` and `vercmp`.
+    /// `programs` holds `pacman`, `pacman-conf` and `vercmp`, and `unshare` for users other than
+    /// root.
     pub fn new(programs: impl Into<PathBuf>, config: impl Into<PathBuf>) -> Self {
         Self {
             id: "pacman".parse().expect("a valid identifier"),
@@ -64,6 +69,66 @@ impl PacmanBackend {
         let version = database.join("local/ALPM_DB_VERSION");
         fs::metadata(version).map_err(|error| read_failure(error.kind()))?;
         Ok(database)
+    }
+
+    /// The installed packages while nobody is changing them. Half of a running transaction is not
+    /// a state that anybody asked for.
+    fn settled_inventory(
+        &self,
+        database: &Path,
+        progress: Progress,
+    ) -> Result<Vec<InstalledPackage>, BackendFailure> {
+        let lock = database.join("db.lck");
+        let packages = self.installed_packages(database, progress);
+        if lock.exists() {
+            progress(&format!(
+                "pacman's lock file {} exists. Another program is changing the packages, or one \
+                 was interrupted.",
+                lock.display()
+            ));
+            return Err(BackendFailure::Busy);
+        }
+        packages
+    }
+
+    /// The installed packages, whoever holds the lock.
+    fn installed_packages(
+        &self,
+        database: &Path,
+        progress: Progress,
+    ) -> Result<Vec<InstalledPackage>, BackendFailure> {
+        let before = installed_state(database)?;
+        let reply = self.programs.pacman(["-Qi"])?;
+        if installed_state(database)? != before {
+            progress("Another program changed the installed packages in the meantime.");
+            return Err(BackendFailure::Busy);
+        }
+        // The record itself has the reason `Unknown` then.
+        let text = reply
+            .ignoring("error: unknown install reason for package ")
+            .complete(progress)?;
+        let packages = Record::parse_all(&text)?
+            .iter()
+            .map(|record| {
+                Ok(InstalledPackage {
+                    name: record.required("Name")?.to_owned(),
+                    arch: record.required("Architecture")?.to_owned(),
+                    version_raw: record.required("Version")?.to_owned(),
+                    reason: match record.known("Install Reason") {
+                        Some("Explicitly installed") => InstallReason::Explicit,
+                        Some("Installed as a dependency for another package") => {
+                            InstallReason::Dependency
+                        }
+                        _ => InstallReason::Unknown,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // pacman is a package itself, so a database without packages is not a real host's.
+        if packages.is_empty() || packages.len() != before.1 {
+            return Err(unknown("incomplete-installed-database"));
+        }
+        Ok(packages)
     }
 
     /// The local package lists that pacman searches for the request, in its own order. pacman
@@ -274,6 +339,10 @@ impl Backend for PacmanBackend {
             Capability::Inventory,
             Capability::Search,
             Capability::Info,
+            Capability::Prepare,
+            Capability::Verify,
+            Capability::Apply,
+            Capability::Reconcile,
         ]))
     }
 
@@ -283,48 +352,7 @@ impl Backend for PacmanBackend {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<InstalledPackage>, BackendFailure> {
         let database = self.database(progress)?;
-        let lock = database.join("db.lck");
-        let before = installed_state(&database)?;
-        let reply = self.programs.pacman(["-Qi"])?;
-        // Half of a running transaction is not a state that anybody asked for.
-        if lock.exists() {
-            progress(&format!(
-                "pacman's lock file {} exists. Another program is changing the packages, or one \
-                 was interrupted.",
-                lock.display()
-            ));
-            return Err(BackendFailure::Unavailable);
-        }
-        if installed_state(&database)? != before {
-            progress("Another program changed the installed packages in the meantime.");
-            return Err(BackendFailure::Unavailable);
-        }
-        // The record itself has the reason `Unknown` then.
-        let text = reply
-            .ignoring("error: unknown install reason for package ")
-            .complete(progress)?;
-        let packages = Record::parse_all(&text)?
-            .iter()
-            .map(|record| {
-                Ok(InstalledPackage {
-                    name: record.required("Name")?.to_owned(),
-                    arch: record.required("Architecture")?.to_owned(),
-                    version_raw: record.required("Version")?.to_owned(),
-                    reason: match record.known("Install Reason") {
-                        Some("Explicitly installed") => InstallReason::Explicit,
-                        Some("Installed as a dependency for another package") => {
-                            InstallReason::Dependency
-                        }
-                        _ => InstallReason::Unknown,
-                    },
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        // pacman is a package itself, so a database without packages is not a real host's.
-        if packages.is_empty() || packages.len() != before.1 {
-            return Err(unknown("incomplete-installed-database"));
-        }
-        Ok(packages)
+        self.settled_inventory(&database, progress)
     }
 
     fn search(
@@ -354,5 +382,45 @@ impl Backend for PacmanBackend {
         let pattern = format!("^{}$", literal(&request.name));
         let exact = |found: &Match| found.name == request.name.as_str();
         self.lookup(request, &pattern, exact, progress)
+    }
+
+    fn prepare(
+        &self,
+        _target: &Target,
+        change: &PackageChange,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Proposal, BackendFailure> {
+        let planned = match change {
+            PackageChange::Install(candidate) => self.plan_install(candidate, progress),
+            PackageChange::Remove(name) => self.plan_removal(name, progress),
+        };
+        match planned {
+            // Something moved while pacman was planning. There is no plan yet that could be old.
+            Err(BackendFailure::Stale(_)) => Err(BackendFailure::Busy),
+            planned => planned,
+        }
+    }
+
+    fn verify(
+        &self,
+        _target: &Target,
+        plan: &Plan,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<Evidence>, BackendFailure> {
+        self.stage(plan, progress)
+    }
+
+    fn ending(&self, _target: &Target, operation_id: &str) -> Result<Ending, BackendFailure> {
+        self.logged_ending(operation_id)
+    }
+
+    fn apply(
+        &self,
+        _target: &Target,
+        plan: &AuthorizedPlan,
+        operation_id: &str,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Completion, BackendFailure> {
+        self.commit(plan, operation_id, progress)
     }
 }
