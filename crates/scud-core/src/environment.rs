@@ -1,11 +1,11 @@
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendId, Domain, EnvironmentId, EnvironmentName, Generation, InstalledPackage, ObservedRoot,
-    Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope, SourceId, Status,
-    TargetIdentity, Timestamp,
+    Access, BackendId, Digest, Domain, EnvironmentId, EnvironmentName, Generation,
+    InstalledPackage, ObservedRoot, Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope,
+    Share, SourceId, Status, TargetIdentity, Timestamp,
 };
 
 /// The digest of an image index or manifest, as registries write it: `sha256:` and 64 digits.
@@ -71,6 +71,9 @@ pub struct BaseImage {
 }
 
 /// A package repository of a guest, and the keyring inside that guest which has to sign it.
+///
+/// For DNF, the address is the one of the metalink, a suite is the ID of a repository, and there
+/// are no components.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Repository {
@@ -78,6 +81,10 @@ pub struct Repository {
     pub suites: Vec<String>,
     pub components: Vec<String>,
     pub signed_by: String,
+    /// The only signed release of a suite that may be used, if the suite moves to other packages
+    /// under the same name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub snapshots: BTreeMap<String, Digest>,
 }
 
 /// What programs inside the root said about it. Nothing here is copied from the request.
@@ -88,8 +95,8 @@ pub struct GuestIdentity {
     pub release: String,
     /// The package manager's own name, such as `amd64`.
     pub package_arch: String,
-    pub apt_version: String,
-    pub dpkg_version: String,
+    /// The versions of the programs that keep its packages, such as `apt` and `dpkg`.
+    pub tools: BTreeMap<String, String>,
     pub repositories: Vec<Repository>,
     pub keyrings: Vec<Keyring>,
 }
@@ -201,6 +208,9 @@ pub struct RootGeneration {
     pub root: String,
     /// `None` until the root was looked at from inside.
     pub guest: Option<GuestIdentity>,
+    /// The directories of the user that the root sees. Nothing else of the host is in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<Share>,
     /// The packages that the root started with. `None` until it is ready.
     pub starting_inventory: Option<Vec<InstalledPackage>>,
     /// Why building it failed.
@@ -333,6 +343,14 @@ pub enum EnvironmentPayload {
         /// The current root of every environment that has one.
         observed: Vec<ObservedRoot>,
     },
+    /// An environment that would see something of the user's, and that nobody agreed to yet.
+    AccessPreview {
+        name: EnvironmentName,
+        distribution: SourceId,
+        release: String,
+        shares: Vec<Share>,
+        access: Vec<Access>,
+    },
     /// A removal that nobody agreed to yet.
     Preview {
         environment: Box<EnvironmentView>,
@@ -346,6 +364,8 @@ pub enum EnvironmentPayload {
     },
     Inspect {
         environment: Box<EnvironmentView>,
+        /// What the current root can reach.
+        access: Vec<Access>,
         /// Every root that should exist.
         observed: Vec<ObservedRoot>,
     },
@@ -412,6 +432,8 @@ pub enum EnvironmentError {
         release: String,
         arch: String,
     },
+    #[error("nothing was shared: {}", .0.join("; "))]
+    ShareRefused(Vec<String>),
     #[error("the image is not the approved one: {0}")]
     ImageMismatch(String),
     #[error("the root is not what was asked for: {}", .0.join("; "))]
@@ -472,6 +494,7 @@ impl EnvironmentError {
             Self::ImageNotApproved { .. } => {
                 ("image-not-approved", Domain::Policy, Unauthorized, None)
             }
+            Self::ShareRefused(_) => ("share-refused", Domain::Capability, Rejected, None),
             Self::ImageMismatch(_) => ("image-mismatch", Domain::Backend, VerificationFailed, None),
             Self::GuestMismatch(_) => ("guest-mismatch", Domain::Backend, VerificationFailed, None),
             Self::RuntimeNotReady(_) => ("runtime-not-ready", Domain::Capability, Rejected, None),

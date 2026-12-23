@@ -233,6 +233,11 @@ pub trait Backend {
 
     /// The environments that this backend owns and the calling user may use, with their current
     /// generations.
+    /// Whether its environments run on the kernel of a host whose packages another backend has.
+    fn is_guest(&self) -> bool {
+        false
+    }
+
     fn environments(&self) -> Result<Vec<EnvironmentRecord>, BackendFailure>;
 
     /// What this backend can do in `target`. A probe that fails is an error, not an empty set,

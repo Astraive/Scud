@@ -1,4 +1,6 @@
-use scud_core::{EnvironmentError, EnvironmentId, EnvironmentState, TargetIdentity};
+use scud_core::{
+    EnvironmentError, EnvironmentId, EnvironmentState, RootGeneration, TargetIdentity,
+};
 use scud_store::{EnvironmentRegistry, Lease};
 
 use crate::{Result, Runtime};
@@ -45,32 +47,32 @@ impl<'a> Session<'a> {
         let root = || {
             let view = registry.read()?.current(target)?;
             match accepts(view.state) {
-                true => Ok(view.environment.root().root.clone()),
+                true => Ok(view.environment.root().clone()),
                 false => Err(EnvironmentError::NotReady {
                     environment: target.environment_id.clone(),
                     state: view.state,
                 }),
             }
         };
-        let name = root()?;
-        let lease = registry.lease(&name)?;
+        let found = root()?;
+        let lease = registry.lease(&found.root)?;
         // While this waited for the lease, the root may have been removed or replaced.
-        if root()? != name {
+        if root()?.root != found.root {
             return Err(EnvironmentError::Busy(target.environment_id.clone()));
         }
-        Self::start(runtime, name, lease, &target.environment_id)
+        Self::start(runtime, found, lease, &target.environment_id)
     }
 
     fn start(
         runtime: &'a dyn Runtime,
-        root: String,
+        found: RootGeneration,
         lease: Lease,
         id: &EnvironmentId,
     ) -> Result<Self> {
-        match runtime.state(&root)?.as_str() {
+        match runtime.state(&found.root)?.as_str() {
             "running" => {}
             "absent" => return Err(EnvironmentError::RootMissing(id.clone())),
-            "created" | "stopped" | "exited" => runtime.start(&root)?,
+            "created" | "stopped" | "exited" => runtime.start(&found.root, &found.shares)?,
             _ => {
                 return Err(EnvironmentError::NotReady {
                     environment: id.clone(),
@@ -80,7 +82,7 @@ impl<'a> Session<'a> {
         }
         Ok(Self {
             runtime,
-            root,
+            root: found.root,
             lease: Some(lease),
         })
     }

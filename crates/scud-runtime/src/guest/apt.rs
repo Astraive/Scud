@@ -1,15 +1,11 @@
-//! Looks at a root from inside and compares what is there with what was approved.
-//!
-//! That APT works proves little: Debian, Kali and Ubuntu all have it. So the root has to name its
-//! distribution, release and architecture itself, and may only use the approved repositories.
+//! What a root with APT and dpkg says about itself.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scud_core::{
-    EnvironmentError, GuestIdentity, InstallReason, InstalledPackage, Keyring, Repository,
-};
+use scud_core::{EnvironmentError, InstallReason, InstalledPackage, Repository};
 
-use crate::{ApprovedImage, Result, Runtime};
+use super::{Found, Run, covers, unapproved, word};
+use crate::Result;
 
 /// APT options that would let it use a repository without a valid signature.
 const UNSAFE_OPTIONS: [&str; 5] = [
@@ -28,88 +24,22 @@ const PLACES: [(&str, &str); 3] = [
     ("Dir::State::lists/d", "/var/lib/apt/lists/"),
 ];
 
-/// Reads the identity and the packages of a started root. Everything comes from programs inside
-/// it. A root that is not the approved one is an error that names every difference.
-pub fn observe(
-    runtime: &dyn Runtime,
-    name: &str,
-    approved: &ApprovedImage,
-) -> Result<(GuestIdentity, Vec<InstalledPackage>)> {
-    let run = |command: &[&str]| runtime.run(name, command);
-    let release = run(&["/usr/bin/cat", "/etc/os-release"])?;
-    let field = |key| os_release(&release, key).unwrap_or_default();
-    let (distribution, version) = (field("ID"), field("VERSION_ID"));
-    let mut problems: Vec<_> = [
-        difference(
-            "its distribution",
-            &distribution,
-            approved.distribution.as_str(),
-        ),
-        difference("its release", &version, &approved.release),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if !problems.is_empty() {
-        // The rest is about another system. Asking its package manager would explain nothing.
-        return Err(EnvironmentError::GuestMismatch(problems));
-    }
-    let package_arch = run(&["/usr/bin/dpkg", "--print-architecture"])?
-        .trim()
-        .to_owned();
-    problems.extend(difference(
-        "its architecture",
-        &package_arch,
-        &approved.package_arch,
-    ));
-    let apt_version = word(&run(&["/usr/bin/apt-get", "--version"])?, "apt ")?;
-    let dpkg_version = word(&run(&["/usr/bin/dpkg", "--version"])?, "program version ")?;
-
-    let (repositories, more) = repositories(run, &approved.repositories)?;
-    problems.extend(more);
-    if !problems.is_empty() {
-        return Err(EnvironmentError::GuestMismatch(problems));
-    }
-
-    let paths: BTreeSet<_> = repositories
-        .iter()
-        .map(|one| one.signed_by.clone())
-        .collect();
-    let mut keyrings = Vec::new();
-    for path in paths {
-        let printed = run(&["/usr/bin/sha256sum", &path])?;
-        let sha256 = printed
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_owned();
-        keyrings.push(Keyring { path, sha256 });
-    }
-    let guest = GuestIdentity {
-        distribution,
-        release: version,
-        package_arch,
-        apt_version,
-        dpkg_version,
+pub(super) fn look(run: Run, approved: &[Repository]) -> Result<Found> {
+    let arch = run(&["/usr/bin/dpkg", "--print-architecture"])?;
+    let apt = word(&run(&["/usr/bin/apt-get", "--version"])?, "apt ")?;
+    let dpkg = word(&run(&["/usr/bin/dpkg", "--version"])?, " version ")?;
+    let (repositories, problems) = repositories(run, approved)?;
+    Ok(Found {
+        package_arch: arch.trim().to_owned(),
+        tools: [("apt", apt), ("dpkg", dpkg)].into(),
         repositories,
-        keyrings,
-    };
-    let installed = run(&[
-        "/usr/bin/dpkg-query",
-        "--show",
-        "--showformat",
-        "${Package}\\t${Version}\\t${Architecture}\\t${db:Status-Status}\\n",
-    ])?;
-    let manual = run(&["/usr/bin/apt-mark", "showmanual"])?;
-    Ok((guest, inventory(&installed, &manual)?))
+        problems,
+    })
 }
 
-/// The repositories that the root's APT uses, and every way in which they or its options are not
-/// the approved ones. `run` runs a program in the root and returns what it printed.
-pub fn repositories(
-    run: impl Fn(&[&str]) -> Result<String>,
-    approved: &[Repository],
-) -> Result<(Vec<Repository>, Vec<String>)> {
+/// The repositories that APT uses, and every way in which they or its options are not the approved
+/// ones.
+pub fn repositories(run: Run, approved: &[Repository]) -> Result<(Vec<Repository>, Vec<String>)> {
     let mut problems = Vec::new();
     let options = run(&["/usr/bin/apt-config", "dump"])?;
     problems.extend(unsafe_options(&options));
@@ -124,15 +54,21 @@ pub fn repositories(
         }
     }
     let (mut repositories, mut found) = (Vec::new(), Vec::new());
+    // Not every image has the first of them.
     let listed = run(&[
         "/usr/bin/find",
+        "-L",
+        "/etc/apt",
+        "-maxdepth",
+        "2",
+        "-path",
         "/etc/apt/sources.list",
-        "/etc/apt/sources.list.d",
-        "-name",
-        "*.list",
         "-o",
-        "-name",
-        "*.sources",
+        "-path",
+        "/etc/apt/sources.list.d/*.list",
+        "-o",
+        "-path",
+        "/etc/apt/sources.list.d/*.sources",
     ])?;
     for path in listed.lines() {
         let text = run(&["/usr/bin/cat", path])?;
@@ -143,12 +79,7 @@ pub fn repositories(
     }
     for repository in found {
         if !approved.iter().any(|one| covers(one, &repository)) {
-            problems.push(format!(
-                "it uses {} {} signed by {}, which is not approved",
-                repository.uri,
-                repository.suites.join(" "),
-                repository.signed_by
-            ));
+            problems.push(unapproved(&repository));
         }
         repositories.push(repository);
     }
@@ -156,27 +87,6 @@ pub fn repositories(
         problems.push("it has no package repository".to_owned());
     }
     Ok((repositories, problems))
-}
-
-fn difference(what: &str, found: &str, expected: &str) -> Option<String> {
-    (found != expected).then(|| format!("{what} is `{found}` instead of `{expected}`"))
-}
-
-/// One value of `/etc/os-release`, without its quotes.
-fn os_release(text: &str, key: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let value = line.strip_prefix(key)?.strip_prefix('=')?.trim();
-        let quoted = |quote| value.strip_prefix(quote)?.strip_suffix(quote);
-        Some(quoted('"').or(quoted('\'')).unwrap_or(value).to_owned())
-    })
-}
-
-/// The word after `before`.
-fn word(text: &str, before: &str) -> Result<String> {
-    text.split_once(before)
-        .and_then(|(_, rest)| rest.split_whitespace().next())
-        .map(str::to_owned)
-        .ok_or_else(|| EnvironmentError::Runtime(format!("no version after `{before}`")))
 }
 
 fn unsafe_options(dump: &str) -> Vec<String> {
@@ -243,6 +153,7 @@ fn sources(path: &str, text: &str) -> std::result::Result<Vec<Repository>, Strin
                     suites,
                     components,
                     signed_by: keyring.clone(),
+                    snapshots: BTreeMap::new(),
                 }),
                 _ => Err(format!("{path} does not name one address and one keyring")),
             }
@@ -250,19 +161,14 @@ fn sources(path: &str, text: &str) -> std::result::Result<Vec<Repository>, Strin
         .collect()
 }
 
-/// Whether everything that `used` offers is part of `approved`.
-fn covers(approved: &Repository, used: &Repository) -> bool {
-    let address = |uri: &str| uri.trim_end_matches('/').to_owned();
-    address(&approved.uri) == address(&used.uri)
-        && approved.signed_by == used.signed_by
-        && used
-            .suites
-            .iter()
-            .all(|suite| approved.suites.contains(suite))
-        && used
-            .components
-            .iter()
-            .all(|one| approved.components.contains(one))
+pub fn installed(run: Run) -> Result<Vec<InstalledPackage>> {
+    let installed = run(&[
+        "/usr/bin/dpkg-query",
+        "--show",
+        "--showformat",
+        "${Package}\\t${Version}\\t${Architecture}\\t${db:Status-Status}\\n",
+    ])?;
+    inventory(&installed, &run(&["/usr/bin/apt-mark", "showmanual"])?)
 }
 
 fn inventory(installed: &str, manual: &str) -> Result<Vec<InstalledPackage>> {
@@ -352,6 +258,7 @@ mod tests {
             suites: vec!["noble".to_owned(), "noble-updates".to_owned()],
             components: vec!["main".to_owned(), "universe".to_owned()],
             signed_by: "/usr/share/keyrings/ubuntu-archive-keyring.gpg".to_owned(),
+            snapshots: BTreeMap::new(),
         };
         let covered = |text: String| covers(&approved, &sources("a.sources", &text).unwrap()[0]);
         assert!(covered(UBUNTU.to_owned()));
@@ -395,14 +302,5 @@ mod tests {
         ] {
             assert!(inventory(bad, "").is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn os_release_values_lose_their_quotes() {
-        let text =
-            "PRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID='24.04'\n";
-        assert_eq!(os_release(text, "ID").as_deref(), Some("ubuntu"));
-        assert_eq!(os_release(text, "VERSION_ID").as_deref(), Some("24.04"));
-        assert_eq!(os_release(text, "VERSION"), None);
     }
 }

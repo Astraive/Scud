@@ -16,6 +16,7 @@ use std::{
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
 use scud_adapter_apt::AptBackend;
+use scud_adapter_dnf::DnfBackend;
 use scud_core::{
     Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope,
     EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation, Owner,
@@ -216,6 +217,8 @@ pub fn main(
             images: &images,
             uid,
             user_records: data.join("environments"),
+            home: env::var_os("HOME").map(PathBuf::from),
+            session: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
             system_records: "/var/lib/scud/environments".into(),
             user_operations: data.join("operations"),
             input_is_terminal: io::stdin().is_terminal(),
@@ -226,13 +229,20 @@ pub fn main(
             }),
         })
     });
-    let apt = foreign.as_ref().map(|foreign| {
+    let registry = |foreign: &Foreign| {
         let owner = Owner::User { uid };
-        let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
-        AptBackend::new(foreign.runtime, registry)
+        EnvironmentRegistry::new(&foreign.user_records, owner, VERSION)
+    };
+    let guests = foreign.as_ref().map(|foreign| {
+        (
+            AptBackend::new(foreign.runtime, registry(foreign)),
+            DnfBackend::new(foreign.runtime, registry(foreign)),
+        )
     });
     let mut backends = backends.to_vec();
-    backends.extend(apt.as_ref().map(|apt| apt as &dyn Backend));
+    if let Some((apt, dnf)) = &guests {
+        backends.extend([apt as &dyn Backend, dnf]);
+    }
     let context = Context {
         backends: &backends,
         system_settings: system_settings.as_ref(),
