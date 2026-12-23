@@ -1,4 +1,4 @@
-//! `scud install` and `scud remove`: preview, consent, verification, record, change and a fresh
+//! `scud install`, `scud remove` and `scud update`: preview, consent, verification, record, change and a fresh
 //! look at the result, in that order.
 
 use std::{
@@ -8,9 +8,9 @@ use std::{
 
 use scud_core::{
     Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest, Completion,
-    Component, Digest, Ending, Envelope, Error, InstalledPackage, NotAuthorized, Operation,
-    Outcome, OutcomeState, PackageSelector, Payload, Plan, PlanId, Receipt, Router, Status,
-    Timestamp,
+    Component, Diagnostic, Digest, Domain, Ending, Envelope, Error, InstalledPackage,
+    NotAuthorized, Operation, Outcome, OutcomeState, PackageSelector, Payload, Plan, PlanId,
+    Receipt, Retry, Router, Severity, Status, Timestamp,
 };
 use scud_store::{Entry, Journal, StoreError};
 
@@ -40,7 +40,7 @@ pub fn journal(context: &Context) -> Journal {
 
 pub fn run(
     change: ChangeRequest,
-    package: &PackageSelector,
+    package: Option<&PackageSelector>,
     options: &ChangeOptions,
     json: bool,
     router: &Router,
@@ -183,25 +183,42 @@ pub fn run(
         Err(error) => Completion {
             succeeded: false,
             messages: vec![error.to_string()],
+            failed_steps: Vec::new(),
+            new_configuration: Vec::new(),
         },
     });
     writer.write(&id, &entry).map_err(unusable)?;
     if untouched {
         // The adapter vouches that the native package manager was stopped before any change.
-        entry.receipt.outcome = Some(Outcome {
-            state: OutcomeState::NotApplied,
-            observed_at: now(),
-            changes: Vec::new(),
-            problems: Vec::new(),
-        });
+        entry.receipt.outcome = Some(Outcome::not_applied(&entry.receipt.plan, now()));
     } else {
         let seen = router.observe(&entry.receipt.plan, progress);
+        let ending = applied.as_ref().map_or(Ending::Missing, reported);
         entry.receipt.outcome = seen
             .ok()
-            .map(|packages| outcome(&entry, &packages, &reported(applied.is_ok()), now()));
+            .map(|packages| outcome(&entry, &packages, &ending, now()));
     }
     writer.write(&id, &entry).map_err(unusable)?;
     Ok(finished(operation, entry.receipt, applied.err()))
+}
+
+/// Fetches package lists for a later update. The lists that an update uses must not change under
+/// it, so this waits for its turn like an operation, and is none.
+pub fn refresh(router: &Router, context: &Context, progress: Progress) -> Result<Envelope, Error> {
+    let operation = Operation::Refresh;
+    let failed = |cause| Error::new(cause, Some(operation));
+    if context.actor_uid != 0 {
+        return Err(failed(Cause::RootRequired));
+    }
+    let journal = journal(context);
+    let _writer = journal
+        .lock(Instant::now() + Duration::from_secs(DEFAULT_WAIT.into()))
+        .map_err(|error| failed(journal_cause(&error)))?;
+    let answer = router.refresh(progress)?;
+    let payload = Payload::Refresh {
+        indexes: answer.value,
+    };
+    Ok(Envelope::success(operation, Some(answer.target), payload))
 }
 
 /// Looks at the environment of every operation without a known outcome and records what it finds.
@@ -232,7 +249,7 @@ pub fn reconcile(
     for (id, mut entry) in unresolved(&journal).map_err(unusable)? {
         let packages = router.observe(&entry.receipt.plan, progress)?;
         let ending = match &entry.receipt.completion {
-            Some(completion) => reported(completion.succeeded),
+            Some(completion) => reported(completion),
             None => router.ending(&entry.receipt.plan, &id)?,
         };
         entry.receipt.outcome = Some(outcome(
@@ -302,9 +319,11 @@ fn unresolved(journal: &Journal) -> Result<Vec<(String, Entry)>, StoreError> {
         .collect())
 }
 
-fn reported(succeeded: bool) -> Ending {
-    if succeeded {
-        Ending::Reported
+fn reported(completion: &Completion) -> Ending {
+    if completion.succeeded {
+        Ending::Reported {
+            failed: completion.failed_steps.clone(),
+        }
     } else {
         Ending::Missing
     }
@@ -373,6 +392,20 @@ fn finished(operation: Operation, receipt: Receipt, error: Option<Error>) -> Env
         }),
         None => Envelope::success(operation, Some(target), receipt_payload(receipt.clone())),
     };
+    let files = receipt
+        .completion
+        .as_ref()
+        .map(|completion| completion.new_configuration.join(", "))
+        .filter(|files| !files.is_empty());
+    envelope.diagnostics.extend(files.map(|files| Diagnostic {
+        severity: Severity::Warning,
+        code: "configuration-pending".to_owned(),
+        domain: Domain::Backend,
+        retry: Retry::Never,
+        message: format!(
+            "compare these files with the ones in use, and keep what you need: {files}"
+        ),
+    }));
     envelope.payload = Some(receipt_payload(receipt));
     envelope
 }

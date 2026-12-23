@@ -21,6 +21,8 @@ const POLICY_REVISION: u32 = 1;
 pub enum ChangeRequest {
     Install,
     Remove,
+    /// Every package of the environment, and never only some of them.
+    Update,
 }
 
 impl fmt::Display for ChangeRequest {
@@ -28,15 +30,17 @@ impl fmt::Display for ChangeRequest {
         f.write_str(match self {
             Self::Install => "install",
             Self::Remove => "remove",
+            Self::Update => "update",
         })
     }
 }
 
-/// A change after routing. It names one exact package.
+/// A change after routing. It names one exact package or the whole environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageChange {
     Install(PackageCandidate),
     Remove(PackageName),
+    Update,
 }
 
 /// Everything that the native answer depends on. If any of it changes, the plan is stale.
@@ -48,7 +52,7 @@ pub struct Inputs {
     pub authority: BTreeMap<String, String>,
     /// Every installed package with its version, architecture and reason.
     pub installed: Digest,
-    /// The local package list of each repository. Empty when the change does not depend on them.
+    /// The package list of each repository that the change uses. Empty when it uses none.
     pub package_lists: BTreeMap<String, Digest>,
 }
 
@@ -78,6 +82,8 @@ impl fmt::Display for Effect {
 pub enum ActionCause {
     Requested,
     Dependency,
+    /// The whole environment is being updated.
+    Update,
     /// It conflicts with a package that is being installed.
     ReplacedBy {
         name: String,
@@ -134,6 +140,8 @@ pub enum BlockerCode {
     Protected,
     /// The system is behind its package lists, so this would be a partial upgrade.
     PartialUpgrade,
+    /// The package lists that were fetched for an update are missing or too old.
+    PackageLists,
     /// A package would be installed without a trusted signature.
     UnsignedSource,
 }
@@ -187,6 +195,13 @@ pub struct Proposal {
     pub requires_root: bool,
     pub impact: Impact,
     pub leftovers: Option<Leftovers>,
+    /// Whether the change also replaces the native package lists, with exactly those in `inputs`.
+    #[serde(default)]
+    pub synchronizes: bool,
+    /// The backend's own remarks about the plan, such as packages that its configuration holds
+    /// back. They are for people and not approved.
+    #[serde(default)]
+    pub remarks: Vec<String>,
 }
 
 /// The policy that a plan was made under.
@@ -213,8 +228,8 @@ impl Policy {
 pub struct Plan {
     pub id: PlanId,
     pub change: ChangeRequest,
-    /// The package as it was asked for.
-    pub package: String,
+    /// The package as it was asked for. `None` when the change is about the whole environment.
+    pub package: Option<String>,
     pub target: TargetIdentity,
     pub policy: Policy,
     #[serde(flatten)]
@@ -330,7 +345,7 @@ impl fmt::Display for PlanId {
 impl Plan {
     pub(crate) fn new(
         change: ChangeRequest,
-        package: String,
+        package: Option<String>,
         target: TargetIdentity,
         policy: Policy,
         proposal: Proposal,
@@ -360,6 +375,8 @@ impl Plan {
             requires_root,
             impact: _,
             leftovers: _,
+            synchronizes,
+            remarks: _,
         } = &self.proposal;
         let approved = (
             (self.change, &self.package, &self.target, &self.policy),
@@ -370,6 +387,7 @@ impl Plan {
                 trust,
                 blockers,
                 requires_root,
+                synchronizes,
             ),
         );
         PlanId::new(inputs, &Digest::of_value(&approved))

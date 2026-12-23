@@ -53,6 +53,10 @@ pub enum Payload {
         package: Box<PackageDetail>,
         indexes: Vec<PackageIndex>,
     },
+    /// The package lists that were fetched.
+    Refresh {
+        indexes: Vec<PackageIndex>,
+    },
     Inventory(Box<Inventory>),
     Settings(Box<EffectiveSettings>),
     Environment(Box<EnvironmentPayload>),

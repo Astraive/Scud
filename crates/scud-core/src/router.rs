@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 use crate::{
     AuthorizedPlan, Backend, BackendFailure, Capability, Cause, ChangeRequest, Completion,
@@ -119,37 +119,50 @@ impl<'a> Router<'a> {
         })
     }
 
-    /// Asks the native solver what a change would do. Nothing changes.
+    /// Fetches package lists for a later update. No native list or package changes.
+    pub fn refresh(&self, progress: Progress) -> Result<Answer<Vec<PackageIndex>>, Error> {
+        let (bound, _) = self
+            .whole_environment()
+            .map_err(|cause| Error::new(cause, Some(Operation::Refresh)))?;
+        bound.dispatch(Operation::Refresh, Capability::Refresh, |target| {
+            bound.backend.refresh(target, progress)
+        })
+    }
+
+    /// Asks the native solver what a change would do. Nothing changes. An update has no
+    /// `selector`, and every other change needs one.
     ///
     /// Of several repositories with the requested name, the first one counts: their order is the
     /// native package manager's own preference.
     pub fn prepare(
         &self,
         change: ChangeRequest,
-        selector: &PackageSelector,
+        selector: Option<&PackageSelector>,
         progress: Progress,
     ) -> Result<Plan, Error> {
         let operation = change.into();
-        let (bound, request) = self
-            .route(selector)
-            .and_then(|routed| match (change, selector) {
-                (ChangeRequest::Install, _)
-                | (
-                    ChangeRequest::Remove,
-                    PackageSelector {
-                        repository: None,
-                        version: None,
-                        ..
-                    },
-                ) => Ok(routed),
-                _ => Err(Cause::Arguments(
-                    "name the installed package alone, without a repository or version".to_owned(),
-                )),
-            })
-            .map_err(|cause| Error::new(cause, Some(operation)))?;
-        let package = match change {
-            ChangeRequest::Remove => PackageChange::Remove(request.name.clone()),
-            ChangeRequest::Install => {
+        let refused = |cause| Error::new(cause, Some(operation));
+        let arguments = |message: &str| refused(Cause::Arguments(message.to_owned()));
+        let (bound, sources, package) = match (change, selector) {
+            (ChangeRequest::Update, None) => {
+                let (bound, sources) = self.whole_environment().map_err(refused)?;
+                (bound, sources, PackageChange::Update)
+            }
+            (ChangeRequest::Update, Some(_)) => {
+                return Err(arguments("an update is always about every package"));
+            }
+            (_, None) => return Err(arguments("name a package")),
+            (ChangeRequest::Remove, Some(selector)) => {
+                let (bound, request) = self.route(selector).map_err(refused)?;
+                if selector.repository.is_some() || selector.version.is_some() {
+                    return Err(arguments(
+                        "name the installed package alone, without a repository or version",
+                    ));
+                }
+                (bound, request.sources, PackageChange::Remove(request.name))
+            }
+            (ChangeRequest::Install, Some(selector)) => {
+                let (bound, request) = self.route(selector).map_err(refused)?;
                 let Answer { target, value } =
                     bound.dispatch(operation, Capability::Info, |target| {
                         let lookup = bound.backend.info(target, &request, progress)?;
@@ -161,7 +174,8 @@ impl<'a> Router<'a> {
                     target: Some(Box::new(target)),
                     ..Error::new(Cause::PackageNotFound(selector.clone()), Some(operation))
                 })?;
-                PackageChange::Install(found.candidate)
+                let package = PackageChange::Install(found.candidate);
+                (bound, request.sources, package)
             }
         };
         let Answer { target, value } =
@@ -169,7 +183,7 @@ impl<'a> Router<'a> {
                 let proposal = bound.backend.prepare(target, &package, progress)?;
                 // No effect at all has to be something that the backend states.
                 let explained = if proposal.actions.is_empty() {
-                    proposal.nothing_to_do || !proposal.blockers.is_empty()
+                    proposal.nothing_to_do || proposal.synchronizes || !proposal.blockers.is_empty()
                 } else {
                     !proposal.nothing_to_do
                 };
@@ -182,9 +196,9 @@ impl<'a> Router<'a> {
             })?;
         Ok(Plan::new(
             change,
-            selector.to_string(),
+            selector.map(PackageSelector::to_string),
             target,
-            Policy::new(request.sources),
+            Policy::new(sources),
             value,
         ))
     }
@@ -258,6 +272,22 @@ impl<'a> Router<'a> {
             }
         }
         Err(fail(Cause::StalePlan(vec![Component::Proposal])))
+    }
+
+    /// The environment that a request without a package is about, if all its sources are
+    /// permitted. Without one of them, an update would be a partial one.
+    fn whole_environment(&self) -> Result<(Bound<'a>, BTreeSet<SourceId>), Cause> {
+        let bound = self.bind(None)?;
+        let sources = bound.record.sources.clone();
+        for source in &sources {
+            if let Some(origin) = self.settings.exclusion(source) {
+                return Err(Cause::SourceRefused {
+                    refused: source.clone(),
+                    excluded_by: origin.clone(),
+                });
+            }
+        }
+        Ok((bound, sources))
     }
 
     fn route(&self, selector: &PackageSelector) -> Result<(Bound<'a>, PackageRequest), Cause> {
@@ -369,6 +399,7 @@ impl From<ChangeRequest> for Operation {
         match change {
             ChangeRequest::Install => Self::Install,
             ChangeRequest::Remove => Self::Remove,
+            ChangeRequest::Update => Self::Update,
         }
     }
 }

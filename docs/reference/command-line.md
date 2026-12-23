@@ -11,6 +11,8 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud list` | Installed packages of one environment, and what changed. |
 | `scud install <package>` | What installing a package would do. It is done once you agree. |
 | `scud remove <name>` | What removing a package would do. It is done once you agree. |
+| `scud sources refresh` | Fetches the current package lists for `scud update`. pacman's own lists stay as they are. Needs root. |
+| `scud update` | What updating every package would do. It is done once you agree. |
 | `scud history [<operation>]` | The recorded operations. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
 | `scud env <command>` | [Environments of other distributions](#environments-of-other-distributions). |
@@ -49,7 +51,7 @@ Without a complete installed database every one of these commands ends with `bac
 
 ## Changing packages
 
-`scud install` and `scud remove` first show a **plan**: every package that pacman would add, change or remove, the signature policy, the cost and what is in the way. `--json` also has each file with its SHA-256, and the plan ID covers those too. [How this works](../decisions/scud-nat-005.md) with pacman has its own page. A preview changes nothing and needs no root.
+`scud install`, `scud remove` and `scud update` first show a **plan**: every package that pacman would add, change or remove, the signature policy, the cost and what is in the way. `--json` also has each file with its SHA-256, and the plan ID covers those too. [How this works](../decisions/scud-nat-005.md) with pacman has its own page. A preview changes nothing and needs no root.
 
 | Situation | Result |
 | --- | --- |
@@ -60,10 +62,22 @@ Without a complete installed database every one of these commands ends with `bac
 
 There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
 
-- **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `pacman -Syu` first.
+- **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
 - **Removal** takes only the named package. Dependencies that nothing else needs and changed configuration files, which pacman keeps as `.pacsave`, are listed but not part of the plan.
 - **Nothing to do** ends with exit code 3, and with a receipt of its own if the plan was to be applied. A package that is installed as a dependency stays one, and Scud says so.
+
+### Updating the system
+
+`scud sources refresh` fetches the package lists into `/var/lib/scud/lists`. It changes nothing of pacman's and installs nothing. `scud update` then plans the update of the whole system with them, in the same steps as any other change. pacman takes over exactly these lists in the run that updates the packages, and never without it. [The reasons](../decisions/scud-nat-008.md) have their own page.
+
+- **Never a part.** `scud update` takes no package. If one package cannot be updated, the plan is blocked, says why and changes nothing.
+- **Missing or old lists.** Without fetched lists, or if pacman's own are newer, the plan is blocked with `package-lists`. Fetch them again.
+- **Held back.** Packages in `IgnorePkg` stay as they are. The plan shows pacman's warning for each.
+- **Configuration files.** If pacman leaves a `.pacnew` or `.pacsave` file, the result has the warning `configuration-pending`, and the receipt keeps the names. Compare and merge them yourself.
+- **News.** Scud does not read Arch's news. Look there for manual steps before an update.
+
+### Records
 
 Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its **receipt** has the plan, the approval, the evidence for each file, what pacman reported and what Scud found afterwards. What it found decides the outcome:
 
@@ -72,7 +86,7 @@ Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its 
 | `succeeded` | Exactly the planned changes were found, and Scud saw pacman end. |
 | `unchanged` | Nothing had to change, and pacman was not started. |
 | `not-applied` | Nothing changed. |
-| `needs-repair` | Something else than the plan was found, or nothing shows that every script and hook has finished. |
+| `needs-repair` | Something else than the plan was found, a script, a hook or another step failed, or nothing shows that all of them have finished. |
 | none | Nobody has looked yet, for example after a power failure. No other change starts before `scud reconcile`. |
 
 pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.
@@ -170,6 +184,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `journal-unusable` | The record of operations cannot be read or written, so nothing was started. |
 | `verification-failed` | An artifact or signature did not verify. |
 | `partial-change` | Only part of a change was made. |
+| `configuration-pending` | Warning: the change is made, and somebody has to compare configuration files. |
 | `inventory-record-unusable` | Warning: one of Scud's own records could not be read or written. |
 | `unknown-backend-state` | The backend reported something Scud does not know. The outcome is uncertain. |
 

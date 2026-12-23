@@ -1,8 +1,9 @@
 //! Reads and changes the native packages of an Arch system through pacman's command line.
 //!
-//! Every method but `verify` and `apply` only looks and takes no lock. Nothing refreshes a package
-//! list. `docs/decisions/scud-nat-001.md` says why it does not link libalpm, and
-//! `docs/decisions/scud-nat-005.md` how it plans and applies a change.
+//! Every method but `refresh`, `verify` and `apply` only looks and takes no lock. Only the update
+//! of the whole system changes pacman's own package lists. `docs/decisions/scud-nat-001.md` says
+//! why it does not link libalpm, `docs/decisions/scud-nat-005.md` how it plans and applies a
+//! change, and `docs/decisions/scud-nat-008.md` how it updates the system.
 
 use std::{
     collections::BTreeSet,
@@ -21,6 +22,7 @@ use scud_core::{
 mod change;
 mod command;
 mod dialogue;
+mod sync;
 
 use command::{Programs, Progress, Record, malformed, read_failure, unknown};
 
@@ -31,12 +33,14 @@ pub struct PacmanBackend {
     id: BackendId,
     source: SourceId,
     programs: Programs,
+    /// Where the package lists for an update are kept.
+    lists: PathBuf,
 }
 
 impl Default for PacmanBackend {
     /// The host's own pacman.
     fn default() -> Self {
-        Self::new("/usr/bin", "/etc/pacman.conf")
+        Self::new("/usr/bin", "/etc/pacman.conf", "/var/lib/scud/lists")
     }
 }
 
@@ -49,8 +53,12 @@ struct Match<'t> {
 
 impl PacmanBackend {
     /// `programs` holds `pacman`, `pacman-conf` and `vercmp`, and `unshare` for users other than
-    /// root.
-    pub fn new(programs: impl Into<PathBuf>, config: impl Into<PathBuf>) -> Self {
+    /// root. `lists` is a directory of Scud's own for fetched package lists.
+    pub fn new(
+        programs: impl Into<PathBuf>,
+        config: impl Into<PathBuf>,
+        lists: impl Into<PathBuf>,
+    ) -> Self {
         Self {
             id: "pacman".parse().expect("a valid identifier"),
             source: "arch".parse().expect("a valid identifier"),
@@ -58,6 +66,7 @@ impl PacmanBackend {
                 directory: programs.into(),
                 config: config.into(),
             },
+            lists: lists.into(),
         }
     }
 
@@ -178,7 +187,10 @@ impl PacmanBackend {
             return Err(BackendFailure::Unsupported);
         }
         if !indexes.is_empty() && indexes.iter().all(|index| index.published_at.is_none()) {
-            progress("pacman has no package lists yet. A full system upgrade downloads them.");
+            progress(
+                "pacman has no package lists yet. `scud sources refresh` and `scud update` \
+                 bring them.",
+            );
             return Err(BackendFailure::Unavailable);
         }
         Ok(indexes)
@@ -339,6 +351,7 @@ impl Backend for PacmanBackend {
             Capability::Inventory,
             Capability::Search,
             Capability::Info,
+            Capability::Refresh,
             Capability::Prepare,
             Capability::Verify,
             Capability::Apply,
@@ -384,6 +397,14 @@ impl Backend for PacmanBackend {
         self.lookup(request, &pattern, exact, progress)
     }
 
+    fn refresh(
+        &self,
+        _target: &Target,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<PackageIndex>, BackendFailure> {
+        self.fetch_lists(progress)
+    }
+
     fn prepare(
         &self,
         _target: &Target,
@@ -393,6 +414,7 @@ impl Backend for PacmanBackend {
         let planned = match change {
             PackageChange::Install(candidate) => self.plan_install(candidate, progress),
             PackageChange::Remove(name) => self.plan_removal(name, progress),
+            PackageChange::Update => self.plan_update(progress),
         };
         match planned {
             // Something moved while pacman was planning. There is no plan yet that could be old.
