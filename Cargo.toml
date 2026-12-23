@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 clap = { version = "4.6", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 jsonschema = { version = "0.67", default-features = false }
-rustix = { version = "1.1", default-features = false, features = ["std", "termios"] }
+rustix = { version = "1.1", default-features = false, features = ["process", "std", "termios"] }
 scud-adapter-pacman = { path = "adapters/pacman" }
 scud-cli = { path = "crates/scud-cli" }
 scud-core = { path = "crates/scud-core" }
@@ -22,6 +22,7 @@ scud-runtime-podman = { path = "runtimes/oci-podman" }
 scud-store = { path = "crates/scud-store" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = { version = "0.11", default-features = false }
 tempfile = "3.27"
 thiserror = "2.0"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }

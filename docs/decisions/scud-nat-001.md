@@ -1,6 +1,6 @@
 # SCUD-NAT-001: read pacman through its command line
 
-**Decision: the first native adapter runs `pacman`, `pacman-conf` and `vercmp`, and only reads.** It does not link libalpm. It covers search, exact package info and the installed inventory. Preparing and applying a change stay disabled.
+**Decision: the native adapter runs `pacman`, `pacman-conf` and `vercmp`.** It does not link libalpm. This record covers search, exact package info and the installed inventory. [SCUD-NAT-005](scud-nat-005.md) decided later how to prepare and apply a change, with the same programs.
 
 This record also covers SCUD-ADAPT-001 to SCUD-ADAPT-004. The [receipt](../../tests/receipts/scud-nat-001.md) has the measurements. It was written by Claude; the review by a maintainer is still open.
 
@@ -34,7 +34,7 @@ This fixture is separate from the host and guest pair of [SCUD-LAB-001](scud-lab
 | Lock | Queries and previews ignore `db.lck`. A real change fails while it exists. | `trans_init` takes it, unless told not to, and fails with `HandleLock` while it exists. Releasing or dropping the handle frees it. |
 | Without an installed database | As root, it creates an empty one and reports nothing. | Not measured |
 
-Two locales showed what is stable: the search headers, `-Q`, the values themselves and the exit codes. Labels, `None`, decimal separators, dates, reasons and error messages are translated. **Translated text alone cannot establish an exact plan**, and the structured preview omits conflicts, so the command line cannot supply a plan for SCUD-NAT-005 by itself.
+Two locales showed what is stable: the search headers, `-Q`, the values themselves and the exit codes. Labels, `None`, decimal separators, dates, reasons and error messages are translated. **Translated text alone cannot establish an exact plan**, and the structured preview omits conflicts, so that preview alone cannot supply a plan for SCUD-NAT-005.
 
 Limits of the binding:
 
@@ -45,6 +45,8 @@ Limits of the binding:
 
 ## Ranking
 
+This was the state before SCUD-NAT-005.
+
 | Need | Better | State |
 | --- | --- | --- |
 | Lookups | Command line: enough fields, no build or license cost | **In use** |
@@ -53,7 +55,7 @@ Limits of the binding:
 | Changing packages | Neither has been tested | **Disabled** |
 | Locks | Both respect `db.lck` | Only read: Scud reports an inventory as unavailable while the lock exists |
 
-The adapter reports the capabilities `inventory`, `search` and `info`. The router refuses everything else before the adapter is called, so an unproven apply cannot run because queries work. SCUD-NAT-005 has to choose again for preparation. A separate helper program that links libalpm would keep both limits above out of `scud`.
+The router refuses a capability that the adapter does not report before the adapter is called, so an unproven operation cannot run because queries work. A separate helper program that links libalpm would keep both limits above out of `scud`.
 
 ## How the adapter stays strict
 
@@ -67,4 +69,4 @@ The adapter reports the capabilities `inventory`, `search` and `info`. The route
 
 ## Unavailable or not decided
 
-No refresh, preparation, download, verification, change, recovery or offline plan. Other architectures, pacman forks and other major versions were not tested. Another program could change the packages between two of Scud's queries; Scud notices that or reports the state before it.
+No refresh, upgrade, recovery or offline plan. Other architectures, pacman forks and other major versions were not tested. Another program could change the packages between two of Scud's queries; Scud notices that or reports the state before it.

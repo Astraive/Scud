@@ -1,12 +1,13 @@
 //! The core boundary: which requests reach a backend, and how its answers come back.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::SystemTime};
 
 use scud_adapter_synthetic::{CallResult, SyntheticBackend};
 use scud_core::{
-    ApplyOutcome, Backend, BackendFailure, BackendId, Capability, Cause, Domain, EffectiveSettings,
-    EnvironmentRecord, Error, InstalledPackage, LayerSettings, Lookup, Operation, PackageCandidate,
-    PackageDetail, PackageRequest, PackageSelector, Retry, Router, Scope, Status, Target,
+    Approval, ApprovalMethod, AuthorizedPlan, Backend, BackendFailure, BackendId, Capability,
+    Cause, ChangeRequest, Completion, Domain, EffectiveSettings, EnvironmentRecord, Error,
+    InstalledPackage, LayerSettings, Lookup, Operation, PackageCandidate, PackageDetail,
+    PackageRequest, PackageSelector, Plan, Retry, Router, Scope, Status, Target,
 };
 use serde_json::json;
 
@@ -18,13 +19,13 @@ fn lab() -> SyntheticBackend {
 
 /// One system environment that can apply and reports `state` when it does.
 fn writable(state: &str) -> SyntheticBackend {
-    let fixture = json!({
-        "backend": "synthetic",
-        "environments": [{
-            "environmentId": "native", "name": "Lab", "scope": "system", "generation": 1,
-            "sources": ["arch"], "capabilities": ["apply"], "apply": state,
-        }],
-    });
+    changed_fixture(|environment| environment["apply"] = json!(state))
+}
+
+fn changed_fixture(change: impl FnOnce(&mut serde_json::Value)) -> SyntheticBackend {
+    let mut fixture = serde_json::from_str(include_str!("fixtures/change.json")).unwrap();
+    let whole: &mut serde_json::Value = &mut fixture;
+    change(&mut whole["environments"][0]);
     SyntheticBackend::from_json(&fixture.to_string()).unwrap()
 }
 
@@ -52,10 +53,30 @@ fn search(
         .collect())
 }
 
-fn apply(backend: &SyntheticBackend) -> Result<ApplyOutcome, Error> {
+fn prepare(backend: &SyntheticBackend) -> Result<Plan, Error> {
     let (backends, settings): ([&dyn Backend; 1], _) = ([backend], choose(None, None));
-    let answer = Router::new(&backends, &settings).apply(&package("jq"), &mut |_| {})?;
-    Ok(answer.value)
+    let router = Router::new(&backends, &settings);
+    router.prepare(ChangeRequest::Install, &package("jq"), &mut |_| {})
+}
+
+fn apply(backend: &SyntheticBackend) -> Result<Completion, Error> {
+    let (backends, settings): ([&dyn Backend; 1], _) = ([backend], choose(None, None));
+    let router = Router::new(&backends, &settings);
+    let plan = prepare(backend)?;
+    let approval = Approval {
+        plan: plan.id.clone(),
+        actor_uid: 0,
+        method: ApprovalMethod::PlanId,
+        approved_at: SystemTime::UNIX_EPOCH.into(),
+    };
+    let evidence = router.verify(&plan, &mut |_| {})?;
+    let authorized = AuthorizedPlan::new(plan, &approval, &evidence).unwrap();
+    router.apply(&authorized, "test", &mut |_| {})
+}
+
+fn dispatched(backend: &SyntheticBackend) -> Vec<Capability> {
+    let calls = backend.calls();
+    calls.iter().map(|call| call.operation).collect()
 }
 
 #[test]
@@ -129,35 +150,38 @@ fn environment_and_scope_must_agree_within_a_layer() {
 
 #[test]
 fn an_absent_apply_capability_refuses_dispatch_before_any_mutation() {
-    let backend = lab();
-    let error = apply(&backend).unwrap_err();
+    let backend = changed_fixture(|environment| {
+        environment["capabilities"] = json!(["info"]);
+    });
+    let error = prepare(&backend).unwrap_err();
     assert!(
         matches!(*error.cause, Cause::MissingCapability { .. }),
         "{error}"
     );
     assert_eq!(error.cause.domain(), Domain::Capability);
-    assert_eq!(error.operation, Some(Operation::Apply));
+    assert_eq!(error.operation, Some(Operation::Install));
     assert_eq!(error.target.unwrap().environment_id.as_str(), "native");
-    assert_eq!(backend.calls(), []);
+    assert_eq!(dispatched(&backend), [Capability::Info]);
     backend.check_read_only().unwrap();
 
     // Every other capability together still does not add up to `apply`.
-    let mut fixture: serde_json::Value = serde_json::from_str(LAB).unwrap();
-    fixture["environments"][0]["capabilities"] = json!([
-        "inventory",
-        "search",
-        "prepare",
-        "verify",
-        "reconcile",
-        "recovery",
-        "offline"
-    ]);
-    let backend = SyntheticBackend::from_json(&fixture.to_string()).unwrap();
+    let backend = changed_fixture(|environment| {
+        environment["capabilities"] = json!([
+            "inventory",
+            "search",
+            "info",
+            "prepare",
+            "verify",
+            "reconcile",
+            "recovery",
+            "offline"
+        ]);
+    });
     assert_eq!(
         apply(&backend).unwrap_err().cause.code(),
         "missing-capability"
     );
-    assert_eq!(backend.calls(), []);
+    backend.check_read_only().unwrap();
 }
 
 #[test]
@@ -175,11 +199,11 @@ fn a_failed_capability_probe_is_not_a_missing_capability() {
 #[test]
 fn a_mutation_fails_the_read_only_check_with_its_trace() {
     let backend = writable("changed");
-    assert_eq!(apply(&backend).unwrap(), ApplyOutcome::Changed);
+    assert!(apply(&backend).unwrap().succeeded);
     let error = backend.check_read_only().unwrap_err();
-    assert_eq!(error.trace.len(), 1);
-    assert_eq!(error.trace[0].operation, Operation::Apply);
-    assert!(error.to_string().contains("1. Apply in native"), "{error}");
+    assert_eq!(error.trace.len(), 4);
+    assert_eq!(error.trace[3].operation, Capability::Apply);
+    assert!(error.to_string().contains("4. Apply in native"), "{error}");
 
     // A mutation that the backend refuses is still a mutation call.
     let backend = writable("permission-denied");
@@ -333,11 +357,20 @@ fn candidates_from_a_source_that_was_not_requested_are_not_passed_on() {
 
 #[test]
 fn only_an_explicit_statement_counts_as_no_changes() {
-    assert_eq!(
-        apply(&writable("unchanged")).unwrap(),
-        ApplyOutcome::Unchanged
-    );
+    let without_actions = |stated: bool| {
+        changed_fixture(|environment| {
+            environment["proposal"]["actions"] = json!([]);
+            environment["proposal"]["nothingToDo"] = json!(stated);
+        })
+    };
+    assert!(prepare(&without_actions(true)).is_ok());
+    let error = prepare(&without_actions(false)).unwrap_err();
+    assert!(error.to_string().contains("unexplained-proposal"));
+    let contradiction =
+        changed_fixture(|environment| environment["proposal"]["nothingToDo"] = json!(true));
+    prepare(&contradiction).unwrap_err();
     for state in [
+        "unchanged",
         "nothing-to-do",
         "",
         "unchanged ",

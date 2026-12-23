@@ -8,6 +8,7 @@ fn main() -> ExitCode {
     scud_cli::main(
         &[&PacmanBackend::default()],
         "/etc/scud/settings.toml",
+        "/var/lib/scud/operations",
         Some(&Podman::default()),
     )
 }

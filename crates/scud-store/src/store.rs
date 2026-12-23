@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use scud_core::{InstalledPackage, Observation, TargetIdentity, Timestamp};
+use scud_core::{InstalledPackage, Observation, Outcome, TargetIdentity, Timestamp};
 
 use crate::{
     format::{self, Document, FORMAT, Unusable},
@@ -16,12 +16,18 @@ use crate::{
 pub enum StoreError {
     #[error("{}: {error}", path.display())]
     Io { path: PathBuf, error: io::Error },
-    #[error("{} is not a valid inventory: {reason}", path.display())]
+    #[error("{} is not a valid record: {reason}", path.display())]
     Invalid { path: PathBuf, reason: String },
-    #[error("{} has format {found} of a newer Scud; this one knows up to {FORMAT}", path.display())]
-    NewerFormat { path: PathBuf, found: u32 },
+    #[error("{} has format {found} of a newer Scud; this one knows up to {known}", path.display())]
+    NewerFormat {
+        path: PathBuf,
+        found: u32,
+        known: u32,
+    },
     #[error("{} belongs to another backend, `{backend}`", path.display())]
     OtherTarget { path: PathBuf, backend: String },
+    #[error("another Scud operation is running")]
+    Busy,
     #[error("the backend reported a package twice")]
     DuplicatePackage,
 }
@@ -102,7 +108,11 @@ impl InventoryStore {
                 })
             }
             Ok(document) => Ok(Some(Stored { contents, document })),
-            Err(Unusable::Newer(found)) => Err(StoreError::NewerFormat { path, found }),
+            Err(Unusable::Newer(found)) => Err(StoreError::NewerFormat {
+                path,
+                found,
+                known: FORMAT,
+            }),
             Err(Unusable::Invalid(reason)) => Err(StoreError::Invalid { path, reason }),
         }
     }
@@ -111,10 +121,12 @@ impl InventoryStore {
 impl Recorder<'_> {
     /// Reconciles a complete read with the last observation and stores the result. The read must
     /// be newer than this lock and not partial: every package that is missing counts as removed.
+    /// `operations` are the ones that Scud has recorded.
     pub fn record(
         self,
         packages: Vec<InstalledPackage>,
         now: Timestamp,
+        operations: &[Outcome],
     ) -> Result<Observation, StoreError> {
         let path = self.store.path(&self.target);
         let at = |error| StoreError::Io {
@@ -129,7 +141,7 @@ impl Recorder<'_> {
             }
             (previous, upgraded_from) = (Some(document.observation), document.upgraded_from);
         }
-        let observation = reconcile(previous, packages, now);
+        let observation = reconcile(previous, packages, now, operations);
         let duplicate = observation.packages.windows(2).any(|pair| {
             let [one, other] = [&pair[0].package, &pair[1].package];
             (&one.name, &one.arch) == (&other.name, &other.arch)
