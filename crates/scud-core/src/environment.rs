@@ -1,10 +1,10 @@
-use std::{fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendId, Domain, EnvironmentId, EnvironmentName, Generation, InstalledPackage, ObservedRoot,
-    Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope, SourceId, Status,
+    BackendId, Digest, Domain, EnvironmentId, EnvironmentName, Generation, InstalledPackage,
+    ObservedRoot, Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope, SourceId, Status,
     TargetIdentity, Timestamp,
 };
 
@@ -71,6 +71,9 @@ pub struct BaseImage {
 }
 
 /// A package repository of a guest, and the keyring inside that guest which has to sign it.
+///
+/// For DNF, the address is the one of the metalink, a suite is the ID of a repository, and there
+/// are no components.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Repository {
@@ -78,6 +81,10 @@ pub struct Repository {
     pub suites: Vec<String>,
     pub components: Vec<String>,
     pub signed_by: String,
+    /// The only signed release of a suite that may be used, if the suite moves to other packages
+    /// under the same name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub snapshots: BTreeMap<String, Digest>,
 }
 
 /// What programs inside the root said about it. Nothing here is copied from the request.
@@ -88,8 +95,8 @@ pub struct GuestIdentity {
     pub release: String,
     /// The package manager's own name, such as `amd64`.
     pub package_arch: String,
-    pub apt_version: String,
-    pub dpkg_version: String,
+    /// The versions of the programs that keep its packages, such as `apt` and `dpkg`.
+    pub tools: BTreeMap<String, String>,
     pub repositories: Vec<Repository>,
     pub keyrings: Vec<Keyring>,
 }

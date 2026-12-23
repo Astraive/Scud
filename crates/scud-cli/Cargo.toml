@@ -16,6 +16,7 @@ path = "src/main.rs"
 clap.workspace = true
 rustix = { workspace = true, features = ["process", "rand"] }
 scud-adapter-apt.workspace = true
+scud-adapter-dnf.workspace = true
 scud-adapter-pacman.workspace = true
 scud-core.workspace = true
 scud-runtime.workspace = true

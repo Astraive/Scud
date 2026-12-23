@@ -6,9 +6,9 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `f438cc48322969e27e127e123f0e351c721c2ece` |
-| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51286750277/job/158427584415) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
-| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51286750277/job/158427584031) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
+| Revision under test | `ac8181e412bae8d2cd2e68a330dc6ef825cd4671` |
+| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51330672449/job/158576781720) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
+| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51330672449/job/158576781293) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
 | Root | Ubuntu 24.04 x86_64, image `sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a` from [images.json](../../crates/scud-runtime/images.json) |
 | Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
 | Package manager | APT 2.8.4 and dpkg 1.22.6 of the root |
@@ -24,6 +24,7 @@
 | ROOT-005 | The host does not change. | SHA-256 over the host's `/etc/apt`, `/etc/pacman.d`, keyrings, package databases and `/etc/containers`: the same before and after all of it |
 | ROOT-005 | What fails or is not understood leads nowhere else. | An unknown environment: `target-not-configured`. A root that Podman lost: an error with the reason. The host was not asked in either case. |
 | APT-001 | A candidate comes from the signed release. | `jq` from `noble-updates`, whose list has the digest that `InRelease` names, signed by `F6ECB3762474EDA9D21B7022871920D1991BC93C`. The list of another release in its place, and a release with one changed line: `package-lists`, nothing offered. |
+| APT-001 | A repository that only calls itself Ubuntu offers nothing. | A repository without a signature, with `Origin: Ubuntu` and `Suite: noble`, reached through `Dir::Etc::sourceparts`, `Dir::Etc::sourcelist` and `APT::Sources::With`. APT itself would have installed its package each time. `scud info` was `verification-failed`, and `scud update` was `unapproved-source`. |
 | APT-001 | No signature of a package is claimed. | `signatureRequired: false`, `releaseSigned: true` in the plan and `trusted-release` in the evidence |
 | APT-002 | Installed, available and incomplete differ. | `jq` was offered and not in the list. `libonig-dev` after `dpkg --unpack` was in it as `unpacked`. |
 | APT-002 | An unpacked package satisfies nothing. | `scud install libjq-dev`, which needs it: `incomplete` |
@@ -31,12 +32,12 @@
 | APT-003 | A hold keeps the plan from being applied. | An older `libjq1` on hold: `held`, with the version that `jq` needs. An update left it out and said so. |
 | APT-004 | A file is traced to its release. | For each file: its SHA-256, the one in `apt-cache show`, and the suite with its signed release fit together. |
 | APT-004 | A changed candidate needs a new plan. | A pin in the root after the preview: `stale-plan`. A file with one other byte and the right size, which APT itself accepts: `verification-failed`. The same change **after** Scud's last look, under dpkg's lock: APT stopped, `stale-plan`, nothing installed. |
-| APT-005 | Every planned package is installed and configured. | dpkg: `installed` with the planned version for each. `jq` ran. |
+| APT-005 | Every planned package is installed and configured. | dpkg: `installed` with the planned version for each. `jq` ran. A `hello` 1.0 for all architectures was replaced by Ubuntu's for amd64. |
 | APT-005 | A partial configuration is not a success. | With a broken `ldconfig`: `libc-bin` was `half-configured`, the result `partial` and `needs-repair`, the environment `needs-repair`. It started no program and took no other change until `dpkg --configure -a` and `scud reconcile`. |
 | APT-006 | The package goes, its dependency stays. | `jq` was gone. `libjq1`, which `libjq-dev` needs too, was `installed` and not named as unneeded. `scud remove libjq1` was `required-by`. |
 | APT-006 | Kept configuration is no installation. | `nano` was `config-files` for dpkg, its changed `/etc/nanorc` was there, `scud list` did not have it, and `scud exec` said `command-not-found`. |
 
-Beyond the tickets: `scud update` of 4 packages, whose Scud was killed with `SIGKILL` while dpkg worked. APT finished alone, a look in between said `backend-busy`, and `scud reconcile` found `succeeded`. When the whole root was killed during `scud install python3`, the outcome was `needs-repair` on the runner, with half-installed packages, and `not-applied` in the VM, where dpkg had not changed anything yet.
+Beyond the tickets: `scud update` of 4 packages, whose Scud was killed with `SIGKILL` while dpkg worked. APT finished alone, a look in between said `backend-busy`, and `scud reconcile` found `succeeded`. When the whole root was killed during `scud install python3`, the outcome was `needs-repair` on both machines, with a half-installed package.
 
 ## Review record
 
@@ -44,7 +45,7 @@ Beyond the tickets: `scud update` of 4 packages, whose Scud was killed with `SIG
 
 | Field | Value |
 | --- | --- |
-| Guest | `env-57e2915f1a4e2dd698f6edd4c6869b86`, generation 1 |
+| Guest | `env-e11e8f645e63e72c25fbc599976e1592`, generation 1 |
 | Release and index | `noble-updates`, `InRelease` SHA-256 `9e53b1ed09678b837984182ec140b43eeeb4546bebe09aa121a0bb30f4e383e6` |
 | APT's selection | `libjq1` and `jq`, both 1.7.1-3ubuntu0.24.04.4 from `noble-updates` |
 | Files | `12ac7f0f3e8b…` and `afa803034086…`, `trusted-release` |
