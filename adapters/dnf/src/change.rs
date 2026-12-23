@@ -271,7 +271,9 @@ impl DnfBackend<'_> {
         plan: &Plan,
         progress: Progress,
     ) -> Result<Vec<Evidence>> {
-        progress("Getting the packages");
+        if !plan.proposal.trust.is_empty() {
+            progress("Getting the packages");
+        }
         let installed = installed(root, progress)?;
         let request = request(plan)?;
         let request: Vec<_> = request.iter().map(String::as_str).collect();
@@ -349,6 +351,10 @@ impl DnfBackend<'_> {
         progress: Progress,
     ) -> Result<Completion> {
         let plan = authorized.plan();
+        if plan.proposal.trust.is_empty() {
+            // Nothing had to be fetched and checked, so nothing is stored yet.
+            self.stage(&self.open(target, false, progress)?, plan, progress)?;
+        }
         let staged = self.staged.borrow_mut().take();
         let staged = staged.filter(|staged| staged.plan == plan.id);
         let files = staged.ok_or_else(|| unknown("not-staged"))?.files;
