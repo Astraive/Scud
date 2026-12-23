@@ -50,9 +50,10 @@ class Slice(Host):
         return state
 
     def unmanaged(self):
-        """The files of the user that are neither Scud's records nor Podman's storage."""
-        return self.lab.text("cd ~ && find . \\( -path ./.local/share/containers -o -path ./.local/share/scud -o -path ./.config/scud "
-                             "-o -path ./.cache \\) -prune -o -type f -exec sha256sum {} + | LC_ALL=C sort -k 2")
+        """The files of the user that are neither Scud's records, Podman's storage nor GitHub's running job."""
+        others = (".local/share/containers", ".local/share/scud", ".config/scud", ".cache", "work", "actions-runner", "runners")
+        places = " -o ".join(f"-path ./{place}" for place in others)
+        return set(self.lab.text(f"cd ~ && find . \\( {places} \\) -prune -o -type f -exec sha256sum {{}} +").splitlines())
 
 
 def changed(before, after):
@@ -215,7 +216,9 @@ def first(host, routing):
         host.change(f"remove {name} --env play")
     after = host.now()
     expect(changed(before, after) == set(), "after its dependencies everything is as before, in every authority")
-    expect(host.unmanaged() == files_before, "no other file of the user was changed, added or left")
+    different = files_before ^ host.unmanaged()
+    print(f"     {len(files_before)} files, different: {sorted(different)}")
+    expect(not different, "no other file of the user was changed, added or left")
     # The control: the same comparison with a change of the host in it.
     mark, back = (("sudo pacman -D --asexplicit oniguruma", "sudo pacman -D --asdeps oniguruma") if host.native
                   else ("sudo apt-mark manual libonig5", "sudo apt-mark auto libonig5"))
