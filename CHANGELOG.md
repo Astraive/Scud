@@ -10,5 +10,8 @@
 - Added `scud sources refresh` and `scud update`. An update is one plan for the whole system, from package lists that are kept apart from pacman's until pacman makes the update. A part of an update is always refused.
 - Added `scud exec` and `scud env enter`, which run programs in an environment with their own streams, exit code and signals. The root runs only as long as somebody uses it.
 - Added packages in environments: with `--env`, the package commands use the environment's own APT and dpkg, apply exactly the plan that was shown, and never touch the host's packages.
+- Added Debian 13, Fedora 45 and Kali 2026.4 environments. Each uses only its own distribution's repositories and keys. Fedora's packages are changed through its own DNF 5 and RPM.
+- Added `scud env create --share project=<directory>`. It first shows everything that the environment could reach. A whole home, a display, sound and devices are refused.
+- Kernels, drivers, firmware and boot loaders are refused in environments, because they belong to the host.
 
 No software releases have shipped.
