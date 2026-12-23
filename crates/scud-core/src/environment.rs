@@ -382,7 +382,7 @@ pub enum EnvironmentError {
         asked: Generation,
         current: Option<Generation>,
     },
-    #[error("{environment} cannot be used: it is {state}")]
+    #[error("{environment} is {state}, so this is not possible")]
     NotReady {
         environment: EnvironmentId,
         state: EnvironmentState,
