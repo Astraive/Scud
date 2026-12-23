@@ -105,9 +105,17 @@ impl Tools<'_> {
             .map(|words| words[10].to_owned())
             .collect();
         if refused || signers.is_empty() || !text.exists() {
+            let states: Vec<_> = report.iter().map(|words| words[0]).collect();
             return Err(failure(
                 SourceProblem::Signature,
-                "no key in the source's keyring has a valid signature on its metadata".to_owned(),
+                format!(
+                    "the metadata is not signed as the source's keyring asks for; gpgv reports {}",
+                    if states.is_empty() {
+                        "nothing".to_owned()
+                    } else {
+                        states.join(", ")
+                    }
+                ),
             ));
         }
         Ok(Signed {
