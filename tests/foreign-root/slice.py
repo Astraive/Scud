@@ -68,21 +68,23 @@ def lines(before, after, name):
 def check_slice(lab, native):
     heading("The records of each authority")
     print("     " + lab.text("scud --version"))
-    before_host = lab.host()
-    if native:
-        lab.operator("sudo pacman -S --noconfirm --needed jq")
+    # The libraries are taken away later and have to come back in the same version.
+    ready = ("sudo pacman -S --noconfirm --needed jq" if native
+             else "sudo apt-get update -qq && sudo apt-get install -qq --yes --only-upgrade jq libjq1 libonig5")
+    expect(lab.operator(ready).returncode == 0, "the host has a jq of its own")
     host = Slice(lab, native)
+    start = host.now()
     routing = Routing(lab, native)
     configure(routing, host.roots["play"], [host.ids["play"], host.ids["work"]])
     refresh(host)
     providers(host)
     first(host, routing)
     directory(host)
+    expect(not any(name.startswith("host ") for name in changed(start, host.now())),
+           "in the end, the host's packages and repositories are what they were")
     forget(routing)
     clean(lab)
     lab.text("rm -r ~/scud-code ~/scud-secret ~/.local/share/scud/exports ~/.local/share/scud/intents.json")
-    if not native:
-        expect(lab.host() == before_host, "the host's packages, repositories and keyrings are unchanged")
 
 
 def refresh(host):
