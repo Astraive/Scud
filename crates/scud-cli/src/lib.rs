@@ -182,6 +182,7 @@ pub fn main(
             images: &images,
             uid,
             user_records: data.join("environments"),
+            home: env::var_os("HOME").map(PathBuf::from),
             system_records: "/var/lib/scud/environments".into(),
             user_operations: data.join("operations"),
             input_is_terminal: io::stdin().is_terminal(),

@@ -146,7 +146,7 @@ def debian(work):
     source = "/etc/apt/sources.list.d/ubuntu.sources"
     work.inside(f"printf 'Types: deb\\nURIs: http://archive.ubuntu.com/ubuntu/\\nSuites: noble\\nComponents: main\\n"
                 f"Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp\\n' > {source}")
-    expect(work.blocked("install jq") == {"unapproved-source"}, "Ubuntu's archive is no source for Debian")
+    expect(work.blocked("update") == {"unapproved-source"}, "Ubuntu's archive is no source for Debian")
     work.inside(f"rm {source}")
 
 
@@ -192,6 +192,20 @@ def others(lab):
     expect(lab.held() == before, "nothing was created for them")
 
 
+def host_only(ubuntu, first, fedora):
+    heading("Packages that belong to the host")
+    for work, name in ((ubuntu, "linux-image-generic"), (first, "linux-image-amd64"), (fedora, "kernel"),
+                       (fedora, "microcode_ctl"), (first, "grub-efi-amd64")):
+        started = f"podman inspect --format '{{{{.State.StartedAt}}}}' {work.root}"
+        before = work.lab.text(started)
+        refused = work.scud(f"install {name}")
+        expect(refused["codes"] == ["host-only"] and refused["status"] == "rejected" and work.lab.text(started) == before,
+               f"{refused['diagnostics'][0]['message']} The root was not even started.")
+    # The name says nothing, but it needs a kernel.
+    expect("host-only" in ubuntu.blocked("install linux-virtual"), "nor as a dependency")
+    expect(not first.plan("install kmod")["blockers"], "a utility with a similar name can go on")
+
+
 def check_distributions(lab):
     started = time.monotonic()
     others(lab)
@@ -203,6 +217,7 @@ def check_distributions(lab):
     for guest in current:
         refresh(guest)
     origins(current)
+    host_only(ubuntu, first, fedora)
     round_trip(first, [ubuntu, rolling, fedora], apt_solver(first))
     debian(first)
     if not is_over:

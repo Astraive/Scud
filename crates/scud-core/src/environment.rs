@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendId, Digest, Domain, EnvironmentId, EnvironmentName, Generation, InstalledPackage,
-    ObservedRoot, Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope, SourceId, Status,
-    TargetIdentity, Timestamp,
+    Access, BackendId, Digest, Domain, EnvironmentId, EnvironmentName, Generation,
+    InstalledPackage, ObservedRoot, Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope,
+    Share, SourceId, Status, TargetIdentity, Timestamp,
 };
 
 /// The digest of an image index or manifest, as registries write it: `sha256:` and 64 digits.
@@ -208,6 +208,9 @@ pub struct RootGeneration {
     pub root: String,
     /// `None` until the root was looked at from inside.
     pub guest: Option<GuestIdentity>,
+    /// The directories of the user that the root sees. Nothing else of the host is in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<Share>,
     /// The packages that the root started with. `None` until it is ready.
     pub starting_inventory: Option<Vec<InstalledPackage>>,
     /// Why building it failed.
@@ -340,6 +343,14 @@ pub enum EnvironmentPayload {
         /// The current root of every environment that has one.
         observed: Vec<ObservedRoot>,
     },
+    /// An environment that would see something of the user's, and that nobody agreed to yet.
+    AccessPreview {
+        name: EnvironmentName,
+        distribution: SourceId,
+        release: String,
+        shares: Vec<Share>,
+        access: Vec<Access>,
+    },
     /// A removal that nobody agreed to yet.
     Preview {
         environment: Box<EnvironmentView>,
@@ -353,6 +364,8 @@ pub enum EnvironmentPayload {
     },
     Inspect {
         environment: Box<EnvironmentView>,
+        /// What the current root can reach.
+        access: Vec<Access>,
         /// Every root that should exist.
         observed: Vec<ObservedRoot>,
     },
@@ -419,6 +432,8 @@ pub enum EnvironmentError {
         release: String,
         arch: String,
     },
+    #[error("nothing was shared: {}", .0.join("; "))]
+    ShareRefused(Vec<String>),
     #[error("the image is not the approved one: {0}")]
     ImageMismatch(String),
     #[error("the root is not what was asked for: {}", .0.join("; "))]
@@ -479,6 +494,7 @@ impl EnvironmentError {
             Self::ImageNotApproved { .. } => {
                 ("image-not-approved", Domain::Policy, Unauthorized, None)
             }
+            Self::ShareRefused(_) => ("share-refused", Domain::Capability, Rejected, None),
             Self::ImageMismatch(_) => ("image-mismatch", Domain::Backend, VerificationFailed, None),
             Self::GuestMismatch(_) => ("guest-mismatch", Domain::Backend, VerificationFailed, None),
             Self::RuntimeNotReady(_) => ("runtime-not-ready", Domain::Capability, Rejected, None),
