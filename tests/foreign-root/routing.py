@@ -219,10 +219,9 @@ def bootstrap(routing):
     expect(old["codes"] == ["stale-proposal"], "another environment was made since, so the old proposal is over")
     proposal = routing.scud(f"{line} --dry-run")["payload"]["pending"]["proposal"]["id"]
     before = set(lab.text("podman ps --all --quiet").split())
-    text = lab.text(f"""for one in 1 2; do scud {line} --new-env {proposal} --json < /dev/null > /tmp/scud-$one 2> /dev/null & done
-        scud {line} --new-env {proposal} --scope system --json < /dev/null > /tmp/scud-3 2> /dev/null; wait
-        jq -s -c . /tmp/scud-1 /tmp/scud-2 /tmp/scud-3; rm /tmp/scud-1 /tmp/scud-2 /tmp/scud-3""")
-    *same, system = json.loads(text)
+    lab.text(f"""for one in 1 2; do scud {line} --new-env {proposal} --json < /dev/null > /tmp/scud-$one 2> /dev/null & done
+        scud {line} --new-env {proposal} --scope system --json < /dev/null > /tmp/scud-3 2> /dev/null; wait""")
+    *same, system = (json.loads(lab.text(f"cat /tmp/scud-{one} && rm /tmp/scud-{one}")) for one in (1, 2, 3))
     for one in same:
         if not one["payload"]:
             print(json.dumps(one, indent=2))
