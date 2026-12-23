@@ -192,8 +192,8 @@ impl AptBackend<'_> {
                     let simulation = root.simulate(&UPGRADE, progress)?;
                     if !simulation.kept_back.is_empty() {
                         proposal.remarks.push(format!(
-                            "kept back, because they are on hold, come in steps or would remove \
-                             something: {}",
+                            "not updated, because they are on hold, are given out in steps or would \
+                             remove something: {}",
                             simulation.kept_back.join(", ")
                         ));
                     }
@@ -288,7 +288,8 @@ impl AptBackend<'_> {
         let claimed = self.registry.claim(&own);
         let lock = claimed.map_err(|error| failure(&error, progress))?;
         let root = self.open(target, false, progress)?;
-        if Digest::of_inventory(&root.inventory(progress)?) != plan.proposal.inputs.installed {
+        let before = root.inventory(progress)?;
+        if Digest::of_inventory(&before) != plan.proposal.inputs.installed {
             return Err(BackendFailure::Stale(vec![Component::Installed]));
         }
         let advance = |state| {
@@ -324,16 +325,21 @@ impl AptBackend<'_> {
         let done = root.execute(words.chain(request.iter().map(String::as_str)), progress)?;
         // From here on the root itself decides whether it is whole. While APT still works, which
         // happens when only the connection to it ended, the record keeps saying `updating`.
-        let after = root.inventory(progress)?;
+        let after = root.inventory(progress);
+        // `Busy` would promise that nothing was changed.
+        let after = after.map_err(|_| unknown("result-not-seen"))?;
         advance(match is_complete(&after) {
             true => EnvironmentState::Ready,
             false => EnvironmentState::NeedsRepair,
         })?;
-        if done.stderr.contains(REFUSED) {
-            return Err(BackendFailure::Stale(vec![Component::Proposal]));
-        }
-        if done.code != 0 && is_busy(&done) {
-            return Err(BackendFailure::Busy);
+        // A script of a package can print anything, so the packages have to agree.
+        if done.code != 0 && after == before {
+            if done.stderr.contains(REFUSED) {
+                return Err(BackendFailure::Stale(vec![Component::Proposal]));
+            }
+            if is_busy(&done) {
+                return Err(BackendFailure::Busy);
+            }
         }
         Ok(Completion {
             succeeded: done.code == 0,
