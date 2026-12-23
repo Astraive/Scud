@@ -54,7 +54,8 @@ pub struct EnvironmentRecord {
     pub name: String,
     #[serde(flatten)]
     pub owner: Owner,
-    pub generation: Generation,
+    /// `None` when the backend does not count its generations.
+    pub generation: Option<Generation>,
     pub sources: BTreeSet<SourceId>,
 }
 
@@ -67,7 +68,7 @@ pub struct TargetIdentity {
     pub backend: BackendId,
     #[serde(flatten)]
     pub owner: Owner,
-    pub generation: Generation,
+    pub generation: Option<Generation>,
 }
 
 /// Proof that an environment was resolved through the backend that owns it.

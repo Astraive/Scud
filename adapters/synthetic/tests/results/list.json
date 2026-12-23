@@ -10,18 +10,34 @@
     "generation": 7
   },
   "payload": {
+    "current": true,
+    "generation": 1,
+    "firstObservedAt": "2026-12-23T04:26:40Z",
+    "observedAt": "2026-12-23T04:26:40Z",
     "packages": [
       {
+        "name": "ca-certificates",
+        "arch": "any",
+        "versionRaw": "20240618-1",
+        "reason": "unknown",
+        "ownership": "unmanaged"
+      },
+      {
         "name": "jq",
+        "arch": "x86_64",
         "versionRaw": "1.7.1-2",
-        "arch": "x86_64"
+        "reason": "explicit",
+        "ownership": "unmanaged"
       },
       {
         "name": "pacman",
+        "arch": "x86_64",
         "versionRaw": "7.1.0.r9.g54d9411-4",
-        "arch": "x86_64"
+        "reason": "dependency",
+        "ownership": "unmanaged"
       }
-    ]
+    ],
+    "changes": []
   },
   "diagnostics": []
 }

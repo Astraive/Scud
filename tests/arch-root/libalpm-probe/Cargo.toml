@@ -1,0 +1,12 @@
+# Measures the libalpm binding for docs/decisions/scud-nat-001.md. It is a workspace of its own, so
+# that Scud never links it: the `alpm` crate is GPL-3.0 and needs libalpm to build.
+[package]
+name = "libalpm-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+alpm = "=5.0.2"

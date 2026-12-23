@@ -1,0 +1,15 @@
+{
+  "architecture": "x86_64",
+  "bootstrap": {
+    "url": "https://archive.archlinux.org/iso/2026.12.01/archlinux-bootstrap-2026.12.01-x86_64.tar.zst",
+    "sha256": "9aae9261f3cbbbec396f73ca0173834f0f451e33679ad753f1a80a0dec7eeb0c"
+  },
+  "packageSnapshot": "https://archive.archlinux.org/repos/2026/12/15",
+  "packageLists": {
+    "core": "0ea1840932b6ab7f735f19edfd241c38b713b3d10c7af3c9a8964722f1b095ee",
+    "extra": "381c236bfce0981b1c18a2733e836680dd68f97625304a118ba1d2648b241d99"
+  },
+  "pacman": "7.1.0.r9.g54d9411-4",
+  "packages": ["jq", "strace"],
+  "installedSha256": "3824c8121cb741ebbcbd4816b474e32243f4eec883d824166e30052c18e887b4"
+}

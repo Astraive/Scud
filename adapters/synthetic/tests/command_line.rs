@@ -2,17 +2,27 @@
 
 mod support;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use scud_adapter_synthetic::SyntheticBackend;
 use scud_cli::{Context, run};
-use scud_core::{Envelope, Status};
+use scud_core::{Envelope, InstallReason, InstalledPackage, Status};
+use scud_store::InventoryStore;
 use serde_json::Value;
 use tempfile::TempDir;
 
 struct Shell {
     backend: SyntheticBackend,
     directory: TempDir,
+    now: u64,
+    width: Option<usize>,
 }
 
 struct Ran {
@@ -26,6 +36,8 @@ impl Shell {
         Self {
             backend: SyntheticBackend::from_json(include_str!("fixtures/lab.json")).unwrap(),
             directory: tempfile::tempdir().unwrap(),
+            now: 1_798_000_000,
+            width: None,
         }
     }
 
@@ -34,22 +46,31 @@ impl Shell {
     }
 
     fn run(&self, line: &str) -> Ran {
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let mut stderr = Vec::new();
+        let (status, stdout) = self.run_with(line, &mut stderr);
+        Ran {
+            status,
+            stdout,
+            stderr: String::from_utf8(stderr).unwrap(),
+        }
+    }
+
+    fn run_with(&self, line: &str, stderr: &mut dyn Write) -> (Status, String) {
+        let mut stdout = Vec::new();
         let context = Context {
             backends: &[&self.backend],
             system_settings: &self.settings("system.toml"),
             user_settings: Some(self.settings("user.toml")),
+            state: Some(self.directory.path().join("state")),
+            now: &|| UNIX_EPOCH + Duration::from_secs(self.now),
+            width: self.width,
         };
         let arguments = ["scud"]
             .into_iter()
             .chain(line.split_whitespace())
             .map(Into::into);
-        let status = run(arguments, &context, &mut stdout, &mut stderr).unwrap();
-        Ran {
-            status,
-            stdout: String::from_utf8(stdout).unwrap(),
-            stderr: String::from_utf8(stderr).unwrap(),
-        }
+        let status = run(arguments, &context, &mut stdout, stderr).unwrap();
+        (status, String::from_utf8(stdout).unwrap())
     }
 
     /// Runs with `--json`. Standard output must hold one valid result and nothing else.
@@ -79,6 +100,7 @@ fn json_results_match_the_recorded_ones() {
     for (line, name) in [
         ("search arch:jq", "search.json"),
         ("search absent", "search-no-match.json"),
+        ("info jq", "info.json"),
         ("list", "list.json"),
         ("search jq --env offline", "backend-unavailable.json"),
         ("search jq --env absent", "target-not-configured.json"),
@@ -102,12 +124,15 @@ fn people_get_plain_text() {
     let ran = shell.run("search jq");
     assert_eq!(
         ran.stdout,
-        "arch/extra/jq 1.7.1-2 x86_64\naur/aur/jq-git 1.8.r12-1 x86_64\n"
+        "arch:extra/jq 1.7.1-2 x86_64\n    Command-line JSON processor\n\
+         aur:aur/jq-git 1.8.r12-1 x86_64\n\
+         Package lists: extra of 2026-12-15T04:13:58Z, extra-testing is missing. \
+         Nothing was refreshed.\n"
     );
     let ran = shell.run("search absent");
-    assert_eq!(
-        ran.stdout,
-        "No matching packages in native (generation 7).\n"
+    assert!(
+        ran.stdout
+            .starts_with("No matching packages in native.\nPackage lists:")
     );
     assert_eq!(ran.status, Status::Success);
     let ran = shell.run("search jq --env offline");
@@ -135,6 +160,7 @@ fn refused_requests_never_reach_the_backend() {
         ("search Ubuntu:jq", "invalid-selector"),
         ("search jq --env /mnt/root", "invalid-identifier"),
         ("search ubuntu:jq --env native", "source-conflict"),
+        ("info ubuntu:jq --env native", "source-conflict"),
         ("list --env native --scope user", "scope-conflict"),
         ("list --env absent", "target-not-configured"),
         ("search fedora:jq", "target-not-configured"),
@@ -259,4 +285,209 @@ fn settings_are_explained_with_their_origins() {
     );
     assert_eq!(text, expected);
     assert_eq!(shell.backend.calls(), []);
+}
+
+/// Search results in another order, with a name that is longer than the terminal is wide.
+fn shuffled(reversed: bool, width: Option<usize>) -> Shell {
+    let name = "a-package-name-that-does-not-fit-in-a-narrow-terminal";
+    let record = |repository: &str, version: &str| {
+        serde_json::json!({
+            "name": name, "sourceId": "arch", "repository": repository, "versionRaw": version,
+            "arch": "any", "description": "A description that does not fit either",
+        })
+    };
+    let mut candidates = vec![
+        record("extra", "1:2.0-1"),
+        record("extra", "1:10.0-1"),
+        record("core", "1:2.0-1"),
+    ];
+    if reversed {
+        candidates.reverse();
+    }
+    let fixture = serde_json::json!({
+        "backend": "synthetic",
+        "environments": [{
+            "environmentId": "native", "name": "Lab", "scope": "system", "generation": 1,
+            "sources": ["arch"], "capabilities": ["search"], "candidates": candidates,
+        }],
+    });
+    Shell {
+        backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+        width,
+        ..Shell::new()
+    }
+}
+
+#[test]
+fn both_outputs_name_the_same_candidates_in_any_terminal() {
+    let results = [
+        shuffled(false, None),
+        shuffled(true, Some(20)),
+        shuffled(false, Some(1)),
+    ]
+    .map(|shell| (shell.json("search package"), shell.run("search package")));
+    for (json, plain) in &results {
+        // The order does not depend on the backend's, and the version text is untouched.
+        assert_eq!(json, &results[0].0);
+        let candidates = json["payload"]["candidates"].as_array().unwrap();
+        let from_json: Vec<_> = candidates
+            .iter()
+            .map(|found| {
+                let text = |field: &str| found[field].as_str().unwrap().to_owned();
+                format!(
+                    "{}:{}/{} {} {}",
+                    text("sourceId"),
+                    text("repository"),
+                    text("name"),
+                    text("versionRaw"),
+                    text("arch")
+                )
+            })
+            .collect();
+        let from_plain: Vec<_> = plain
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with("arch:"))
+            .collect();
+        assert_eq!(from_plain, from_json);
+        assert_eq!(from_plain.len(), 3);
+    }
+    assert!(results[0].1.stdout.contains("does not fit either\n"));
+    assert!(
+        results[1]
+            .1
+            .stdout
+            .contains("\n    A description t\u{2026}\n")
+    );
+}
+
+#[test]
+fn info_needs_exactly_one_package() {
+    let shell = Shell::new();
+    let ambiguous = shell.json("info ripgrep");
+    assert_eq!(ambiguous["status"], "rejected");
+    assert_eq!(ambiguous["target"]["environmentId"], "native");
+    let diagnostic = &ambiguous["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "package-ambiguous");
+    assert_eq!(
+        diagnostic["message"],
+        "more than one package fits: arch:extra/ripgrep, arch:extra-testing/ripgrep; name one of them"
+    );
+
+    let chosen = shell.json("info arch:extra/ripgrep");
+    let package = &chosen["payload"]["package"];
+    assert_eq!(package["versionRaw"], "14.1.1-1");
+    // The fixture has no size or license for it. That is unknown, not zero or none.
+    assert_eq!(package["installedSizeRaw"], Value::Null);
+    assert_eq!(package["licenses"], Value::Null);
+    let plain = shell.run("info extra/ripgrep").stdout;
+    assert!(plain.contains("  installed size: unknown\n"), "{plain}");
+
+    // `jq` is found by a search for `q`, but it is not named `q`.
+    let missing = shell.json("info q");
+    assert_eq!(missing["diagnostics"][0]["code"], "package-not-found");
+    assert_eq!(missing["status"], "rejected");
+}
+
+#[test]
+fn the_last_observation_replaces_an_unavailable_backend_but_is_never_current() {
+    let shell = Shell::new();
+    let first = shell.json("list");
+    assert_eq!(first["payload"]["current"], true);
+    assert_eq!(first["payload"]["generation"], 1);
+    assert_eq!(first["payload"]["observedAt"], "2026-12-23T04:26:40Z");
+
+    let mut fixture: Value = serde_json::from_str(include_str!("fixtures/lab.json")).unwrap();
+    fixture["environments"][0]["failure"] = "unavailable".into();
+    let later = Shell {
+        backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+        now: shell.now + 3600,
+        ..shell
+    };
+    let stale = later.json("list");
+    assert_eq!(stale["status"], "failed");
+    assert_eq!(stale["diagnostics"][0]["code"], "backend-unavailable");
+    let mut expected = first["payload"].clone();
+    expected["current"] = false.into();
+    assert_eq!(stale["payload"], expected, "same rows, generation and date");
+
+    let plain = later.run("list");
+    assert_eq!(plain.status, Status::Failed);
+    assert!(
+        plain.stdout.starts_with(
+            "Last known, may be out of date in native: 3 packages, \
+             reported by synthetic at 2026-12-23T04:26:40Z, generation 1\n"
+        ),
+        "{}",
+        plain.stdout
+    );
+    assert!(plain.stderr.contains("error[backend-unavailable]"));
+
+    // Without an earlier observation there is nothing to show, and no empty list either.
+    let never = later.json("list --env offline");
+    assert_eq!(never["status"], "failed");
+    assert_eq!(never["payload"], Value::Null);
+}
+
+#[test]
+fn the_backend_is_asked_only_after_the_record_is_locked() {
+    /// Tells the test when the backend starts to answer.
+    struct Told(mpsc::Sender<()>);
+    impl Write for Told {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(());
+            Ok(text.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let shell = Shell::new();
+    let target: Envelope = serde_json::from_value(shell.json("list")).unwrap();
+    let store = InventoryStore::new(shell.settings("state/inventory"), "test");
+    let slower = store.lock(&target.target.unwrap()).unwrap();
+    let (told, asked) = mpsc::channel();
+    thread::scope(|scope| {
+        let directory = &shell.directory;
+        let overlapping = scope.spawn(move || {
+            let shell = Shell {
+                directory: tempfile::tempdir_in(directory.path()).unwrap(),
+                ..Shell::new()
+            };
+            // The same record, through another directory.
+            std::os::unix::fs::symlink(directory.path().join("state"), shell.settings("state"))
+                .unwrap();
+            shell.run_with("list --json", &mut Told(told)).0
+        });
+        let early = asked.recv_timeout(Duration::from_millis(300));
+        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+        // `tree` appeared, and this process read it before the other one could read anything.
+        let tree = InstalledPackage {
+            name: "tree".into(),
+            arch: "x86_64".into(),
+            version_raw: "2.2.1-1".into(),
+            reason: InstallReason::Explicit,
+        };
+        let now = (UNIX_EPOCH + Duration::from_secs(shell.now)).into();
+        slower.record(vec![tree], now).unwrap();
+        assert_eq!(overlapping.join().unwrap(), Status::Success);
+        asked.recv().unwrap();
+    });
+}
+
+#[test]
+fn an_unusable_record_does_not_hide_the_current_packages() {
+    let shell = Shell::new();
+    let record = shell.settings("state/inventory/native.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, r#"{"format":99}"#).unwrap();
+    let result = shell.json("list");
+    assert_eq!(result["status"], "success");
+    assert_eq!(result["payload"]["generation"], Value::Null);
+    assert_eq!(result["payload"]["packages"].as_array().unwrap().len(), 3);
+    let warning = &result["diagnostics"][0];
+    assert_eq!(warning["code"], "inventory-record-unusable");
+    assert_eq!(warning["severity"], "warning");
+    assert_eq!(fs::read_to_string(&record).unwrap(), r#"{"format":99}"#);
 }
