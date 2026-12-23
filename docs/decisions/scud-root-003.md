@@ -17,7 +17,7 @@
 2. What interrupted commands left behind is removed.
 3. The machine is [ready](scud-runtime-001.md).
 4. The environment, the generation, the name of the container and that of the volume are recorded as `provisioning`. Whatever happens next, the record knows what to clean up. The same request ID gets the same root.
-5. Podman gets the image and creates the container. Scud checks that it is unprivileged and that nothing of the host is in it.
+5. Podman gets the image and creates the container. Scud checks that it is unprivileged and that nothing of the host is in it: once in what Podman reports, and once from inside, because Podman does not report everything.
 6. Programs inside the root name its distribution, release, architecture, APT and dpkg versions, repositories, keyrings and packages. APT being there proves nothing by itself: Debian has it too.
 7. The generation becomes `ready`, together with all of that, in one replacement of one file.
 
@@ -26,6 +26,14 @@ A failure after step 4 removes the container. The data volume goes with it only 
 ## What the root is
 
 A container that only sleeps, so that programs can be started in it. The image's own entry point never runs. It has no added privileges and cannot gain any, its root is the user outside, it has its own network, and the only thing mounted is a volume at `/home`. The proxy settings of the shell are not passed on. The keyrings and repositories are the ones that the image brought; nothing is written to the host's.
+
+The user's `containers.conf` can give every new container devices, capabilities, an open system call filter, mounts or the whole environment of the shell. So Podman does not see that file when Scud works with containers; it only counts for downloading images. Whenever Scud starts a root it also compares the capabilities, the filter, `/dev`, the names of the variables and the mounts of its first process with a fixed list, and stops the root if there is more. This is how a `mounts.conf`, which no option turns off, leads to a refusal.
+
+## Removing a root
+
+A finished root is removed with `podman rm` without `--force`. Podman then refuses a running or paused one itself, also when somebody started it a moment before. If that happens, the removal stays `removing` and can be finished later. Only a root that never was finished is removed by force.
+
+If an unfinished root cannot be removed, commands for other environments go on and end with the warning `cleanup-failed`.
 
 ## Which repositories
 
