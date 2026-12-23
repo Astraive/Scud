@@ -611,7 +611,27 @@ fn each_architecture_has_its_own_digest_and_a_tag_has_no_say() {
         let digest = &list["images"][0]["platforms"][index]["manifestDigest"];
         assert_eq!(digest, image.manifest_digest.as_str());
     }
-    assert!(images.select(&ubuntu, "24.04", "s390x").is_err());
+
+    // An architecture that nobody approved is refused for every distribution, and so is the image
+    // of one distribution under the name of another.
+    for (distribution, release) in [
+        ("ubuntu", "24.04"),
+        ("debian", "13"),
+        ("kali", "2026.4"),
+        ("fedora", "45"),
+    ] {
+        let of = |name: &str, arch| images.select(&name.parse().unwrap(), release, arch);
+        assert_eq!(
+            of(distribution, "x86_64").unwrap().distribution.to_string(),
+            distribution
+        );
+        for refused in [of(distribution, "s390x"), of("mint", "x86_64")] {
+            assert!(matches!(
+                refused,
+                Err(EnvironmentError::ImageNotApproved { .. })
+            ));
+        }
+    }
 
     // Whatever `ubuntu:24.04` leads to by now, both roots come from the approved digest: Scud
     // never sends a tag to the runtime.
