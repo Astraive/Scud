@@ -164,7 +164,8 @@ pub enum FindingCode {
 pub struct ExportChange {
     pub effect: ExportEffect,
     pub export: Export,
-    /// Files that stay although the export is gone, because somebody changed them.
+    /// Files that stay although the export does not need them any more, because somebody changed or
+    /// replaced them.
     pub kept_files: Vec<PathBuf>,
 }
 
@@ -231,8 +232,11 @@ pub enum ExportError {
          `--override`", .path.display()
     )]
     Shadows { name: String, path: PathBuf },
+    #[error("`{name}` is the desktop entry {} already; choose another name with `--as`", .path.display())]
+    ShadowsEntry { name: String, path: PathBuf },
     #[error(
-        "`{0}` cannot be the name of a command or desktop entry: use letters, digits and `._+-`"
+        "`{0}` cannot be the name of a command or desktop entry: use letters, digits and `._+-`, \
+         and not the form of an export's ID"
     )]
     InvalidName(String),
     #[error("`{package}` is not installed in {environment}")]
@@ -277,7 +281,9 @@ impl ExportError {
             Self::Unknown(_) => ("export-unknown", Domain::Request, Rejected),
             Self::NameTaken { .. } => ("export-name-taken", Domain::Request, Rejected),
             Self::Occupied(_) => ("export-file-exists", Domain::Target, Rejected),
-            Self::Shadows { .. } => ("export-would-shadow", Domain::Target, Rejected),
+            Self::Shadows { .. } | Self::ShadowsEntry { .. } => {
+                ("export-would-shadow", Domain::Target, Rejected)
+            }
             Self::InvalidName(_) => ("invalid-identifier", Domain::Request, Rejected),
             Self::NotInstalled { .. } => ("package-not-installed", Domain::Target, Rejected),
             Self::NoEntryPoint { .. } | Self::OtherEntryPoint { .. } => {
