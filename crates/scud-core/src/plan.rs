@@ -150,6 +150,8 @@ pub enum BlockerCode {
     UnsignedSource,
     /// The environment uses a repository that it was not approved for.
     UnapprovedSource,
+    /// The package is a part of the machine that only the host can have.
+    HostOnly,
     /// Somebody told the native package manager to keep a package as it is.
     Held,
     /// A package is only partly installed, or an earlier change of the environment was not

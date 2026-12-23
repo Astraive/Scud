@@ -15,6 +15,7 @@ mod environment;
 mod error;
 mod identifier;
 mod inventory;
+mod placement;
 mod plan;
 mod receipt;
 mod router;
@@ -45,6 +46,7 @@ pub use inventory::{
     Change, ChangeCause, ChangeKind, Difference, Inventory, Observation, ObservedPackage,
     Ownership, differences,
 };
+pub use placement::HostComponent;
 pub use plan::{
     Action, ActionCause, Approval, ApprovalMethod, Artifact, AuthorizedPlan, Blocker, BlockerCode,
     ChangeRequest, Component, Effect, Evidence, Impact, Inputs, Leftovers, NotAuthorized,
