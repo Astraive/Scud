@@ -6,7 +6,7 @@
 //! change, and `docs/decisions/scud-nat-008.md` how it updates the system.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -363,6 +363,7 @@ impl Backend for PacmanBackend {
             Capability::Verify,
             Capability::Apply,
             Capability::Reconcile,
+            Capability::Dependents,
         ]))
     }
 
@@ -377,6 +378,23 @@ impl Backend for PacmanBackend {
 
     /// pacman keeps no origin. It counts a package as its repositories' own while one of them has
     /// its name.
+    fn dependents(
+        &self,
+        _target: &Target,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<BTreeMap<String, Vec<String>>, BackendFailure> {
+        self.database(progress)?;
+        let text = self.programs.pacman(["-Qi"])?.complete(progress)?;
+        let records = Record::parse_all(&text)?;
+        let found = records.iter().map(|record| {
+            // pacman has already resolved the names that a package provides.
+            let own = record.known("Required By").unwrap_or_default();
+            let own = own.split_whitespace().map(str::to_owned).collect();
+            Ok((record.required("Name")?.to_owned(), own))
+        });
+        found.collect()
+    }
+
     fn installed_from(
         &self,
         _target: &Target,

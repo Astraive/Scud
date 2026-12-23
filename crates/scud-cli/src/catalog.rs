@@ -11,7 +11,7 @@ use scud_core::{
     EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness,
     InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
     PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Relation,
-    Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
+    Requester, Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
     VersionConstraint, cpu, host_part,
 };
 
@@ -283,6 +283,7 @@ fn absent(
 /// package manager comes first, and a configured source is only used if it alone is left.
 pub fn install(
     selector: &PackageSelector,
+    requester: &Requester,
     options: &ChangeOptions,
     settings: &EffectiveSettings,
     json: bool,
@@ -296,6 +297,7 @@ pub fn install(
         let request = change::Request {
             change: ChangeRequest::Install,
             package: Some(selector),
+            requester: Some(requester),
             chosen: None,
         };
         change::run(&request, options, json, &router, context, progress)
@@ -387,6 +389,7 @@ pub fn install(
     if !hit.placement.environments.is_empty() {
         return in_environment(
             &hit,
+            requester,
             routing,
             &answers.warnings,
             options,
@@ -435,6 +438,7 @@ pub fn install(
 #[expect(clippy::too_many_arguments, reason = "the parts of one command")]
 fn in_environment(
     hit: &Hit<PackageDetail>,
+    requester: &Requester,
     routing: Box<Routing>,
     warnings: &[Cause],
     options: &ChangeOptions,
@@ -476,6 +480,7 @@ fn in_environment(
     let request = change::Request {
         change: ChangeRequest::Install,
         package: Some(&selector),
+        requester: Some(requester),
         chosen: Some(change::Chosen {
             name: name_of(hit),
             sha256: hit.placement.artifact_sha256.clone(),

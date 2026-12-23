@@ -22,6 +22,7 @@ scud-adapter-pacman = { path = "adapters/pacman" }
 scud-catalog = { path = "crates/scud-catalog" }
 scud-cli = { path = "crates/scud-cli" }
 scud-core = { path = "crates/scud-core" }
+scud-exports = { path = "crates/scud-exports" }
 scud-runtime = { path = "crates/scud-runtime" }
 scud-runtime-podman = { path = "runtimes/oci-podman" }
 scud-store = { path = "crates/scud-store" }
