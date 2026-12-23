@@ -95,6 +95,8 @@ The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and
 
 A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`.
 
+A package that changes the kernel, drivers, firmware or the boot loader is no candidate for an environment, because every root uses those of the host. Scud knows the [names](../../crates/scud-core/src/host_part.rs) that the distributions give to such packages, and refuses them before it starts or solves anything.
+
 Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
 
 The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scud/sources` (`~/.local/share` by default).
@@ -246,6 +248,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `insufficient-evidence` | There was no match, but a source could not say whether it has the package. |
 | `version-incomparable` | A version without a source, over several package systems. |
 | `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
+| `host-only-package` | The package is about the kernel, drivers, firmware or boot loader, which an environment does not have. |
 | `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
 | `environment-required` | The package needs an environment of its distribution, and there is none. |
 | `application-no-package` | The name is an application. The message names its packages. |

@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
-    EnvironmentId, IdentifierError, Operation, Origin, PackageName, PackageSelector, Scope,
-    SelectorError, SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
+    EnvironmentId, HostPart, IdentifierError, Operation, Origin, PackageName, PackageSelector,
+    Scope, SelectorError, SettingsError, SourceFailure, SourceId, SourceProblem, Status,
+    TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -75,6 +76,14 @@ pub enum Cause {
     },
     #[error("{package} can only be installed in an environment of {userland}, and there is none")]
     EnvironmentRequired { package: String, userland: String },
+    #[error(
+        "`{package}` belongs to the {part} of the machine, which an environment does not have; only \
+         the host's own package manager can install such a package"
+    )]
+    HostOnly {
+        package: PackageName,
+        part: HostPart,
+    },
     #[error(
         "the package manager of `{environment}` would not install the file of `{package}` that its \
          source lists{}", .listed.as_ref().map_or_else(
@@ -255,6 +264,7 @@ impl Cause {
                 Rejected,
                 Retry::Never,
             ),
+            Self::HostOnly { .. } => ("host-only-package", Domain::Target, Rejected, Retry::Never),
             Self::AnotherFile { .. } => (
                 "candidate-mismatch",
                 Domain::Backend,

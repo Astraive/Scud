@@ -352,6 +352,8 @@ pub enum Decision {
     /// The metadata is too old to promise that the package is still there.
     StaleMetadata,
     WrongArchitecture,
+    /// It changes the host's kernel, drivers, firmware or boot loader, which no root has.
+    HostOnly,
 }
 
 /// An installation that cannot be planned yet. It has no plan ID, so nobody can approve it.

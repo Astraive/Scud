@@ -13,6 +13,7 @@ mod digest;
 mod envelope;
 mod environment;
 mod error;
+mod host_part;
 mod identifier;
 mod inventory;
 mod plan;
@@ -38,6 +39,7 @@ pub use environment::{
     RootGeneration, StorageKind, Transition,
 };
 pub use error::{Cause, Domain, Error, Retry};
+pub use host_part::{HostPart, host_part};
 pub use identifier::{
     BackendId, EnvironmentId, EnvironmentName, IdentifierError, PackageName, RepositoryName,
     RequestId, SourceId,

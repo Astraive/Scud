@@ -50,7 +50,7 @@ The identity is source, ecosystem, distribution, release, repository, name, vers
 1. **An explicit source is a contract.** `ubuntu-24.04:jq` is never replaced by Arch's jq, whatever the reason that it cannot be used.
 2. **A plain name goes to pacman if pacman has it.** The plan lists the other candidates. If pacman does not answer, nothing else is chosen: nobody knows whether it would have come first.
 3. **Without a native package, one configured source may be left.** Two that fit are a question, and Scud names both.
-4. **Every other candidate has one reason:** its source is disabled or excluded, its policy changed, its metadata is too old, or it is for another CPU. None of these is described as a missing package.
+4. **Every other candidate has one reason:** its source is disabled or excluded, its policy changed, its metadata is too old, it is for another CPU, or it belongs to the machine and not to a root, such as a kernel or boot loader. None of these is described as a missing package.
 
 The chosen package goes into the environment of its release, repositories and CPU:
 
@@ -72,6 +72,7 @@ Without such an environment, step 1 and 3 end in an **incomplete preview**. It n
 ## Limits
 
 - **An environment has its own ID for its source.** An Ubuntu root calls it `ubuntu`, whatever the settings call the same repositories. A configured source may have that ID only if the release, the repositories and the keyring are the same. `policy.allowed_sources` has to name both.
+- **Host-only packages are known by their names**, because no package list says that a package needs the machine itself. An unknown one is installed into the root and does nothing there.
 - **A search starts no environment.** What one that is not running has installed is `null` then.
 - **Only Ubuntu environments exist**, so nothing can be installed from an `rpm` source.
 - **Fedora cannot be a source.** It signs its packages and not `repomd.xml`, and Scud does not replace that with HTTPS alone. openSUSE signs both.

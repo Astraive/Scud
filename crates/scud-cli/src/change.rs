@@ -10,8 +10,8 @@ use scud_core::{
     ActionCause, Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause,
     ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error,
     InstalledPackage, NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageIndex,
-    PackageSelector, Payload, Plan, PlanId, Receipt, Retry, Router, Severity, Status,
-    TargetIdentity, Timestamp,
+    PackageSelector, Payload, Plan, PlanId, Receipt, Retry, Router, Scope, Severity, Status,
+    TargetIdentity, Timestamp, host_part,
 };
 use scud_store::{Entry, Journal, StoreError};
 
@@ -123,6 +123,25 @@ pub fn run(
     let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
     let mut until = deadline();
     let now = || Timestamp::from((context.now)());
+    // Before anything is started. The host's own package manager decides about the host.
+    if change == ChangeRequest::Install
+        && let Some(selector) = package
+        && let Some(part) = host_part(selector.name.as_str())
+    {
+        let target = router.target_of(selector, operation)?;
+        if target.owner.scope() == Scope::User {
+            return Err(Error {
+                target: Some(Box::new(target)),
+                ..Error::new(
+                    Cause::HostOnly {
+                        package: selector.name.clone(),
+                        part,
+                    },
+                    Some(operation),
+                )
+            });
+        }
+    }
     let plan = patiently(until, progress, |progress| {
         router.prepare(change, package, progress)
     })?;
