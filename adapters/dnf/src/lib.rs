@@ -112,6 +112,10 @@ impl Backend for DnfBackend<'_> {
         ]))
     }
 
+    fn is_idle(&self, target: &Target) -> bool {
+        self.roots.is_idle(target.identity())
+    }
+
     fn inventory(&self, target: &Target, progress: Progress) -> Result<Vec<InstalledPackage>> {
         root::installed(&*self.open(target.identity(), true, progress)?, progress)
     }

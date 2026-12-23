@@ -23,6 +23,7 @@ mod router;
 mod runtime;
 mod selector;
 mod settings;
+mod source;
 mod status;
 mod target;
 mod timestamp;
@@ -62,9 +63,18 @@ pub use runtime::{
 };
 pub use selector::{PackageSelector, Relation, SelectorError, VersionConstraint};
 pub use settings::{
-    EffectiveSettings, Layer, LayerSettings, Origin, OverriddenSetting, RefusedSource, Setting,
-    SettingsError, SourceLimit, SourceRestriction,
+    Application, EffectiveSettings, Layer, LayerSettings, Origin, OverriddenSetting, RefusedSource,
+    Setting, SettingsError, SourceLimit, SourceRestriction,
+};
+pub use source::{
+    Attempt, BlockedChanges, CatalogDetail, CatalogEntry, ConfiguredSource, Considered, Decision,
+    Ecosystem, Freshness, InstalledInstance, MissingEnvironment, Page, PendingPlan, Placement,
+    RawRecord, Routing, Snapshot, SourceApproval, SourceDescriptor, SourceFailure, SourcePolicy,
+    SourceProblem, SourceReport, SourceReview, SourceSwitch, Trust, cpu,
 };
 pub use status::Status;
-pub use target::{EnvironmentRecord, Generation, Owner, Scope, Target, TargetIdentity};
+pub use target::{
+    EnvironmentRecord, Generation, Owner, Scope, Target, TargetIdentity, Userland,
+    UserlandRepository,
+};
 pub use timestamp::Timestamp;

@@ -1,9 +1,10 @@
 //! What the package lists of a root offer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scud_core::{
-    BackendFailure, Lookup, PackageCandidate, PackageDetail, PackageRequest, Relation, SourceId,
+    BackendFailure, Lookup, PackageCandidate, PackageDetail, PackageRequest, RawRecord, Relation,
+    SourceId,
 };
 
 use crate::{
@@ -36,26 +37,31 @@ pub struct Offer {
 
 /// One paragraph of a package list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Record(BTreeMap<String, String>);
+pub struct Record {
+    fields: BTreeMap<String, String>,
+    /// All of it, as the package list has it.
+    text: String,
+}
 
 impl Record {
     fn parse_all(text: &str) -> Vec<Self> {
         text.split("\n\n")
             .map(|paragraph| {
                 let fields = paragraph.lines().filter(|line| !line.starts_with(' '));
-                Self(
-                    fields
-                        .filter_map(|line| line.split_once(':'))
-                        .map(|(key, value)| (key.to_owned(), value.trim().to_owned()))
-                        .collect(),
-                )
+                let fields = fields
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(key, value)| (key.to_owned(), value.trim().to_owned()));
+                Self {
+                    fields: fields.collect(),
+                    text: paragraph.trim_end().to_owned(),
+                }
             })
-            .filter(|record| !record.0.is_empty())
+            .filter(|record| !record.fields.is_empty())
             .collect()
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(String::as_str)
+        self.fields.get(key).map(String::as_str)
     }
 
     pub fn required(&self, key: &str) -> Result<&str> {
@@ -97,6 +103,17 @@ fn versions(text: &str) -> Result<(BTreeMap<String, String>, Vec<Offer>)> {
 }
 
 impl Root<'_> {
+    /// Those of `names` that a package list has.
+    pub fn offered(&self, names: &[String], progress: Progress) -> Result<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        for some in names.chunks(CHUNK) {
+            let names: Vec<_> = some.iter().map(String::as_str).collect();
+            let (_, offers) = versions(&self.script(VERSIONS, &names, progress)?)?;
+            found.extend(offers.into_iter().map(|offer| offer.name));
+        }
+        Ok(found)
+    }
+
     pub fn records(&self, wanted: &[String], progress: Progress) -> Result<Vec<Record>> {
         let mut records = Vec::new();
         for some in wanted.chunks(CHUNK) {
@@ -235,6 +252,12 @@ fn detail(offer: Offer, record: &Record, source: &SourceId) -> Result<PackageDet
         installed_size_raw: record
             .get("Installed-Size")
             .map(|size| format!("{size} KiB")),
+        raw: Some(RawRecord {
+            adapter: "apt".parse().expect("a valid identifier"),
+            // As the catalog names the same format.
+            format: "deb822-1".to_owned(),
+            text: record.text.clone(),
+        }),
     })
 }
 
@@ -268,6 +291,7 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].get("Version"), Some("1:1.7"));
         assert_eq!(records[0].get(" long"), None);
+        assert_eq!(records[0].text, &text[..text.find("\n\n").unwrap()]);
         assert!(records[1].required("Version").is_err());
     }
 }

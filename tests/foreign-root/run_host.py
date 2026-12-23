@@ -16,6 +16,7 @@ import sys
 from distributions import check_distributions
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
+from routing import check_routing
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = (ROOT / "crates/scud-runtime/images.json", ROOT / "runtimes/oci-podman/tests/fixtures/impostor.json")
@@ -152,6 +153,7 @@ def main():
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())
     check_packages(lab)
+    check_routing(lab, native=False)
     without_ids(lab)
     few_inodes(lab)
 

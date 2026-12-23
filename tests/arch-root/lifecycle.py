@@ -64,6 +64,8 @@ class Lab:
         self.package("scud-first", "1-1", "provides = scud-virtual")
         self.package("scud-second", "1-1", "provides = scud-virtual")
         self.package("scud-broken", "1-1", "depend = scud-nowhere")
+        self.package("scud-rival", "1-1", "conflict = scud-tool")
+        self.package("scud-torn", "1-1", "depend = scud-tool", "depend = scud-rival")
         self.package("scud-slow", "1-1", "depend = scud-lib", script=SLOW)
         self.package("scud-unrelated", "1-1")
         self.package("scud-names", "1-1", files={"usr/share/scud-names/Grüße, 世界": "UTF-8\n"})
@@ -168,7 +170,8 @@ def previews(root):
            and plan["actions"][-1]["cause"] == {"kind": "replaced-by", "name": "scud-new"},
            "a replacement names the package that goes and why")
     for name, blocker, text in (("scud-needs", "provider-choice", "2 providers available for scud-virtual"),
-                                ("scud-broken", "unsatisfied-dependency", "'scud-nowhere' required by scud-broken")):
+                                ("scud-broken", "unsatisfied-dependency", "'scud-nowhere' required by scud-broken"),
+                                ("scud-torn", "conflict", "scud-rival-1-1 and scud-tool-1-1 are in conflict")):
         result = lab.scud("install", name)
         plan = result["payload"]["plan"]
         expect((result["exit"], result["code"], plan["actions"]) == (2, "plan-blocked", [])

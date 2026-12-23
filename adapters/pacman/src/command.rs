@@ -145,7 +145,11 @@ impl Reply {
 }
 
 /// One package as `pacman -Si` or `pacman -Qi` prints it: `Label : value` lines.
-pub struct Record<'t>(BTreeMap<&'t str, &'t str>);
+pub struct Record<'t> {
+    fields: BTreeMap<&'t str, &'t str>,
+    /// The whole record, as pacman printed it.
+    pub text: &'t str,
+}
 
 impl<'t> Record<'t> {
     /// Records are separated by an empty line. An indented line continues a list that no caller
@@ -161,7 +165,10 @@ impl<'t> Record<'t> {
                         return Err(malformed());
                     }
                 }
-                Ok(Self(fields))
+                Ok(Self {
+                    fields,
+                    text: block.trim_end(),
+                })
             })
             .collect()
     }
@@ -175,7 +182,7 @@ impl<'t> Record<'t> {
 
     /// `None` when pacman prints that it has no value.
     pub fn known(&self, label: &str) -> Option<&'t str> {
-        self.0
+        self.fields
             .get(label)
             .copied()
             .filter(|value| !value.is_empty() && *value != "None")
