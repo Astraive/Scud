@@ -1,0 +1,272 @@
+//! The adapter against the real Podman, without root.
+//!
+//! These tests are ignored by default, because they download images and create containers. CI runs
+//! them. They use the storage of the user who runs them and remove what they create there, except
+//! the images. `SCUD_TEST_IMAGES` and `SCUD_TEST_IMPOSTOR` name other image lists than the
+//! approved one and `fixtures/impostor.json`.
+
+use std::{env, fs, process::Command, thread, time::SystemTime};
+
+use scud_core::{
+    EnvironmentError, EnvironmentState, EnvironmentView, InstalledPackage, Owner, Timestamp,
+};
+use scud_runtime::{ApprovedImages, Built, Container, Environments, Order, Runtime, prove};
+use scud_runtime_podman::Podman;
+use scud_store::{EnvironmentRegistry, Place};
+use tempfile::TempDir;
+
+struct Lab {
+    directory: TempDir,
+    podman: Podman,
+    images: ApprovedImages,
+}
+
+fn list(variable: &str, default: &str) -> ApprovedImages {
+    let text = env::var_os(variable).map(|path| fs::read_to_string(path).unwrap());
+    ApprovedImages::from_json(text.as_deref().unwrap_or(default)).unwrap()
+}
+
+fn approved() -> ApprovedImages {
+    list(
+        "SCUD_TEST_IMAGES",
+        include_str!("../../../crates/scud-runtime/images.json"),
+    )
+}
+
+/// Asks Podman directly, not through the adapter.
+fn podman(arguments: &[&str]) -> String {
+    let output = Command::new("/usr/bin/podman")
+        .args(arguments)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{arguments:?}: {error}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+impl Lab {
+    fn new(images: ApprovedImages) -> Self {
+        Self {
+            directory: tempfile::tempdir().unwrap(),
+            podman: Podman::default(),
+            images,
+        }
+    }
+
+    fn registry(&self) -> EnvironmentRegistry {
+        let uid = rustix::process::geteuid().as_raw();
+        EnvironmentRegistry::new(self.directory.path(), Owner::User { uid }, "test")
+    }
+
+    fn with<T>(&self, use_them: impl FnOnce(&Environments) -> T) -> T {
+        use_them(&Environments {
+            registry: &self.registry(),
+            runtime: &self.podman,
+            images: &self.images,
+            now: &|| Timestamp::from(SystemTime::now()),
+        })
+    }
+
+    fn build(&self, place: Place, request: &str) -> Result<Built, EnvironmentError> {
+        let order = Order {
+            request_id: request.parse().unwrap(),
+            place,
+            distribution: "ubuntu".parse().unwrap(),
+            release: "24.04".to_owned(),
+            arch: env::consts::ARCH.to_owned(),
+        };
+        self.with(|environments| environments.build(&order, &mut |line| println!("{line}")))
+    }
+
+    fn create(&self) -> Result<Built, EnvironmentError> {
+        self.build(Place::New("dev".parse().unwrap()), "r1")
+    }
+
+    fn only(&self) -> EnvironmentView {
+        let [view] = &self.registry().read().unwrap().views()[..] else {
+            panic!("not one environment")
+        };
+        view.clone()
+    }
+
+    /// Removes the environment and then, as only a person may, its data.
+    fn remove(&self, view: &EnvironmentView) {
+        self.with(|environments| environments.remove(&view.identity(), &mut |_| {}))
+            .unwrap();
+        for volume in &view.environment.data_volumes {
+            podman(&["volume", "rm", volume]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn a_container_is_created_and_retired() {
+    let lab = Lab::new(approved());
+    let report = lab.podman.probe();
+    println!("{report:#?}");
+    assert!(report.is_ready() && report.cycle.is_none());
+    let image = lab.images.any(env::consts::ARCH).unwrap();
+    let cycle = prove(&lab.podman, &image, &mut |line| println!("{line}")).unwrap();
+    println!("{cycle:#?}");
+    assert_eq!(cycle.states, ["created", "running", "exited", "absent"]);
+    // A container sees as many IDs as the report promised.
+    assert_eq!(Some(cycle.mapping), report.mapping);
+    let all = podman(&["ps", "--all", "--no-trunc", "--format", "{{.ID}}"]);
+    assert!(!all.contains(&cycle.container_id));
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn a_root_is_built_replaced_and_removed() {
+    let lab = Lab::new(approved());
+    let first = lab.create().unwrap().environment;
+    assert_eq!(first.state, EnvironmentState::Ready);
+    let root = first.environment.root().clone();
+    println!("{:#?}\n{:#?}", root.image, root.guest);
+
+    // Podman and the guest say the same as the record.
+    let name = root.root.as_str();
+    let volume = first.environment.data_volumes[0].as_str();
+    let inspect = |format| podman(&["container", "inspect", "--format", format, name]);
+    assert_eq!(inspect("{{.State.Status}}"), "exited");
+    assert_eq!(
+        inspect("{{range .Mounts}}{{.Type}} {{.Name}} {{.Destination}};{{end}}"),
+        format!("volume {volume} /home;")
+    );
+    assert_eq!(inspect("{{.HostConfig.Privileged}}"), "false");
+    podman(&["start", name]);
+    let inside = |command: &[&str]| podman(&[&["exec", name], command].concat());
+    let packages = inside(&["dpkg-query", "-W", "-f", "${Package} ${Version}\\n"]);
+    let recorded = root.starting_inventory.as_ref().unwrap();
+    let line = |package: &InstalledPackage| format!("{} {}", package.name, package.version_raw);
+    let mut recorded: Vec<_> = recorded.iter().map(line).collect();
+    let mut found: Vec<_> = packages.lines().map(str::to_owned).collect();
+    recorded.sort();
+    found.sort();
+    println!("{} packages", found.len());
+    assert_eq!(recorded, found);
+    let guest = root.guest.as_ref().unwrap();
+    let keyring = &guest.keyrings[0];
+    assert!(inside(&["sha256sum", &keyring.path]).starts_with(&keyring.sha256));
+    assert!(inside(&["cat", "/etc/os-release"]).contains("VERSION_ID=\"24.04\""));
+
+    // Its data outlives the root, a change outside `/home` does not.
+    inside(&["sh", "-c", "echo mine > /home/note; echo old > /etc/note"]);
+    podman(&["stop", "--time=0", name]);
+    let successor = Place::Successor(first.identity());
+    let second = lab.build(successor.clone(), "r2").unwrap().environment;
+    let new = second.environment.root().root.clone();
+    podman(&["start", &new]);
+    assert_eq!(podman(&["exec", &new, "cat", "/home/note"]), "mine");
+    assert_eq!(podman(&["exec", &new, "find", "/etc", "-name", "note"]), "");
+    podman(&["stop", "--time=0", &new]);
+    let old = lab.registry().read().unwrap().current(&first.identity());
+    assert!(matches!(old, Err(EnvironmentError::StaleGeneration { .. })));
+    assert!(matches!(
+        lab.build(successor, "r3"),
+        Err(EnvironmentError::StaleGeneration { .. })
+    ));
+
+    lab.with(|environments| environments.remove(&second.identity(), &mut |_| {}))
+        .unwrap();
+    for root in [name, new.as_str()] {
+        assert_eq!(lab.podman.state(root).unwrap(), "absent");
+    }
+    assert_eq!(
+        podman(&["volume", "inspect", "--format", "{{.Name}}", volume]),
+        volume
+    );
+    podman(&["volume", "rm", volume]);
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn the_same_request_twice_makes_one_container() {
+    let lab = Lab::new(approved());
+    let results: Vec<_> = thread::scope(|scope| {
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    loop {
+                        match lab.create() {
+                            Err(EnvironmentError::Busy(_)) => {}
+                            done => return done.unwrap(),
+                        }
+                    }
+                })
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let view = lab.only();
+    assert!(results.iter().all(|built| built.environment == view));
+    let steps: Vec<_> = results
+        .iter()
+        .map(|built| built.transitions.len())
+        .collect();
+    assert_eq!(
+        steps.iter().sum::<usize>(),
+        2,
+        "one of them built it: {steps:?}"
+    );
+    let id = view.environment.environment_id.as_str();
+    let label = format!("label=io.github.astraive.scud.owner={id}");
+    assert_eq!(
+        podman(&["ps", "--all", "--quiet", "--filter", &label])
+            .lines()
+            .count(),
+        1
+    );
+    lab.remove(&view);
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn another_digest_or_owner_is_refused() {
+    let genuine = approved();
+    let image = genuine.any(env::consts::ARCH).unwrap().image;
+    let podman_adapter = Podman::default();
+    podman_adapter.acquire(&image, &mut |_| {}).unwrap();
+
+    // The approved list does not contain this entry.
+    let mut other = image.clone();
+    other.manifest_digest = format!("sha256:{}", "0".repeat(64)).parse().unwrap();
+    let refused = podman_adapter.acquire(&other, &mut |_| {});
+    assert!(
+        matches!(refused, Err(EnvironmentError::ImageMismatch(_))),
+        "{refused:?}"
+    );
+    // The same content is here, but not from this origin.
+    let mut moved = image.clone();
+    moved.origin = "registry.example.invalid/ubuntu".to_owned();
+    let refused = podman_adapter.acquire(&moved, &mut |_| {});
+    println!("{refused:?}");
+    assert!(refused.is_err());
+
+    // Scud removes only what carries its own mark.
+    let name = format!("scud-test-{}", std::process::id());
+    let container = Container {
+        name: &name,
+        owner: "one",
+        image: &image,
+        home: None,
+    };
+    podman_adapter.create(&container).unwrap();
+    assert!(podman_adapter.remove(&name, "two").is_err());
+    assert_eq!(podman_adapter.state(&name).unwrap(), "created");
+    podman_adapter.remove(&name, "one").unwrap();
+    podman_adapter.remove(&name, "one").unwrap();
+    assert_eq!(podman_adapter.state(&name).unwrap(), "absent");
+    podman(&["volume", "create", &name]);
+    assert!(podman_adapter.remove_volume(&name, "one").is_err());
+    let with_home = Container {
+        home: Some(&name),
+        ..container
+    };
+    assert!(
+        podman_adapter.create(&with_home).is_err(),
+        "a volume of someone else is not used"
+    );
+    podman(&["volume", "rm", &name]);
+}

@@ -1,0 +1,352 @@
+//! Holds roots as rootless containers, through Podman's command line.
+//!
+//! Podman runs with the user's own rights and never through another program that would add some.
+//! It gets a short list of environment variables, so that neither `CONTAINER_HOST` nor another
+//! setting of the shell sends it to a different machine or storage. Where Podman can answer in
+//! JSON, Scud reads that, and an answer without an expected field is an error.
+
+mod command;
+mod probe;
+mod storage;
+
+use std::{env, ffi::OsString, path::PathBuf};
+
+use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
+use scud_runtime::{Container, Runtime};
+use serde::{Deserialize, de::IgnoredAny};
+
+use command::json;
+pub use storage::room_problems;
+
+type Result<T> = std::result::Result<T, EnvironmentError>;
+
+/// The label with which Scud marks what it creates. Without it, Scud removes nothing.
+const OWNER_LABEL: &str = "io.github.astraive.scud.owner";
+
+/// The variables that Podman may see. The proxy variables are for its own downloads; containers
+/// do not get them.
+const PASSED_VARIABLES: [&str; 14] = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
+];
+
+pub struct Podman {
+    program: PathBuf,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl Default for Podman {
+    fn default() -> Self {
+        Self::new("/usr/bin/podman")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Image {
+    id: String,
+    repo_digests: Vec<String>,
+    architecture: String,
+    os: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Inspected {
+    id: String,
+    /// The ID of its image.
+    image: String,
+    config: Labelled,
+    state: State,
+    mounts: Vec<Mount>,
+    host_config: HostConfig,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Labelled {
+    labels: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct State {
+    status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Mount {
+    r#type: String,
+    name: Option<String>,
+    destination: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct HostConfig {
+    privileged: bool,
+    cap_add: Vec<IgnoredAny>,
+    devices: Vec<IgnoredAny>,
+    network_mode: String,
+    pid_mode: String,
+    ipc_mode: String,
+    #[serde(rename = "UTSMode")]
+    uts_mode: String,
+}
+
+impl Labelled {
+    fn owner(&self) -> Option<&str> {
+        let labels = self.labels.as_ref()?;
+        labels.get(OWNER_LABEL).map(String::as_str)
+    }
+}
+
+impl Podman {
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        let variables = PASSED_VARIABLES.into_iter();
+        Self {
+            program: program.into(),
+            environment: variables
+                .filter_map(|name| Some((name.into(), env::var_os(name)?)))
+                .collect(),
+        }
+    }
+
+    /// Sets a variable for Podman, for tests that need another storage.
+    pub fn with_variable(mut self, name: &str, value: impl Into<OsString>) -> Self {
+        self.environment.retain(|(known, _)| known != name);
+        self.environment.push((name.into(), value.into()));
+        self
+    }
+
+    fn image(&self, reference: &str) -> Result<Option<Image>> {
+        if !self.exists("image", reference)? {
+            return Ok(None);
+        }
+        let text = self.podman(["image", "inspect", reference])?.success()?;
+        let [image] = json::<[Image; 1]>(&text)?;
+        Ok(Some(image))
+    }
+
+    /// The approved image in Podman's storage.
+    fn approved_image(&self, approved: &BaseImage) -> Result<Image> {
+        let reference = format!("{}@{}", approved.origin, approved.index_digest);
+        let found = self
+            .image(&reference)?
+            .ok_or_else(|| EnvironmentError::Runtime(format!("{reference} is not here")))?;
+        check_image(&found, approved)?;
+        Ok(found)
+    }
+
+    fn container(&self, name: &str) -> Result<Option<Inspected>> {
+        if !self.exists("container", name)? {
+            return Ok(None);
+        }
+        let text = self.podman(["container", "inspect", name])?.success()?;
+        let [container] = json::<[Inspected; 1]>(&text)?;
+        Ok(Some(container))
+    }
+
+    /// The owner of a volume, if the volume exists.
+    fn volume_owner(&self, name: &str) -> Result<Option<Option<String>>> {
+        if !self.exists("volume", name)? {
+            return Ok(None);
+        }
+        let text = self.podman(["volume", "inspect", name])?.success()?;
+        let [volume] = json::<[Labelled; 1]>(&text)?;
+        Ok(Some(volume.owner().map(str::to_owned)))
+    }
+
+    fn exists(&self, kind: &str, name: &str) -> Result<bool> {
+        self.podman([kind, "exists", name])?.yes_or_no()
+    }
+}
+
+fn not_ours(name: &str) -> EnvironmentError {
+    EnvironmentError::Runtime(format!("{name} exists, but Scud did not make it for this"))
+}
+
+/// The name that image lists use for the architecture of this build.
+fn image_arch() -> &'static str {
+    match env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// Podman names both the list and the entry that it took from it, after checking the content of
+/// each against its digest.
+fn check_image(found: &Image, approved: &BaseImage) -> Result<()> {
+    let BaseImage { origin, .. } = approved;
+    for digest in [&approved.index_digest, &approved.manifest_digest] {
+        let expected = format!("{origin}@{digest}");
+        if !found.repo_digests.contains(&expected) {
+            return Err(EnvironmentError::ImageMismatch(format!(
+                "{expected} is not among {}",
+                found.repo_digests.join(", ")
+            )));
+        }
+    }
+    let expected = ("linux", image_arch());
+    if (found.os.as_str(), found.architecture.as_str()) != expected {
+        return Err(EnvironmentError::ImageMismatch(format!(
+            "it is for {} on {} instead of {} on {}",
+            found.os, found.architecture, expected.0, expected.1
+        )));
+    }
+    Ok(())
+}
+
+/// What a new container has of the host although nobody asked for it.
+fn exposures(found: &Inspected, asked: &Container) -> Vec<String> {
+    let host = &found.host_config;
+    let mut exposed = Vec::new();
+    for (is_exposed, what) in [
+        (host.privileged, "all privileges"),
+        (!host.cap_add.is_empty(), "additional capabilities"),
+        (!host.devices.is_empty(), "devices of the host"),
+        (host.network_mode == "host", "the host's network"),
+        (host.pid_mode == "host", "the host's processes"),
+        (host.ipc_mode == "host", "the host's shared memory"),
+        (host.uts_mode == "host", "the host's name"),
+    ] {
+        if is_exposed {
+            exposed.push(what.to_owned());
+        }
+    }
+    let unexpected = found.mounts.iter().filter(|mount| {
+        let home = mount.r#type == "volume" && mount.destination == "/home";
+        !home || mount.name.as_deref() != asked.home
+    });
+    exposed.extend(unexpected.map(|mount| format!("a mount at {}", mount.destination)));
+    exposed
+}
+
+impl Runtime for Podman {
+    fn backend(&self) -> BackendId {
+        "podman".parse().expect("a valid ID")
+    }
+
+    fn probe(&self) -> RuntimeReport {
+        self.report()
+    }
+
+    fn acquire(&self, image: &BaseImage, progress: &mut dyn FnMut(&str)) -> Result<()> {
+        // Podman checks the list against this digest and the entry against the list.
+        let reference = format!("{}@{}", image.origin, image.index_digest);
+        if self.image(&reference)?.is_none() {
+            progress(&format!("Getting {reference}"));
+            self.podman(["pull", "--quiet", &reference])?.success()?;
+        } else {
+            progress("The approved image is already here.");
+        }
+        self.approved_image(image).map(drop)
+    }
+
+    fn create(&self, container: &Container) -> Result<String> {
+        let image = self.approved_image(container.image)?.id;
+        let label = format!("{OWNER_LABEL}={}", container.owner);
+        if let Some(home) = container.home {
+            match self.volume_owner(home)? {
+                None => {
+                    self.podman(["volume", "create", "--label", &label, home])?
+                        .success()?;
+                }
+                Some(owner) if owner.as_deref() == Some(container.owner) => {}
+                Some(_) => return Err(not_ours(home)),
+            }
+        }
+        let volume = container.home.map(|home| format!("{home}:/home"));
+        let mut arguments = vec![
+            "create",
+            "--pull=never",
+            "--name",
+            container.name,
+            "--label",
+            &label,
+            "--security-opt=no-new-privileges",
+            "--image-volume=ignore",
+            // Podman would copy the proxy settings of the shell, which can hold a password.
+            "--http-proxy=false",
+            // Nothing that the image wants to start is started.
+            "--entrypoint=/usr/bin/sleep",
+            "--user=0:0",
+            "--workdir=/",
+        ];
+        arguments.extend(volume.iter().flat_map(|volume| ["--volume", volume]));
+        arguments.extend([image.as_str(), "infinity"]);
+        self.podman(arguments)?.success()?;
+
+        let found = self.container(container.name)?.ok_or_else(|| {
+            EnvironmentError::Runtime(format!("{} is missing after its creation", container.name))
+        })?;
+        if found.image != image {
+            return Err(EnvironmentError::ImageMismatch(format!(
+                "the container uses {} instead of {image}",
+                found.image
+            )));
+        }
+        let exposed = exposures(&found, container);
+        if !exposed.is_empty() {
+            return Err(EnvironmentError::Runtime(format!(
+                "Podman's own settings give the container {}",
+                exposed.join(", ")
+            )));
+        }
+        Ok(found.id)
+    }
+
+    fn start(&self, name: &str) -> Result<()> {
+        self.podman(["start", name])?.success().map(drop)
+    }
+
+    fn stop(&self, name: &str) -> Result<()> {
+        self.podman(["stop", "--time=0", name])?.success().map(drop)
+    }
+
+    fn run(&self, name: &str, command: &[&str]) -> Result<String> {
+        let fixed = ["exec", "--user=0:0", "--env=LC_ALL=C", name];
+        self.podman(fixed.into_iter().chain(command.iter().copied()))?
+            .success()
+    }
+
+    fn state(&self, name: &str) -> Result<String> {
+        let found = self.container(name)?;
+        Ok(found.map_or_else(|| "absent".to_owned(), |found| found.state.status))
+    }
+
+    fn remove(&self, name: &str, owner: &str) -> Result<()> {
+        match self.container(name)? {
+            None => Ok(()),
+            Some(found) if found.config.owner() == Some(owner) => self
+                .podman(["rm", "--force", "--time=0", name])?
+                .success()
+                .map(drop),
+            Some(_) => Err(not_ours(name)),
+        }
+    }
+
+    fn remove_volume(&self, name: &str, owner: &str) -> Result<()> {
+        match self.volume_owner(name)? {
+            None => Ok(()),
+            Some(found) if found.as_deref() == Some(owner) => {
+                self.podman(["volume", "rm", name])?.success().map(drop)
+            }
+            Some(_) => Err(not_ours(name)),
+        }
+    }
+}

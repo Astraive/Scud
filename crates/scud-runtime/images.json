@@ -1,0 +1,32 @@
+{
+  "images": [
+    {
+      "distribution": "ubuntu",
+      "release": "24.04",
+      "origin": "docker.io/library/ubuntu",
+      "tag": "24.04",
+      "indexDigest": "sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18",
+      "platforms": [
+        {
+          "arch": "x86_64",
+          "packageArch": "amd64",
+          "manifestDigest": "sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+          "repositories": [
+            {
+              "uri": "http://archive.ubuntu.com/ubuntu/",
+              "suites": ["noble", "noble-updates", "noble-backports"],
+              "components": ["main", "universe", "restricted", "multiverse"],
+              "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+            },
+            {
+              "uri": "http://security.ubuntu.com/ubuntu/",
+              "suites": ["noble-security"],
+              "components": ["main", "universe", "restricted", "multiverse"],
+              "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

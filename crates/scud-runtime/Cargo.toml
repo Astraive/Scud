@@ -1,0 +1,22 @@
+[package]
+name = "scud-runtime"
+description = "Builds, checks and removes the roots of other distributions, whatever runtime holds them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix = { workspace = true, features = ["rand"] }
+scud-core.workspace = true
+scud-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
