@@ -87,6 +87,25 @@ def doctor(lab, kind, technology):
     expect(lab.held() == [], "nothing of it is left")
 
 
+def interfaces(lab):
+    """The two local interfaces, for docs/decisions/scud-runtime-001.md. Scud uses the first one."""
+    heading("The command line and the API")
+    print(lab.text("podman version --format json"))
+    ready = lab.text("test -S $XDG_RUNTIME_DIR/podman/podman.sock && echo listens || echo 'does not listen'")
+    print(f"     the API's socket {ready} by itself")
+    questions = "{{.Version.Version}} {{.Host.Security.Rootless}} {{.Store.GraphRoot}} {{.Store.GraphDriverName}}"
+    command = lab.text(f"podman info --format '{questions}'").split()
+    api = json.loads(lab.text("""version=$(podman version --format '{{.Client.APIVersion}}')
+        socket=$(mktemp -d)/podman.sock
+        podman system service --time 5 unix://$socket > /dev/null 2>&1 &
+        until test -S $socket; do sleep 0.1; done
+        curl --silent --fail --unix-socket $socket http://podman/v$version/libpod/info; wait"""))
+    answer = [api["version"]["Version"], str(api["host"]["security"]["rootless"]).lower(),
+              api["store"]["graphRoot"], api["store"]["graphDriverName"]]
+    print(f"     command line: {command}\n     API: {answer}")
+    expect(command == answer, "a service that is started for one question gives the same answer")
+
+
 def whole_life(lab):
     heading("One environment from creation to removal")
     host = lab.host()
@@ -225,6 +244,7 @@ def check(lab, kind, technology):
     started = time.monotonic()
     host = lab.host()
     doctor(lab, kind, technology)
+    interfaces(lab)
     whole_life(lab)
     unapproved(lab)
     observers(lab)
