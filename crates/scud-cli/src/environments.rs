@@ -466,11 +466,6 @@ fn sharing(
     foreign: &Foreign,
     registry: &EnvironmentRegistry,
 ) -> std::result::Result<Sharing, EnvironmentError> {
-    let views = registry.read()?.views();
-    let roots = views.iter().flat_map(|view| &view.environment.generations);
-    // One that a newer one replaced can still have programs.
-    let gone = [EnvironmentState::Failed, EnvironmentState::Removed];
-    let roots = roots.filter(|root| !gone.contains(&root.state));
     Ok(Sharing {
         uid: foreign.uid,
         homes: foreign
@@ -481,7 +476,7 @@ fn sharing(
             .collect(),
         records: foreign.user_records.clone(),
         session: foreign.session.clone(),
-        taken: roots.flat_map(|root| root.shares.clone()).collect(),
+        taken: registry.read()?.shares(),
     })
 }
 

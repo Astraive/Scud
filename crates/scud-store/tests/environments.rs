@@ -9,8 +9,8 @@ use std::{
 
 use scud_core::{
     BaseImage, EnvironmentError, EnvironmentName, EnvironmentState, EnvironmentView, Generation,
-    GuestIdentity, InstallReason, InstalledPackage, Owner, Scope, StorageKind, TargetIdentity,
-    Timestamp, Transition,
+    GuestIdentity, InstallReason, InstalledPackage, Owner, Scope, Share, StorageKind,
+    TargetIdentity, Timestamp, Transition,
 };
 use scud_store::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot, resolve};
 use tempfile::TempDir;
@@ -614,4 +614,41 @@ fn readers_see_one_complete_generation_whenever_the_writer_dies() {
     let new = directory.path().join("1000/registry.json.new");
     fs::write(&new, "{\"format\":1,\"rev").unwrap();
     complete(alice.read().unwrap());
+}
+
+/// Both looked at the shares before either of them was recorded.
+#[test]
+fn of_two_environments_whose_shares_are_nested_only_the_first_is_recorded() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = registry(&directory, Owner::User { uid: 1000 });
+    let sharing = |request: &str, source: &str| NewRoot {
+        shares: vec![Share {
+            source: source.to_owned(),
+            target: "/projects/app".to_owned(),
+            read_only: false,
+        }],
+        ..new_root(request, 'a')
+    };
+    allocate(
+        &registry,
+        &Place::New(name("outer")),
+        sharing("1", "/home/me/app"),
+    );
+    let inner = registry.allocate(
+        &Place::New(name("inner")),
+        sharing("2", "/home/me/app/part"),
+    );
+    assert!(matches!(inner, Err(EnvironmentError::ShareRefused(_))));
+    // The same directory and one beside it are no way out of a share.
+    allocate(
+        &registry,
+        &Place::New(name("same")),
+        sharing("3", "/home/me/app"),
+    );
+    allocate(
+        &registry,
+        &Place::New(name("beside")),
+        sharing("4", "/home/me/app-2"),
+    );
+    assert_eq!(registry.read().unwrap().views().len(), 3);
 }
