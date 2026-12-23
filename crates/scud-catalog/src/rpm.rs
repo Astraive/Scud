@@ -1,6 +1,9 @@
 //! Reads the metadata of an RPM repository: `repomd.xml` and the `primary` list that it names.
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use roxmltree::{Document, Node};
 use scud_core::{Ecosystem, SourceDescriptor, SourceFailure, SourceProblem, Timestamp};
@@ -77,6 +80,32 @@ impl Index {
             Err(incomplete("names a file outside the repository"))
         }
     }
+}
+
+/// Nothing that is signed says which architecture a repository is for, only its packages do. So a
+/// list for other machines must not look like one that lacks a package.
+pub fn check_architecture(text: &str, source: &SourceDescriptor) -> Result<(), SourceFailure> {
+    let found: BTreeSet<_> = text
+        .split("<package ")
+        .skip(1)
+        .filter_map(|record| record.split_once("<arch>")?.1.split_once("</arch>"))
+        .map(|(arch, _)| arch.trim())
+        .collect();
+    let machine = |arch: &&str| !["noarch", "src", "nosrc"].contains(arch);
+    let fits = found.contains(source.arch.as_str())
+        || (found.contains("noarch") && !found.iter().any(machine));
+    if fits || found.is_empty() {
+        return Ok(());
+    }
+    let found: Vec<_> = found.into_iter().collect();
+    Err(failure(
+        SourceProblem::WrongRelease,
+        format!(
+            "it has packages for {} and none for {}",
+            found.join(", "),
+            source.arch
+        ),
+    ))
 }
 
 /// The packages of a `primary` list for this architecture, all of them unless it is `about` one

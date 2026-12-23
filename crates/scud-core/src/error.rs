@@ -365,6 +365,7 @@ impl SourceProblem {
             Self::Signature => invalid("source-signature-invalid"),
             Self::WrongRelease => invalid("source-wrong-release"),
             Self::Expired => invalid("source-metadata-expired"),
+            Self::NotYetValid => invalid("source-metadata-not-yet-valid"),
             Self::MirrorLags => invalid("source-mirror-lags"),
             Self::Incomplete => invalid("source-metadata-incomplete"),
             Self::Collision => invalid("source-identity-collision"),

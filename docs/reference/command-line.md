@@ -69,7 +69,7 @@ arch = "amd64"                  # as the distribution writes it
 repositories = ["main", "universe"]
 mirrors = ["https://archive.ubuntu.com/ubuntu"]
 keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
-timeout_seconds = 300           # the default
+timeout_seconds = 300           # the default, shared by the mirrors
 max_age_days = 7                # the default
 
 [[applications]]
@@ -77,7 +77,7 @@ id = "fd"
 packages = ["arch:fd", "ubuntu-24.04:fd-find"]
 ```
 
-The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and its mirror is the directory that holds `repodata`. An ID cannot mean two sources: if the system and user settings disagree, or an environment has that source already, the command ends with `source-id-reused`.
+The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and its mirror is the directory that holds `repodata`. Mirrors are tried in their order, and one that hangs uses only its share of `timeout_seconds`. An ID cannot mean two sources: if the system and user settings disagree, or an environment has that source already, the command ends with `source-id-reused`.
 
 - **Approve first.** `scud sources approve <id>` shows the release, the repositories and the fingerprints of the keys. Compare them with what the distribution publishes. On a terminal it asks. Otherwise pass the revision it shows with `--policy <revision>`. The approval counts for your user and this source, until the source or its keys change.
 - **Refresh.** `scud sources refresh` fetches every source that is on, two at a time. `--source <id>` names some. A failed one keeps the metadata it had, and the result is `partial` if others worked. Repeating it is safe. Without root the lists for `scud update` are left out.
@@ -183,9 +183,10 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `source-policy-changed` | The source or its keys changed since the approval, or `--policy` names another revision. |
 | `source-disabled` | The user disabled this source. |
 | `source-signature-invalid` | No key of this source has a valid signature on the metadata. |
-| `source-wrong-release` | The metadata is of another origin, release or architecture. |
+| `source-wrong-release` | The metadata is of another origin or release, or has only packages for other architectures. |
 | `source-metadata-expired` | The metadata says itself that it is too old. |
-| `source-mirror-lags` | The mirror has older metadata than the set in use. |
+| `source-metadata-not-yet-valid` | The metadata is dated later than this machine's clock says. |
+| `source-mirror-lags` | The mirror has older metadata than Scud already had from the same release and keys. |
 | `source-metadata-incomplete` | A file is not the one that the signed metadata names, or cannot be read completely. |
 | `source-identity-collision` | The metadata has two different files for one package. |
 | `source-unavailable` | The metadata could not be fetched, or there is none. |

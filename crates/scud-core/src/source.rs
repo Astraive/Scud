@@ -102,6 +102,15 @@ impl SourcePolicy {
     pub fn revision(&self) -> Digest {
         Digest::of_value(self)
     }
+
+    /// Whether both take the same signed metadata, and differ at most in the repositories.
+    pub fn same_authority(&self, other: &Self) -> bool {
+        let same_repositories = Self {
+            repositories: other.repositories.clone(),
+            ..self.clone()
+        };
+        same_repositories == *other
+    }
 }
 
 /// Whether Scud may use a source.
@@ -202,7 +211,9 @@ pub enum SourceProblem {
     /// It is signed metadata of another origin, release or architecture.
     WrongRelease,
     Expired,
-    /// The mirror has older metadata than the set in use.
+    /// It is dated later than now.
+    NotYetValid,
+    /// The mirror has older metadata than Scud already had from the same authority.
     MirrorLags,
     /// A file is not the one that the signed metadata names, or cannot be read completely.
     Incomplete,
