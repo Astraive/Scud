@@ -13,7 +13,10 @@ A Debian package has no signature of its own, and Scud does not claim one. The c
 
 The plan has the digest of each release, the keys and the checks. The evidence of a file says `trusted-release` and never `trusted`.
 
-Before that, the repositories have to be the approved ones, as when [the root was built](scud-root-003.md). With another one in the root, Scud neither searches nor installs.
+Before that, the repositories have to be the approved ones, as when [the root was built](scud-root-003.md). With another one in the root, Scud neither searches nor installs. A repository can call itself `noble` too, so the name of a suite is no proof:
+
+- APT's options can lead it to other files than those in `/etc/apt`, or add a package list without any repository. If `Dir::Etc::sourcelist`, `Dir::Etc::sourceparts` or `Dir::State::lists` has another value than usual, or `APT::Sources::With` has any, that is an unapproved source.
+- APT itself has to name every list that it uses. One from another address or suite than the approved ones is an unapproved source as well.
 
 ## Plan and change
 

@@ -37,7 +37,7 @@ If an unfinished root cannot be removed, commands for other environments go on a
 
 ## Which repositories
 
-Only the paragraph format with one address and one keyring in `Signed-By` is understood. The address, suites, components and keyring have to be within the approved ones. A one-line entry, `Trusted: yes`, or an APT option that accepts unsigned lists is a reason to refuse the root.
+Only the paragraph format with one address and one keyring in `Signed-By` is understood. The address, suites, components and keyring have to be within the approved ones. A one-line entry, `Trusted: yes`, or an APT option that accepts unsigned lists or [leads to other sources](scud-root-005.md#what-a-package-can-be-traced-to) is a reason to refuse the root.
 
 ## Not decided
 

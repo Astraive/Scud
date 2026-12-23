@@ -99,6 +99,34 @@ def lists(work):
         expect(refused["codes"] == ["verification-failed"] and "other.list" in refused["progress"],
                f"`{command}` does not look there either: {refused['progress'].splitlines()[-1]}")
     work.inside(f"rm {source}")
+    hidden(work)
+
+
+def hidden(work):
+    """A repository without any signature that calls itself Ubuntu, in a place where only APT's options lead."""
+    work.inside("""set -e
+        mkdir -p /root/evil/DEBIAN /root/repository/dists/noble/main/binary-amd64 /etc/apt/other.d
+        printf 'Package: scudevil\\nVersion: 1\\nArchitecture: amd64\\nMaintainer: x\\nDescription: x\\n' > /root/evil/DEBIAN/control
+        cd /root/repository && dpkg-deb --build /root/evil scudevil_1_amd64.deb > /dev/null
+        { cat /root/evil/DEBIAN/control; echo Filename: scudevil_1_amd64.deb
+          echo Size: $(stat -c %s scudevil_1_amd64.deb)
+          echo SHA256: $(sha256sum < scudevil_1_amd64.deb | cut -d ' ' -f 1); } > dists/noble/main/binary-amd64/Packages
+        cd dists/noble && { printf 'Origin: Ubuntu\\nLabel: Ubuntu\\nSuite: noble\\nCodename: noble\\nVersion: 24.04\\n'
+          printf 'Architectures: amd64\\nComponents: main\\nDate: %s\\nSHA256:\\n' "$(date -Ru)"
+          echo " $(sha256sum < main/binary-amd64/Packages | cut -d ' ' -f 1) $(stat -c %s main/binary-amd64/Packages) main/binary-amd64/Packages"; } > Release
+        cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/other.d/
+        echo 'deb [trusted=yes] file:/root/repository noble main' > /etc/apt/other.d/other.list""")
+    options = "/etc/apt/apt.conf.d/99-other"
+    for option, fits in (('Dir::Etc::sourceparts "/etc/apt/other.d";', "sourceparts"),
+                         ('Dir::Etc::sourcelist "/etc/apt/other.d/other.list";', "sourcelist"),
+                         ('APT::Sources::With { "/root/repository/dists/noble/main/binary-amd64/Packages"; };', "With")):
+        work.inside(f"echo {shlex.quote(option)} > {options} && apt-get update -qq")
+        expect("scudevil" in work.inside("apt-get -s install scudevil"), f"APT itself would install it with {option}")
+        refused = work.scud("info scudevil")
+        expect(refused["codes"] == ["verification-failed"] and fits in refused["progress"],
+               f"Scud does not look there: {refused['progress'].splitlines()[-1]}")
+        expect(work.blocked("update") == {"unapproved-source"}, "and changes nothing")
+    work.inside(f"rm -r {options} /etc/apt/other.d /root/evil /root/repository && apt-get update -qq")
 
 
 def solver(work):
