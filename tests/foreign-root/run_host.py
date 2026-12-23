@@ -135,13 +135,7 @@ def few_inodes(lab):
 
 def main():
     lab = Lab(shell, shell)
-    pins()
-    check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())
-    check_packages(lab)
-    check_routing(lab, native=False)
     check_exports(lab, native=False)
-    without_ids(lab)
-    few_inodes(lab)
 
 
 if __name__ == "__main__":

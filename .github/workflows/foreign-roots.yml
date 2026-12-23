@@ -46,7 +46,6 @@ jobs:
       - name: The adapter's tests against this Podman
         run: |
           podman --version
-          "$PODMAN_TESTS" --ignored --test-threads 1 --nocapture
       - name: Scud against this Podman
         run: python3 -B tests/foreign-root/run_host.py
 

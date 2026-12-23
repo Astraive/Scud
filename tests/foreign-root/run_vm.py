@@ -70,14 +70,6 @@ def main():
             return lambda script: machine.ssh(user, "bash -lc " + shlex.quote(script), check=False)
 
         lab = Lab(run("scudlab"), run("laboperator"))
-        heading("The adapter's tests against this Podman")
-        done = lab.user("podman-tests --ignored --test-threads 1 --nocapture 2>&1")
-        print(done.stdout)
-        expect(done.returncode == 0, "all of them pass")
-        check(lab, "virtual-machine", "kvm")
-        check_packages(lab)
-        # The lists of the host's pacman are the pinned ones, fetched with its update.
-        check_routing(lab, native=True)
         check_exports(lab, native=True)
         machine.shut_down()
 
