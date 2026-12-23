@@ -65,6 +65,6 @@ The repositories count as they are in force, wherever DNF got its settings from.
 ## Limits
 
 - Fedora 45 on x86_64 with DNF 5. No other release, and no other distribution with RPM packages.
-- If the whole root is stopped while RPM unpacks its first package, RPM's database does not know about it. Scud then says `not-applied`, because no package was added, but some files of that package can be left. `scud env rebuild` gives a clean root.
+- If the whole root is stopped while RPM unpacks its first package, RPM's database does not know about it. DNF's history does, so the outcome is `needs-repair`, although no package was added. The environment itself stays usable, because every package that RPM knows is complete. Files of that package can be left; `scud env rebuild` gives a clean root.
 - Module streams, groups and `dnf5 copr` are not supported.
 - Installed sizes, services and restarts are reported as unknown.
