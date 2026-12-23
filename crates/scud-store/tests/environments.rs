@@ -71,6 +71,7 @@ fn packages(version: &str) -> Vec<InstalledPackage> {
         version_raw: version.to_owned(),
         arch: "amd64".to_owned(),
         reason: InstallReason::Explicit,
+        incomplete: None,
     }]
 }
 

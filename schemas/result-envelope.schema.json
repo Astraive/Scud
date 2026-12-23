@@ -339,7 +339,8 @@
               "name": { "type": "string" },
               "versionRaw": { "type": "string" },
               "arch": { "type": "string" },
-              "reason": { "enum": ["explicit", "dependency", "unknown"] }
+              "reason": { "enum": ["explicit", "dependency", "unknown"] },
+              "incomplete": { "type": "string" }
             }
           }
         },
@@ -589,6 +590,10 @@
         "reason": {
           "description": "The native install reason. Unknown is not the same as dependency.",
           "enum": ["explicit", "dependency", "unknown"]
+        },
+        "incomplete": {
+          "description": "The backend's own word, such as unpacked, for a package that is not ready for use. Absent for one that is.",
+          "type": "string"
         }
       }
     },
@@ -846,7 +851,11 @@
             "properties": {
               "repository": { "type": "string" },
               "checks": { "type": "array", "items": { "type": "string" } },
-              "signatureRequired": { "type": "boolean" }
+              "signatureRequired": { "description": "Whether every package needs its own.", "type": "boolean" },
+              "releaseSigned": {
+                "description": "A trusted key signed the release that names the digest of every package. No package has its own signature.",
+                "const": true
+              }
             }
           }
         },
@@ -861,7 +870,7 @@
               "code": {
                 "enum": [
                   "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
-                  "partial-upgrade", "package-lists", "unsigned-source"
+                  "partial-upgrade", "package-lists", "unsigned-source", "unapproved-source", "held", "incomplete"
                 ]
               },
               "message": { "type": "string" }
@@ -943,7 +952,7 @@
             "properties": {
               "fileName": { "type": "string" },
               "sha256": { "$ref": "#/$defs/sha256" },
-              "signature": { "enum": ["trusted", "missing"] }
+              "signature": { "enum": ["trusted", "trusted-release", "missing"] }
             }
           }
         },

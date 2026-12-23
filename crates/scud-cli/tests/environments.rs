@@ -334,6 +334,7 @@ impl Shell {
                 uid: 1000,
                 user_records: self.path("user"),
                 system_records: self.path("system"),
+                user_operations: self.path("user-operations"),
                 input_is_terminal: terminal,
                 output_is_terminal: terminal,
                 terminal_type: Some("xterm".to_owned()),

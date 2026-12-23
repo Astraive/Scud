@@ -57,44 +57,8 @@ pub fn observe(
     let apt_version = word(&run(&["/usr/bin/apt-get", "--version"])?, "apt ")?;
     let dpkg_version = word(&run(&["/usr/bin/dpkg", "--version"])?, "program version ")?;
 
-    let options = run(&["/usr/bin/apt-config", "dump"])?;
-    problems.extend(unsafe_options(&options));
-    let (mut repositories, mut found) = (Vec::new(), Vec::new());
-    let listed = run(&[
-        "/usr/bin/find",
-        "/etc/apt/sources.list",
-        "/etc/apt/sources.list.d",
-        "-name",
-        "*.list",
-        "-o",
-        "-name",
-        "*.sources",
-    ])?;
-    for path in listed.lines() {
-        let text = run(&["/usr/bin/cat", path])?;
-        match sources(path, &text) {
-            Ok(more) => found.extend(more),
-            Err(problem) => problems.push(problem),
-        }
-    }
-    for repository in found {
-        if !approved
-            .repositories
-            .iter()
-            .any(|one| covers(one, &repository))
-        {
-            problems.push(format!(
-                "it uses {} {} signed by {}, which is not approved",
-                repository.uri,
-                repository.suites.join(" "),
-                repository.signed_by
-            ));
-        }
-        repositories.push(repository);
-    }
-    if repositories.is_empty() {
-        problems.push("it has no package repository".to_owned());
-    }
+    let (repositories, more) = repositories(run, &approved.repositories)?;
+    problems.extend(more);
     if !problems.is_empty() {
         return Err(EnvironmentError::GuestMismatch(problems));
     }
@@ -130,6 +94,50 @@ pub fn observe(
     ])?;
     let manual = run(&["/usr/bin/apt-mark", "showmanual"])?;
     Ok((guest, inventory(&installed, &manual)?))
+}
+
+/// The repositories that the root's APT uses, and every way in which they or its options are not
+/// the approved ones. `run` runs a program in the root and returns what it printed.
+pub fn repositories(
+    run: impl Fn(&[&str]) -> Result<String>,
+    approved: &[Repository],
+) -> Result<(Vec<Repository>, Vec<String>)> {
+    let mut problems = Vec::new();
+    let options = run(&["/usr/bin/apt-config", "dump"])?;
+    problems.extend(unsafe_options(&options));
+    let (mut repositories, mut found) = (Vec::new(), Vec::new());
+    let listed = run(&[
+        "/usr/bin/find",
+        "/etc/apt/sources.list",
+        "/etc/apt/sources.list.d",
+        "-name",
+        "*.list",
+        "-o",
+        "-name",
+        "*.sources",
+    ])?;
+    for path in listed.lines() {
+        let text = run(&["/usr/bin/cat", path])?;
+        match sources(path, &text) {
+            Ok(more) => found.extend(more),
+            Err(problem) => problems.push(problem),
+        }
+    }
+    for repository in found {
+        if !approved.iter().any(|one| covers(one, &repository)) {
+            problems.push(format!(
+                "it uses {} {} signed by {}, which is not approved",
+                repository.uri,
+                repository.suites.join(" "),
+                repository.signed_by
+            ));
+        }
+        repositories.push(repository);
+    }
+    if repositories.is_empty() {
+        problems.push("it has no package repository".to_owned());
+    }
+    Ok((repositories, problems))
 }
 
 fn difference(what: &str, found: &str, expected: &str) -> Option<String> {
@@ -251,6 +259,7 @@ fn inventory(installed: &str, manual: &str) -> Result<Vec<InstalledPackage>> {
                         true => InstallReason::Explicit,
                         false => InstallReason::Dependency,
                     },
+                    incomplete: None,
                 })
             }
             _ => Err(EnvironmentError::GuestMismatch(vec![format!(
