@@ -298,7 +298,7 @@ impl AptBackend<'_> {
         };
         advance(EnvironmentState::Updating)?;
         progress("Changing the packages of the environment");
-        let guard = GUARD.replace("@PLAN@", Digest::of(expected(plan)?).as_str());
+        let guard = GUARD.replace("@PLAN@", Digest::of(expected(plan, &before)?).as_str());
         let (mark, guard) = (
             mark(operation_id),
             format!("DPkg::Pre-Install-Pkgs::={guard}"),
@@ -627,13 +627,16 @@ fn gone(package: &InstalledPackage, cause: ActionCause) -> Action {
     }
 }
 
-/// What the guard has to see, in its own words.
-fn expected(plan: &Plan) -> Result<String> {
+/// What the guard has to see, in its own words. A package can have another architecture than the
+/// one that it replaces, when it changes between `all` and the root's own.
+fn expected(plan: &Plan, installed: &[InstalledPackage]) -> Result<String> {
     let actions = plan.proposal.actions.iter();
     let mut lines = actions
         .map(|action| {
-            let before = action.before_version_raw.as_deref();
-            let (old, old_arch) = before.map_or(("-", "-"), |old| (old, action.arch.as_str()));
+            let mut before = installed.iter().filter(|one| one.name == action.name);
+            let (old, old_arch) = before.next().map_or(("-", "-"), |old| {
+                (old.version_raw.as_str(), old.arch.as_str())
+            });
             Ok(match (&action.after_version_raw, &action.artifact) {
                 (Some(new), Some(file)) => format!(
                     "{} {old} {old_arch} {new} {} {} {}\n",
