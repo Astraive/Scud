@@ -44,34 +44,37 @@ The environment `native` is the host's pacman. Its only source is `arch`, which 
 - **Age of the package lists.** Both commands report when each list was published. They never refresh it: that would be the first half of a partial upgrade.
 - **List** shows each package's version, architecture and native install reason. If pacman gives no reason, it is `unknown`, never `dependency`. If another program is changing packages or left pacman's lock file behind, Scud reports `backend-busy` instead of half a result.
 
-Without a complete installed database every one of these commands ends with `backend-unavailable`, because pacman would create an empty one. pacman prints no locale-independent format for its records, so Scud runs it in the C locale and accepts only pacman 7 and replies of the expected form.
+Without a complete installed database every one of these commands ends with `backend-unavailable`, because pacman would create an empty one. pacman prints no locale-independent format for its records, so Scud runs it untranslated, in the locale C.UTF-8, and accepts only pacman 7 and replies of the expected form.
 
 ## Changing packages
 
-`scud install` and `scud remove` first show a **plan**: every package that pacman would add, change or remove, the files with their SHA-256, the signature policy, the cost and what is in the way. [How this works](../decisions/scud-nat-005.md) with pacman has its own page. A preview changes nothing and needs no root.
+`scud install` and `scud remove` first show a **plan**: every package that pacman would add, change or remove, the signature policy, the cost and what is in the way. `--json` also has each file with its SHA-256, and the plan ID covers those too. [How this works](../decisions/scud-nat-005.md) with pacman has its own page. A preview changes nothing and needs no root.
 
 | Situation | Result |
 | --- | --- |
-| On a terminal, as root | The plan and the question whether to apply it. Anything but `y` or `yes` is a no. |
+| On a terminal, as root | The plan and the question whether to apply it. Anything but `y` or `yes` is a no, and nothing typed before the question counts. |
 | With `--plan <ID>`, as root | Exactly the plan with this ID is applied without a question. If it is not the current plan any more, nothing changes and the answer has the new one. |
-| With `--dry-run`, `--json`, without a terminal or without root | Only the plan and its ID. |
+| With `--dry-run` or `--json` | Only the plan and its ID. |
+| Otherwise, without a terminal or without root | The plan and its ID, and a failure: `not-approved` or `permission-denied`. A script does not go on as if the change was made. |
 
-There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. Scud never removes pacman's lock file.
+There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
 
 - **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `pacman -Syu` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
 - **Removal** takes only the named package. Dependencies that nothing else needs and changed configuration files, which pacman keeps as `.pacsave`, are listed but not part of the plan.
-- **Nothing to do** ends with exit code 3, and with a receipt of its own if the plan was to be applied.
+- **Nothing to do** ends with exit code 3, and with a receipt of its own if the plan was to be applied. A package that is installed as a dependency stays one, and Scud says so.
 
 Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its **receipt** has the plan, the approval, the evidence for each file, what pacman reported and what Scud found afterwards. What it found decides the outcome:
 
 | Outcome | Meaning |
 | --- | --- |
-| `succeeded` | Exactly the planned changes were found. |
+| `succeeded` | Exactly the planned changes were found, and Scud saw pacman end. |
 | `unchanged` | Nothing had to change, and pacman was not started. |
 | `not-applied` | Nothing changed. |
-| `needs-repair` | Something else than the plan was found, or the transaction did not end properly. |
+| `needs-repair` | Something else than the plan was found, or nothing shows that every script and hook has finished. |
 | none | Nobody has looked yet, for example after a power failure. No other change starts before `scud reconcile`. |
+
+pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.
 
 ## Record of installed packages
 
@@ -123,9 +126,9 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `permission-denied` | The backend refused access, or the change needs root. |
 | `stale-plan` | The approved plan is not the current one. The message names what changed, and the payload has the current plan. |
 | `plan-blocked` | Something in the plan has to be settled first. |
-| `not-approved` | The answer was no. |
+| `not-approved` | The answer was no, or nobody could be asked. |
 | `not-applied` | pacman reported a success, but nothing changed. |
-| `needs-repair` | The packages are not as planned, or the transaction did not end properly. |
+| `needs-repair` | The packages are not as planned, or it is not known whether every script and hook has finished. |
 | `operation-unresolved` | The outcome of an operation is not known. Run `scud reconcile`. |
 | `unknown-operation` | There is no such operation. |
 | `journal-unusable` | The record of operations cannot be read or written, so nothing was started. |

@@ -30,8 +30,10 @@ At the question, pacman holds its lock, its answer is final and nothing has chan
 | How does a stale plan tell what changed, if only its ID is known? | The ID starts with three short digests, of pacman with its configuration, the installed packages and the package lists. Only the whole SHA-256 after them decides whether two plans are the same. |
 | Which package does a bare name mean? | The one of the first repository in `pacman.conf`, as in pacman. The plan names it. |
 | How does the record find its way to pacman's log? | pacman logs its own command line. Scud gives it a configuration file that includes the real one and has the operation ID in its path. |
-| What if Scud is killed? | pacman writes to a file and not to Scud, and runs in its own process group, so it finishes what it has started. The record has no result, and `scud reconcile` looks for one. |
+| What if Scud is killed? | pacman writes to a file and not to Scud, and runs in its own process group, so it finishes what it has started. The record has no result, and `scud reconcile` looks for one. It never finds a plain success: pacman logs the end of a transaction before its last hooks, and only their start. Scud names them. |
 | What if pacman is killed or the power fails? | The same. If every package is there but the transaction did not end properly, the outcome is `needs-repair`, because scripts may be missing. |
+| Can a failure mean that nothing was changed? | Only until pacman gets its yes. After that Scud takes no text for that, because scripts of packages print into the same output. The installed packages decide. |
+| Which locale? | C.UTF-8. It has the same untranslated text as C, and in C pacman cannot unpack a file whose name is not ASCII. |
 | Who removes pacman's lock? | pacman, or the administrator. Never Scud. |
 | Why one JSON file per operation and not SQLite? | As for the [inventory](scud-nat-004.md): each record is read and written whole. |
 | Where? | `/var/lib/scud/operations`, because all users share the native packages. Everybody can read it, like pacman's log. |
@@ -42,4 +44,4 @@ At the question, pacman holds its lock, its answer is final and nothing has chan
 
 - pacman's untranslated text, in version 7 only. Any question, count or line that Scud does not know ends the attempt before a change.
 - The questions on the terminal do not say whether a package restarts a service or needs a restart of the system. Both are reported as unknown.
-- pacman logs the end of a transaction before its last hooks run. A power failure during those hooks can only be seen by their missing effects.
+- Without Scud there is no proof that pacman's last hooks finished. After an interruption somebody has to check, even if pacman went on and ended well.
