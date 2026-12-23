@@ -22,6 +22,13 @@ pub enum Operation {
     Refresh,
     History,
     Reconcile,
+    EnvironmentDoctor,
+    EnvironmentList,
+    EnvironmentInspect,
+    EnvironmentCreate,
+    EnvironmentRebuild,
+    EnvironmentRename,
+    EnvironmentRemove,
 }
 
 /// Something a backend may support in one environment. None implies another: a backend that can

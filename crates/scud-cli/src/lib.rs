@@ -20,12 +20,16 @@ use scud_core::{
     Inventory, Layer, LayerSettings, Observation, Operation, PackageSelector, Payload, Retry,
     Router, Scope, SelectorError, Severity, Status, Timestamp,
 };
+use scud_runtime::{ApprovedImages, Runtime};
 use scud_store::{InventoryStore, StoreError, reconcile};
 
 use change::ChangeOptions;
 
 mod change;
+mod environments;
 mod human;
+
+pub use environments::Foreign;
 
 /// One package interface for native and foreign Linux packages.
 #[derive(Parser)]
@@ -74,6 +78,12 @@ enum Command {
     },
     /// List the installed packages of one environment.
     List,
+    /// Create and look after the environments of other distributions.
+    #[command(name = "env")]
+    Environments {
+        #[command(subcommand)]
+        command: environments::Command,
+    },
     /// Show what installing a package would do, and do it once you agree.
     Install {
         /// `[source:][repository/]name[version]`.
@@ -146,6 +156,8 @@ pub struct Context<'a> {
     pub ask: Option<&'a dyn Fn(&str) -> bool>,
     /// The width of the terminal, when standard output is one.
     pub width: Option<usize>,
+    /// What holds the environments of other distributions. Absent when nothing does.
+    pub foreign: Option<Foreign<'a>>,
 }
 
 /// Runs the process's own command line.
@@ -153,8 +165,10 @@ pub fn main(
     backends: &[&dyn Backend],
     system_settings: impl AsRef<Path>,
     operations: impl Into<PathBuf>,
+    runtime: Option<&dyn Runtime>,
 ) -> ExitCode {
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    let images = ApprovedImages::built_in();
     let context = Context {
         backends,
         system_settings: system_settings.as_ref(),
@@ -168,6 +182,15 @@ pub fn main(
             .ok()
             .map(|size| size.ws_col.into())
             .filter(|columns| *columns > 0),
+        foreign: runtime.and_then(|runtime| {
+            Some(Foreign {
+                runtime,
+                images: &images,
+                uid: rustix::process::geteuid().as_raw(),
+                user_records: xdg("XDG_DATA_HOME", ".local/share")?.join("environments"),
+                system_records: "/var/lib/scud/environments".into(),
+            })
+        }),
     };
     match run(
         env::args_os(),
@@ -298,6 +321,10 @@ fn execute(
             let operation = Operation::Inventory;
             let settings = settings(operation)?;
             list(&Router::new(context.backends, &settings), context, progress)
+        }
+        Command::Environments { command } => {
+            let operation = command.operation();
+            environments::run(command, &settings(operation)?, arguments, context, progress)
         }
         Command::Install { package, options } => change::run(
             ChangeRequest::Install,

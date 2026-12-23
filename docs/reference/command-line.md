@@ -1,6 +1,6 @@
 # Scud command line
 
-This is the contract of the commands on `main`. Nothing here has been released. On a system with pacman 7, Scud reads and changes the native packages through [pacman's command line](../decisions/scud-nat-001.md). Anywhere else the package commands end with `target-not-configured`. **It has only been tested in disposable Arch systems.**
+This is the contract of the commands on `main`. Nothing here has been released. On a system with pacman 7, Scud reads and changes the native packages through [pacman's command line](../decisions/scud-nat-001.md). Anywhere else the package commands end with `target-not-configured`. **It has only been tested in disposable Arch systems.** `scud env` creates and removes [environments of other distributions](#environments-of-other-distributions) and touches no package of the host.
 
 ## Commands
 
@@ -15,6 +15,7 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud update` | What updating every package would do. It is done once you agree. |
 | `scud history [<operation>]` | The recorded operations. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
+| `scud env <command>` | [Environments of other distributions](#environments-of-other-distributions). |
 | `scud settings` | The settings in effect and where each one comes from. |
 | `scud --version` | The version and source revision. It needs no settings or package database. |
 
@@ -100,6 +101,27 @@ pacman logs the end of a transaction before it runs its last hooks, which for ex
 - If the record cannot be used, the current packages are listed all the same, with the warning `inventory-record-unusable`.
 - A file in an older format is upgraded when it is next written. The old contents stay in `native.json.format-1`; copy them back to undo the upgrade. Scud does not write to a file of a newer format.
 
+## Environments of other distributions
+
+An environment is a root of another distribution in a container of the user. Scud can create, look after and remove Ubuntu 24.04 roots in rootless Podman. **It cannot start programs or install packages in them yet.** How this works: [the runtime](../decisions/scud-runtime-001.md), [the way to a root](../decisions/scud-root-003.md) and [the record](../decisions/scud-root-001.md).
+
+| Command | Result |
+| --- | --- |
+| `scud env doctor` | Whether this machine can hold environments, with everything that is missing. It changes no setting. With `--cycle` it also creates a container from an approved image, looks at it and removes it. |
+| `scud env create <name> --distro ubuntu --release 24.04` | A new environment from the approved image. |
+| `scud env list` | Every environment, and with `--json` also its storage and who owns that. |
+| `scud env inspect <environment>` | One environment with all its generations. |
+| `scud env rebuild <environment>` | A new root from the approved image as the next generation. `/home` stays, and so does the old root until the environment is removed. |
+| `scud env rename <environment> <name>` | Another name. The ID stays. |
+| `scud env remove <environment>` | What a removal would take away. With `--yes` it is removed. A root that runs or is paused is not. |
+
+- An environment is named by its name or its ID, not with `--env`. `--scope` chooses between a name in user scope and the same one in system scope. Scud changes user scope only.
+- `--generation <number>` makes `rebuild`, `rename` and `remove` go on only if that is still the current generation.
+- `--request <id>` makes `create` and `rebuild` safe to repeat: the same ID never builds a second root. A repeated request ends with `unchanged`.
+- `/home` is a Podman volume that Scud never removes together with a root. `scud env list` keeps showing it after a removal; `podman volume rm` deletes it.
+- A command that was killed leaves an environment that is `provisioning` and cannot be used. The next `create`, `rebuild` or `remove` cleans it up.
+- The record is `$XDG_DATA_HOME/scud/environments/registry.json` (`~/.local/share` by default).
+
 ## Settings
 
 Scud reads `/etc/scud/settings.toml`, then `$XDG_CONFIG_HOME/scud/settings.toml` (`~/.config` by default). Flags come last. A missing file is fine. A file that is unreadable, has an unknown key or uses another schema version stops the command.
@@ -135,6 +157,20 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `package-not-found` | None of the package lists that were looked through has the package. A list that is `missing` was not. |
 | `package-ambiguous` | More than one package fits. The message names them. |
 | `missing-capability` | The backend cannot do this in that environment. |
+| `target-of-another-owner` | The environment belongs to another user or runtime. |
+| `stale-generation` | Another generation is the current one now. |
+| `environment-not-ready` | The state of the environment does not allow this. |
+| `environment-name-taken` | The name belongs to another environment or would look like something else. |
+| `environment-busy` | Another Scud command works on the environment. |
+| `environment-record-unusable` | The record of environments cannot be read or written. |
+| `storage-already-owned` | The record gives one storage item to two environments. |
+| `request-already-used` | The request ID was used for something else, or that request failed. |
+| `image-not-approved` | There is no approved image for this distribution, release and architecture. |
+| `image-mismatch` | Podman has something else than the approved image. |
+| `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
+| `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
+| `cleanup-failed` | Warning: the unfinished root of another environment could not be removed yet. |
+| `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
 | `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
@@ -166,4 +202,4 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | 6 | `partial` | Some changes were made and some were not. Reconcile before retrying. |
 | 7 | `failed` | The backend was unavailable, failed or reported a state Scud does not know. |
 
-Any other code means that the outcome is not known.
+Any other code means that the outcome is not known. `scud env create` and `scud env rebuild` end with 3 when an earlier command had carried out the same request.
