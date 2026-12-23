@@ -19,7 +19,7 @@ Repeat with [run_host.py](../foreign-root/run_host.py) and [run_vm.py](../foreig
 | Ticket | Expected | Observed |
 | --- | --- | --- |
 | ROOT-002 | The probe names version, rootless mode, namespaces and storage. | All of them equal what `podman info`, `podman unshare` and `stat` say, on both machines: [lifecycle.py](../foreign-root/lifecycle.py), `doctor` |
-| ROOT-002 | An unsupported host gets structured reasons. | One code for each of eleven missing prerequisites: [replies.rs](../../runtimes/oci-podman/tests/replies.rs), `every_missing_prerequisite_has_its_own_code` |
+| ROOT-002 | An unsupported host gets structured reasons. | One code for each of nine missing prerequisites, and one each for bytes and files: [replies.rs](../../runtimes/oci-podman/tests/replies.rs), `every_missing_prerequisite_has_its_own_code` and `few_inodes_block_a_store_with_many_bytes` |
 | ROOT-002 | A guest of the QEMU emulator is labelled as one. | The Arch VM reports `virtual-machine` with `kvm`. Booted again without KVM it reports `virtual-machine` with `qemu`. |
 | RUNTIME-001 | The interface has version and feature bounds. | Podman 4.9 and 6.2. The command line and an API service started for one question gave the same version, rootless mode and storage. The API's socket did not listen by itself on either machine. |
 | RUNTIME-001 | An unknown revision is unqualified. | 5.8.0, 6.3.0, 6.2.0-rc1 and others: [replies.rs](../../runtimes/oci-podman/tests/replies.rs) and `only_tested_releases_are_qualified` in [probe.rs](../../runtimes/oci-podman/src/probe.rs) |
@@ -48,4 +48,5 @@ Every container was removed and the runtime confirmed it. The runner and the VM'
 
 - **A physical machine:** not run. Retest with `scud env doctor --cycle` there.
 - **XFS, network file systems, aarch64, other Podman releases:** not run, so they are reported as unqualified.
+- **`runtime-as-root` and `architecture-unqualified`:** no automatic test. Both compare one value of the process itself.
 - **A kernel that forbids user namespaces:** not run with a real Podman, because that means changing the machine's security settings. A stand-in plays its answer back.
