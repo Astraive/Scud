@@ -10,7 +10,7 @@ use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
     EnvironmentRecord, EnvironmentState, EnvironmentView, Evidence, InstalledPackage, Lookup,
     PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
-    Target, TargetIdentity,
+    RootGeneration, SourceId, Target, TargetIdentity, Userland, UserlandRepository,
 };
 use scud_runtime::{Runtime, Session};
 use scud_store::EnvironmentRegistry;
@@ -149,6 +149,30 @@ fn has_packages(view: &EnvironmentView) -> bool {
         && DISTRIBUTIONS.contains(&distribution)
 }
 
+/// What the record says about the root. Nobody has to start it for that.
+fn userland(root: &RootGeneration) -> Userland {
+    let guest = root.guest.as_ref();
+    let keyring = |path: &str| {
+        let mut known = guest?.keyrings.iter();
+        let found = known.find(|keyring| keyring.path == path)?;
+        found.sha256.clone().try_into().ok()
+    };
+    Userland {
+        distribution: root.distribution.to_string(),
+        release: root.release.clone(),
+        arch: guest.map_or_else(|| root.arch.clone(), |guest| guest.package_arch.clone()),
+        repositories: root
+            .repositories
+            .iter()
+            .map(|repository| UserlandRepository {
+                suites: repository.suites.clone(),
+                components: repository.components.clone(),
+                keyring_sha256: keyring(&repository.signed_by),
+            })
+            .collect(),
+    }
+}
+
 impl Backend for AptBackend<'_> {
     fn id(&self) -> &BackendId {
         &self.id
@@ -166,6 +190,7 @@ impl Backend for AptBackend<'_> {
                     owner: identity.owner,
                     generation: identity.generation,
                     sources: BTreeSet::from([view.environment.root().distribution.clone()]),
+                    userland: Some(userland(view.environment.root())),
                 }
             })
             .collect())
@@ -182,6 +207,35 @@ impl Backend for AptBackend<'_> {
             Capability::Apply,
             Capability::Reconcile,
         ]))
+    }
+
+    fn is_idle(&self, target: &Target) -> bool {
+        let root = || {
+            let target = self.of_runtime(target.identity());
+            let view = self.registry.read()?.current(&target)?;
+            self.runtime.state(&view.environment.root().root)
+        };
+        root().as_deref() != Ok("running")
+    }
+
+    fn installed_from(
+        &self,
+        target: &Target,
+        source: &SourceId,
+        progress: Progress,
+    ) -> Result<BTreeSet<String>> {
+        let root = self.open(target.identity(), true, progress)?;
+        if *source != root.record.distribution {
+            return Err(BackendFailure::Unsupported);
+        }
+        let (index, problems) = self.index(&root, progress)?;
+        if !problems.is_empty() || !index.missing.is_empty() {
+            // Without all of its lists nobody knows where a package came from.
+            return Err(BackendFailure::Unavailable);
+        }
+        let installed = root.inventory(progress)?;
+        let names: Vec<_> = installed.into_iter().map(|package| package.name).collect();
+        root.offered(&names, progress)
     }
 
     fn inventory(&self, target: &Target, progress: Progress) -> Result<Vec<InstalledPackage>> {

@@ -23,7 +23,28 @@
         "ICU"
       ],
       "downloadSizeRaw": "148.20 KiB",
-      "installedSizeRaw": null
+      "installedSizeRaw": null,
+      "raw": null,
+      "ecosystem": "synthetic",
+      "distribution": null,
+      "release": null,
+      "applications": [],
+      "cpu": "x86_64",
+      "cpuFits": true,
+      "artifactSha256": null,
+      "environments": [
+        "native"
+      ],
+      "installed": [
+        {
+          "environmentId": "native",
+          "name": "jq",
+          "arch": "x86_64",
+          "versionRaw": "1.7.1-2",
+          "reason": "explicit"
+        }
+      ],
+      "redistributable": null
     },
     "indexes": [
       {
@@ -35,6 +56,42 @@
         "sourceId": "arch",
         "repository": "extra-testing",
         "publishedAt": null
+      }
+    ],
+    "sources": [
+      {
+        "sourceId": "arch",
+        "ecosystem": "synthetic",
+        "distribution": null,
+        "release": null,
+        "trust": "native",
+        "policyRevision": null,
+        "approval": null,
+        "replaced": null,
+        "freshness": null,
+        "fetchedAt": null,
+        "snapshot": null,
+        "lastAttempt": null,
+        "environments": [
+          "native"
+        ]
+      },
+      {
+        "sourceId": "aur",
+        "ecosystem": "synthetic",
+        "distribution": null,
+        "release": null,
+        "trust": "native",
+        "policyRevision": null,
+        "approval": null,
+        "replaced": null,
+        "freshness": null,
+        "fetchedAt": null,
+        "snapshot": null,
+        "lastAttempt": null,
+        "environments": [
+          "native"
+        ]
       }
     ]
   },

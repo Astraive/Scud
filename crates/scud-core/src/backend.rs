@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AuthorizedPlan, BackendId, Completion, Component, Ending, EnvironmentRecord, Evidence,
-    PackageChange, PackageName, Plan, Proposal, RepositoryName, SourceId, Target, Timestamp,
-    VersionConstraint,
+    PackageChange, PackageName, Plan, Proposal, RawRecord, RepositoryName, SourceId, Target,
+    Timestamp, VersionConstraint,
 };
 
 /// What Scud was asked to do, as it appears in results.
@@ -20,6 +20,10 @@ pub enum Operation {
     Remove,
     Update,
     Refresh,
+    Sources,
+    SourceApprove,
+    SourceEnable,
+    SourceDisable,
     History,
     Reconcile,
     EnvironmentDoctor,
@@ -101,6 +105,9 @@ pub struct PackageDetail {
     /// The backend's own text, such as `120.56 KiB`. It may be rounded.
     pub download_size_raw: Option<String>,
     pub installed_size_raw: Option<String>,
+    /// What all of this was read from.
+    #[serde(default)]
+    pub raw: Option<RawRecord>,
 }
 
 /// The local copy of one repository's package list that a lookup read.
@@ -232,12 +239,28 @@ pub trait Backend {
     /// which would claim that the backend supports nothing.
     fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure>;
 
+    /// Whether an answer about `target` would first have to start it.
+    fn is_idle(&self, _target: &Target) -> bool {
+        false
+    }
+
     /// Every installed package, or an error. A backend that could read only a part must fail.
     fn inventory(
         &self,
         target: &Target,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<InstalledPackage>, BackendFailure>;
+
+    /// The names of the installed packages that `source` has, whatever version. A backend that
+    /// does not know where a package came from does not support this.
+    fn installed_from(
+        &self,
+        _target: &Target,
+        _source: &SourceId,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<BTreeSet<String>, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
 
     /// Candidates that match the request. It never refreshes the package lists.
     fn search(
