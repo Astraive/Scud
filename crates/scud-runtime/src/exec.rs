@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    io,
+    fs, io,
     os::unix::process::ExitStatusExt,
     thread,
     time::{Duration, Instant},
@@ -34,20 +34,6 @@ const GRACE: Duration = Duration::from_secs(5);
 const LAST: Duration = Duration::from_secs(1);
 
 const PAUSE: Duration = Duration::from_millis(100);
-
-/// Prints the ID, the parent's ID and the starting time of every process, and `1` if it has the
-/// mark. Only the numbers behind the name of the program are read, because a name can hold
-/// anything.
-const LOOK: &str = r#"for process in /proc/[0-9]*; do
-    stat=$(cat "$process/stat" 2> /dev/null) || continue
-    mark=0
-    tr '\0' '\n' < "$process/environ" 2> /dev/null | grep -Fqx "$1" && mark=1
-    # Nobody may ever wait for one that ended.
-    (set -f; set -- ${stat##*) }; test "$1" != Z && echo "${process#/proc/} $2 ${20} $mark")
-done"#;
-
-/// Sends a signal to processes. One that is gone by now needs none.
-const SIGNAL: &str = r#"signal=$1; shift; kill -s "$signal" "$@" 2> /dev/null; true"#;
 
 /// The first word is looked up in the root as the runtime does it, before anything is started.
 const FIND: &str = r#"case $1 in
@@ -105,7 +91,6 @@ impl Environments<'_> {
             arguments: job.arguments.iter().map(String::as_str).collect(),
             directory: HOME,
             variables,
-            sees_all: false,
         };
         let mut processes = Processes {
             runtime: self.runtime,
@@ -133,7 +118,7 @@ impl Environments<'_> {
                 let has_ended = || handle.is_closed();
                 // The program may only be about to start.
                 within(GRACE, || {
-                    processes.signal(&signal.to_string()) != Some(0) || has_ended()
+                    processes.signal(Signal::from_named_raw(signal)) != Some(0) || has_ended()
                 });
                 // More signals than the first one change nothing.
                 let mut left_behind = !processes.end();
@@ -168,7 +153,7 @@ impl Environments<'_> {
             // the program inside does not.
             (None, signal, None) => {
                 let signal = signal.unwrap_or_default();
-                processes.signal(&signal.to_string());
+                processes.signal(Signal::from_named_raw(signal));
                 Ended {
                     code: interrupted_by(signal),
                     left_behind: !processes.end(),
@@ -209,65 +194,97 @@ struct Processes<'a> {
 
 impl Processes<'_> {
     /// How many there are. `None` when that is not known.
+    ///
+    /// Nobody in the root is asked. A program there could have replaced the ones that would answer.
     fn look(&mut self) -> Option<usize> {
-        // Without more rights, the kernel hides the variables of another user's processes.
-        let look = Program {
-            sees_all: true,
-            ..Program::new(["/usr/bin/sh", "-c", LOOK, "sh", &self.mark])
-        };
-        let finished = self.runtime.execute(self.root, &look).ok()?;
-        self.known = members(&finished.stdout, &self.known)?;
+        let found = self.runtime.find(self.root, &self.mark).ok()?;
+        let seen: Vec<_> = found
+            .into_iter()
+            .filter_map(|(id, has_mark)| Process::read(id, has_mark))
+            .collect();
+        self.known = members(&seen, &self.known);
         Some(self.known.len())
     }
 
     /// How many there were to get the signal. `None` when that is not known.
-    fn signal(&mut self, signal: &str) -> Option<usize> {
+    fn signal(&mut self, signal: Option<Signal>) -> Option<usize> {
         let count = self.look()?;
-        if count > 0 {
-            let numbers: Vec<_> = self.known.keys().map(ToString::to_string).collect();
-            let fixed = ["/usr/bin/sh", "-c", SIGNAL, "sh", signal];
-            let words = fixed.into_iter().chain(numbers.iter().map(String::as_str));
-            self.runtime.execute(self.root, &Program::new(words)).ok()?;
+        for (&id, &started) in &self.known {
+            let Some(pid) = i32::try_from(id).ok().and_then(Pid::from_raw) else {
+                continue;
+            };
+            let Ok(process) = pidfd_open(pid, PidfdFlags::empty()) else {
+                continue;
+            };
+            // From here on the number cannot get another owner. One that is gone needs no signal.
+            let is_same = Process::read(id, true).is_some_and(|now| now.started == started);
+            if let Some(signal) = signal.filter(|_| is_same) {
+                let _ = pidfd_send_signal(&process, signal);
+            }
         }
         Some(count)
     }
 
     /// Waits until all of them are gone, and insists after a while. Returns whether they are.
     fn end(&mut self) -> bool {
-        for stronger in ["TERM", "KILL"] {
+        for stronger in [Signal::TERM, Signal::KILL] {
             if within(GRACE, || self.look() == Some(0)) {
                 return true;
             }
-            self.signal(stronger);
+            self.signal(Some(stronger));
         }
         within(LAST, || self.look() == Some(0))
     }
 }
 
-/// The processes that have the mark, were known, or were started by one of the others.
-fn members(seen: &str, known: &BTreeMap<u32, u64>) -> Option<BTreeMap<u32, u64>> {
-    let mut others = Vec::new();
-    let mut found = BTreeMap::new();
-    for line in seen.lines() {
-        let mut words = line.split(' ');
-        let id = words.next()?.parse().ok()?;
-        let parent: u32 = words.next()?.parse().ok()?;
-        let started: u64 = words.next()?.parse().ok()?;
-        if words.next()? == "1" || known.get(&id) == Some(&started) {
-            found.insert(id, started);
-        } else {
-            others.push((id, parent, started));
-        }
+/// What the kernel of the machine says about one process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Process {
+    id: u32,
+    parent: u32,
+    started: u64,
+    has_mark: bool,
+}
+
+impl Process {
+    /// `None` for one that is gone, or that ended and that nobody may ever wait for.
+    fn read(id: u32, has_mark: bool) -> Option<Self> {
+        Self::parse(id, has_mark, &fs::read(format!("/proc/{id}/stat")).ok()?)
     }
+
+    fn parse(id: u32, has_mark: bool, stat: &[u8]) -> Option<Self> {
+        // Only the numbers behind the name of the program are read, because a name can hold
+        // anything.
+        let end = stat.iter().rposition(|&byte| byte == b')')?;
+        let numbers: Vec<_> = str::from_utf8(&stat[end + 1..])
+            .ok()?
+            .split_whitespace()
+            .collect();
+        let is_gone = *numbers.first()? == "Z";
+        let process = Self {
+            id,
+            parent: numbers.get(1)?.parse().ok()?,
+            started: numbers.get(19)?.parse().ok()?,
+            has_mark,
+        };
+        (!is_gone).then_some(process)
+    }
+}
+
+/// The processes that have the mark, were known, or were started by one of the others, with the
+/// time when each started.
+fn members(seen: &[Process], known: &BTreeMap<u32, u64>) -> BTreeMap<u32, u64> {
+    let mut found = BTreeMap::new();
     loop {
         let before = found.len();
-        for (id, parent, started) in &others {
-            if found.contains_key(parent) {
-                found.insert(*id, *started);
+        for process in seen {
+            let is_known = known.get(&process.id) == Some(&process.started);
+            if process.has_mark || is_known || found.contains_key(&process.parent) {
+                found.insert(process.id, process.started);
             }
         }
         if found.len() == before {
-            return Some(found);
+            return found;
         }
     }
 }
@@ -282,15 +299,47 @@ mod tests {
 
     #[test]
     fn a_job_keeps_the_processes_that_hide_from_it() {
-        let ids = |seen: &str, known: &BTreeMap<u32, u64>| -> Vec<u32> {
-            members(seen, known).unwrap().into_keys().collect()
+        let ids = |seen: &[(u32, u32, u64, bool)], known: &BTreeMap<u32, u64>| {
+            let seen: Vec<_> = seen
+                .iter()
+                .map(|&(id, parent, started, has_mark)| Process {
+                    id,
+                    parent,
+                    started,
+                    has_mark,
+                })
+                .collect();
+            members(&seen, known)
         };
         // 7 has the mark, 8 comes from it and 9 from that one. 1 and 5 belong to somebody else.
-        let seen = "1 0 10 0\n5 0 20 0\n9 8 40 0\n7 0 30 1\n8 7 31 0\n";
-        assert_eq!(ids(seen, &BTreeMap::new()), [7, 8, 9]);
+        let known = ids(
+            &[
+                (1, 0, 10, false),
+                (5, 0, 20, false),
+                (9, 8, 40, false),
+                (7, 0, 30, true),
+                (8, 7, 31, false),
+            ],
+            &BTreeMap::new(),
+        );
+        assert_eq!(known, BTreeMap::from([(7, 30), (8, 31), (9, 40)]));
         // 7 ended, so nothing leads to the others any more, and 9 is another process by now.
-        let known = members(seen, &BTreeMap::new()).unwrap();
-        assert_eq!(ids("1 0 10 0\n8 1 31 0\n9 1 50 0\n", &known), [8]);
-        assert_eq!(members("7 0 1", &known), None);
+        let left = ids(
+            &[(1, 0, 10, false), (8, 1, 31, false), (9, 1, 50, false)],
+            &known,
+        );
+        assert_eq!(left, BTreeMap::from([(8, 31)]));
+    }
+
+    #[test]
+    fn the_name_of_a_program_says_nothing_about_its_process() {
+        let numbers = "7 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4711 0";
+        let read = |text: String| Process::parse(9, false, text.as_bytes());
+        let found = read(format!("9 (a) Z 1 (b) S {numbers}")).unwrap();
+        assert_eq!((found.parent, found.started), (7, 4711));
+        assert_eq!(read(format!("9 (a) Z {numbers}")), None);
+        assert_eq!(read("9 (a) S 7".to_owned()), None);
+        let own = Process::read(std::process::id(), false).unwrap();
+        assert_eq!(own.parent, std::os::unix::process::parent_id());
     }
 }

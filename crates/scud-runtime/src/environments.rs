@@ -1,8 +1,8 @@
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
     ContainerCycle, EnvironmentError, EnvironmentId, EnvironmentState, EnvironmentView, IdMapping,
-    ObservedRoot, RequestId, Retirement, RootGeneration, RootState, SourceId, TargetIdentity,
-    Timestamp, Transition,
+    ObservedRoot, RequestId, Retirement, RootGeneration, RootState, Share, SourceId,
+    TargetIdentity, Timestamp, Transition,
 };
 use scud_store::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot};
 
@@ -24,6 +24,7 @@ pub struct Order {
     pub distribution: SourceId,
     pub release: String,
     pub arch: String,
+    pub shares: Vec<Share>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,7 @@ impl Environments<'_> {
             repositories: approved.repositories.clone(),
             backend: self.runtime.backend(),
             backend_version: version,
+            shares: order.shares.clone(),
         };
         let (lock, allocated) = match self.registry.allocate(&order.place, root)? {
             Allocation::New(lock, transition) => (lock, transition),
@@ -127,8 +129,9 @@ impl Environments<'_> {
             owner: environment.environment_id.as_str(),
             image: &approved.image,
             home: environment.data_volumes.first().map(String::as_str),
+            shares: &root.shares,
         })?;
-        self.runtime.start(&root.root)?;
+        self.runtime.start(&root.root, &root.shares)?;
         progress("Looking at it from inside");
         let (guest, inventory) = guest::observe(self.runtime, &root.root, approved)?;
         self.runtime.stop(&root.root)?;
@@ -312,9 +315,10 @@ pub fn prove(
             owner: CYCLE,
             image: &approved.image,
             home: None,
+            shares: &[],
         })?;
         let mut states = vec![runtime.state(&name)?];
-        runtime.start(&name)?;
+        runtime.start(&name, &[])?;
         states.push(runtime.state(&name)?);
         let count = |file| {
             let text = runtime.run(&name, &["/usr/bin/cat", file])?;

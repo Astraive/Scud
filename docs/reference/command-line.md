@@ -100,7 +100,7 @@ The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and
 
 A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`. The environment prefers the corrections of its release. If a chosen package needs exactly an older library, the plan is blocked with `unsatisfied-dependency`: configure the suite with the corrections, such as `noble-updates`, as a source of its own and choose from that.
 
-A package that changes the kernel, drivers, firmware or the boot loader is no candidate for an environment, because every root uses those of the host. Scud knows the [names](../../crates/scud-core/src/host_part.rs) that the distributions give to such packages, and refuses them before it starts or solves anything.
+A package that changes the kernel, drivers, firmware or the boot loader is no candidate for an environment, because every root uses those of the host. Scud knows the [names](../../crates/scud-core/src/placement.rs) that the distributions give to such packages, and refuses them before it starts or solves anything.
 
 Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
 
@@ -160,16 +160,16 @@ pacman logs the end of a transaction before it runs its last hooks, which for ex
 
 ## Environments of other distributions
 
-An environment is a root of another distribution in a container of the user. Scud can create, look after and remove Ubuntu 24.04 roots in rootless Podman. It can also [run programs](#programs-in-an-environment) and [change packages](#packages-in-an-environment) in them. How this works: [the runtime](../decisions/scud-runtime-001.md), [the way to a root](../decisions/scud-root-003.md) and [the record](../decisions/scud-root-001.md).
+An environment is a root of another distribution in a container of the user. Scud can create, look after and remove roots of Ubuntu 24.04, [Debian 13](../decisions/scud-debian-001.md), [Fedora 45](../decisions/scud-rpm-001.md) and [Kali 2026.4](../decisions/scud-rolling-001.md) in rootless Podman, on x86_64. It can also [run programs](#programs-in-an-environment) and [change packages](#packages-in-an-environment) in them. How this works: [the runtime](../decisions/scud-runtime-001.md), [the way to a root](../decisions/scud-root-003.md) and [the record](../decisions/scud-root-001.md).
 
 | Command | Result |
 | --- | --- |
 | `scud env doctor` | Whether this machine can hold environments, with everything that is missing. It changes no setting. With `--cycle` it also creates a container from an approved image, looks at it and removes it. |
-| `scud env create <name> --distro ubuntu --release 24.04` | A new environment from the approved image. |
+| `scud env create <name> --distro ubuntu --release 24.04` | A new environment from the approved image. The others are `debian` with `13`, `fedora` with `45` and `kali` with `2026.4`. With `--share`, see [below](#what-an-environment-can-reach). |
 | `scud env list` | Every environment and what its root is doing, and with `--json` also its storage and who owns that. |
 | `scud env inspect <environment>` | One environment with all its generations. |
 | `scud env enter <environment>` | A shell in the environment. It needs a terminal. |
-| `scud env rebuild <environment>` | A new root from the approved image as the next generation. `/home` stays, and so does the old root until the environment is removed. |
+| `scud env rebuild <environment>` | A new root from the approved image as the next generation. `/home` stays, and so does the old root until the environment is removed. The new root shares the same directories. With `--private` it shares none. |
 | `scud env rename <environment> <name>` | Another name. The ID stays. |
 | `scud env remove <environment>` | What a removal would take away. With `--yes` it is removed. A root that somebody uses, that runs or that is paused is not. |
 
@@ -180,6 +180,21 @@ An environment is a root of another distribution in a container of the user. Scu
 - `/home` is a Podman volume that Scud never removes together with a root. `scud env list` keeps showing it after a removal; `podman volume rm` deletes it.
 - A command that was killed leaves an environment that is `provisioning` and cannot be used. The next `create`, `rebuild` or `remove` cleans it up.
 - The record is `$XDG_DATA_HOME/scud/environments/registry.json` (`~/.local/share` by default).
+
+### What an environment can reach
+
+By itself, an environment sees nothing of your files. `--share` adds one thing, and [the complete table](../decisions/scud-grant-001.md) says what each one means.
+
+```sh
+scud env create work --distro debian --release 13 --share project=/home/me/app
+```
+
+- This only shows what the environment could reach. With `--yes` it is created with exactly that.
+- The directory is at `/projects/app` in the environment. Programs in it read, change and delete your files there. With `project:ro=<directory>` they only read.
+- `home`, `display`, `sound`, `network` and `devices` are words that Scud knows and refuses with `share-refused`, and so are your whole home, its hidden directories, the places of the running system such as `/run`, and a directory inside of another shared one. Nothing else is shared in their place.
+- If something else is at the place of a shared directory later, such as a symbolic link, the environment does not start, with `share-refused`. Put the directory back, or use `scud env rebuild --private`.
+- `scud env inspect` shows the table at any time.
+- An environment is no virtual machine. Its programs run on the kernel of your machine, as you.
 
 ### Programs in an environment
 
@@ -193,15 +208,18 @@ An environment is a root of another distribution in a container of the user. Scu
 
 ### Packages in an environment
 
-`search`, `info`, `list`, `install`, `remove`, `update` and `sources refresh` do the same with `--env <environment>` as without it, but with the APT and dpkg of that environment. [How they work there](../decisions/scud-root-005.md).
+`search`, `info`, `list`, `install`, `remove`, `update` and `sources refresh` do the same with `--env <environment>` as without it, but with the package manager of that environment: [APT and dpkg](../decisions/scud-root-005.md) in Ubuntu, Debian and Kali, [DNF 5 and RPM](../decisions/scud-rpm-001.md) in Fedora.
 
 - They need no root. The records are in `$XDG_DATA_HOME/scud/operations`, and `scud history` and `scud reconcile` include them.
 - A new environment has no package lists. `scud sources refresh --env <environment>` gets them, in the environment itself.
-- A repository is a suite, such as `noble-updates/jq`.
-- A plan is blocked if a repository is not one of the approved ones or APT is configured to look elsewhere, a package list is not the one that its signed release names, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
+- A repository is a suite, such as `noble-updates/jq`, and in Fedora the ID of the repository, such as `updates/jq`.
+- A preview of an installation or update in Fedora already downloads the packages into the cache of the environment, because DNF cannot store its plan without them. It installs nothing.
+- Fedora's versions have the epoch, as in `vim-minimal=2:9.2.1514-1.fc45`. Without it, that is another version.
+- A kernel, a driver, firmware or a boot loader is refused with `host-only`, because an environment runs on the [kernel of the host](../decisions/scud-grant-001.md#packages-that-belong-to-the-host).
+- A plan is blocked if a repository is not one of the approved ones or the package manager is configured to look elsewhere, a package list is not the one that its release names, Kali's archive has moved on from the approved snapshot, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
 - A removal keeps configuration files and dependencies, and says which.
 - `scud update` never removes a package. It says what it leaves alone.
-- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a`, or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
+- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete and, in Fedora, DNF's last transaction has ended. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a` (in Fedora repeat the change with `dnf5`, after `dnf5 remove --duplicates` if packages are there twice), or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
 
 ### Who asked for a package
 
@@ -218,13 +236,13 @@ A package manager knows only whether somebody asked for a package. Scud also kee
 
 `scud export jq --env work` writes `~/.local/bin/jq-ubuntu-24.04`, which starts exactly that program of exactly that environment. Nothing is exported by itself. [How this works](../decisions/scud-exp-001.md) has its own page.
 
-- **Which program.** The package has to be installed. If it has several commands, the one with its own name is meant, or name one with `--entry`. A package without a command is `no-entry-point`. `--dry-run` shows the result and writes nothing.
+- **Which program.** The package has to be installed. Exports are supported for environments with APT, and not for Fedora yet. If it has several commands, the one with its own name is meant, or name one with `--entry`. A package without a command is `no-entry-point`. `--dry-run` shows the result and writes nothing.
 - **Names.** The name says where the program is from. `--as <name>` gives another one, and one name has one program: a second request for it is refused. A file that Scud did not write is never replaced. A name that hides a command which your shell finds now needs `--override`. This holds for that user only, and `scud unexport` brings the other command back. The ID of a desktop entry in one of the directories of `XDG_DATA_DIRS` is always refused, because the new entry would replace that program in the menu and for its file types.
-- **Starting.** The file calls `scud launch` with its ID and all arguments as they are, and [the rules for programs](#programs-in-an-environment) hold, with a terminal if you have one. The program starts in `/home` of the environment and sees no file of the host. Scud looks up the record each time. If the environment, the package or the program is gone, or the environment needs repair, nothing starts, the message says why, and the exit code is 125. Another program of the same name is never taken instead.
+- **Starting.** The file calls `scud launch` with its ID and all arguments as they are, and [the rules for programs](#programs-in-an-environment) hold, with a terminal if you have one. The program starts in `/home` of the environment and sees no file of the host but those in a [directory that you share](#what-an-environment-can-reach). Scud looks up the record each time. If the environment, the package or the program is gone, or the environment needs repair, nothing starts, the message says why, and the exit code is 125. Another program of the same name is never taken instead.
 - **After changes.** An update or a rebuild keeps the export as long as the package has that program. `scud remove` and `scud env remove` retire the exports they affect. A failed removal keeps them.
 - **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed, or replaced with a link or a directory, stays as it is, here and when its export is retired. The result then names it.
 - **Together with an installation.** `scud install <package> --export` (and `--as <name>`) exports afterwards. If the name is not free, the package stays, the export waits as `pending` and the result is `partial`. `scud export <package> --as <other name>` finishes it without another installation.
-- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but the program sees no file of this machine, so an editor finds an empty file.
+- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but the program finds only files that are in a shared directory, and there under another path.
 - **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since. An entry that is gone never comes back as a default. If `mimeapps.list` is a link, the file behind it is changed.
 
 The files belong to you: `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_DATA_HOME/icons/hicolor`. The record is `$XDG_DATA_HOME/scud/exports`.
@@ -279,7 +297,6 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `insufficient-evidence` | There was no match, but a source could not say whether it has the package. |
 | `version-incomparable` | A version without a source, over several package systems. |
 | `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
-| `host-only-package` | The package is about the kernel, drivers, firmware or boot loader, which an environment does not have. |
 | `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
 | `environment-required` | The package needs an environment of its distribution, and there is none. |
 | `application-no-package` | The name is an application. The message names its packages. |
@@ -300,6 +317,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `storage-already-owned` | The record gives one storage item to two environments. |
 | `request-already-used` | The request ID was used for something else, or that request failed. |
 | `image-not-approved` | There is no approved image for this distribution, release and architecture. |
+| `share-refused` | A share cannot be given as it was asked for. The message has every reason. Nothing was created. |
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
@@ -322,6 +340,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
 | `stale-plan` | The approved plan is not the current one. The message names what changed, and the payload has the current plan. |
+| `host-only` | The package is a kernel, a driver, firmware or a part of the boot process. Those belong to the host. |
 | `plan-blocked` | Something in the plan has to be settled first. |
 | `not-approved` | The answer was no, or nobody could be asked. |
 | `not-applied` | pacman reported a success, but nothing changed. |

@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 
+from distributions import check_distributions
 from exports import check_exports
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
@@ -76,6 +77,7 @@ def main():
         expect(done.returncode == 0, "all of them pass")
         check(lab, "virtual-machine", "kvm")
         check_packages(lab)
+        check_distributions(lab)
         # The lists of the host's pacman are the pinned ones, fetched with its update.
         check_routing(lab, native=True)
         check_exports(lab, native=True)

@@ -6,7 +6,7 @@
 
 A Debian package has no signature of its own, and Scud does not claim one. The chain is:
 
-1. `gpgv` accepts the signature of `InRelease` with the keyring that was approved for the repository.
+1. `gpgv`, or `sqv` in Debian and Kali, accepts the signature of `InRelease` with the keyring that was approved for the repository, and the signed text names the suite.
 2. The signed text names the digest of every package list. Scud measures the lists that APT has and compares them. An old list, a changed one and a missing one block the plan.
 3. The package list names the digest of the file. It is part of the plan.
 4. Scud measures the file that was downloaded.
@@ -47,7 +47,7 @@ The last look is why Scud does not talk to APT as it talks to pacman: APT has a 
 
 ## Limits
 
-- Ubuntu 24.04 on x86_64, as for the root itself.
+- Ubuntu 24.04, [Debian 13](scud-debian-001.md) and [Kali 2026.4](scud-rolling-001.md) on x86_64, as for the root itself.
 - One architecture. A root with the same package for two architectures is refused.
 - Installed sizes, services and restarts are reported as unknown. A container of Scud starts no services.
 - Each command starts and stops the root if nobody else uses it, which takes about a second.

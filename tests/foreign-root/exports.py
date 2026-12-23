@@ -401,7 +401,7 @@ def host_parts(host):
     for package in ("linux-image-generic", "grub-pc"):
         refused = host.scud(f"install {package} --env work --dry-run")
         state = host.lab.scud("list")["payload"]["observed"]
-        expect(refused["codes"] == ["host-only-package"] and {one["state"] for one in state} == {"stopped"},
+        expect(refused["codes"] == ["host-only"] and {one["state"] for one in state} == {"stopped"},
                f"{package} is refused, and no root was started for that")
     plan = host.scud("install jq --env work --dry-run")
     expect(plan["status"] == "success", "an ordinary program is planned")

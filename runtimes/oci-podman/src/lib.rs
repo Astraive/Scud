@@ -7,11 +7,12 @@
 //!
 //! The user's `containers.conf` can give every container devices, capabilities or the user's own
 //! environment. So Scud's containers do not see that file, and each one is checked from outside
-//! when it is created and from inside when it is started.
+//! when it is created, and what its first process really has when it is started.
 
 mod command;
 mod exposure;
 mod probe;
+mod sources;
 mod storage;
 
 use std::{
@@ -21,7 +22,7 @@ use std::{
     process::{Child, Stdio},
 };
 
-use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
+use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport, Share};
 use scud_runtime::{Container, Finished, Program, Runtime, Streams};
 use serde::{Deserialize, de::IgnoredAny};
 
@@ -95,6 +96,8 @@ struct Labelled {
 #[serde(rename_all = "PascalCase")]
 struct State {
     status: String,
+    /// The number that its first process has on this machine, or 0.
+    pid: u32,
 }
 
 #[derive(Deserialize)]
@@ -102,7 +105,10 @@ struct State {
 struct Mount {
     r#type: String,
     name: Option<String>,
+    source: String,
     destination: String,
+    #[serde(rename = "RW")]
+    writable: bool,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +218,18 @@ fn exec_arguments(name: &str, program: &Program, options: &[&str]) -> Vec<String
     arguments
 }
 
+/// One directory, with nothing that is mounted below it later on either side.
+fn mount(share: &Share) -> String {
+    let Share {
+        source,
+        target,
+        read_only,
+    } = share;
+    format!(
+        "--mount=type=bind,source={source},target={target},bind-propagation=private,ro={read_only}"
+    )
+}
+
 fn not_ours(name: &str) -> EnvironmentError {
     EnvironmentError::Runtime(format!("{name} exists, but Scud did not make it for this"))
 }
@@ -300,6 +318,8 @@ impl Runtime for Podman {
             "--workdir=/",
         ];
         arguments.extend(volume.iter().flat_map(|volume| ["--volume", volume]));
+        let shares: Vec<_> = container.shares.iter().map(mount).collect();
+        arguments.extend(shares.iter().map(String::as_str));
         arguments.extend([image.as_str(), "infinity"]);
         self.podman(arguments)?.success()?;
 
@@ -316,10 +336,18 @@ impl Runtime for Podman {
         Ok(found.id)
     }
 
-    fn start(&self, name: &str) -> Result<()> {
+    fn start(&self, name: &str, shares: &[Share]) -> Result<()> {
+        // Podman follows symbolic links again at every start.
+        let sources = sources::Sources::open(shares)?;
         self.podman(["start", name])?.success()?;
-        let checked = exposure::from_inside(|command| self.run(name, command));
-        let checked = checked.and_then(exposure::refuse);
+        let checked = self.container(name).and_then(|found| {
+            let pid = found.map(|found| found.state.pid);
+            let pid = pid.filter(|pid| *pid != 0).ok_or_else(|| {
+                EnvironmentError::Runtime(format!("{name} stopped right after its start"))
+            })?;
+            exposure::refuse(exposure::of_process(pid, shares)?)?;
+            sources.compare(pid)
+        });
         if checked.is_err() {
             // What was found matters more than a stop that fails.
             let _ = self.stop(name);
@@ -332,13 +360,7 @@ impl Runtime for Podman {
     }
 
     fn execute(&self, name: &str, program: &Program) -> Result<Finished> {
-        let options: &[&str] = if program.sees_all {
-            &["--privileged"]
-        } else {
-            &[]
-        };
-        self.podman(exec_arguments(name, program, options))?
-            .finished()
+        self.podman(exec_arguments(name, program, &[]))?.finished()
     }
 
     fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child> {
@@ -371,6 +393,46 @@ impl Runtime for Podman {
                 }
             })
             .collect()
+    }
+
+    fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>> {
+        let text = self.podman(["top", name, "hpid", "state"])?.success()?;
+        let numbers = text.lines().skip(1).filter_map(|line| {
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next()) {
+                // Podman has no number for one that ended and that nobody waited for.
+                (Some("?"), Some("Z")) => None,
+                (number, _) => Some(number.unwrap_or_default().parse()),
+            }
+        });
+        let numbers: Vec<u32> = numbers
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| {
+                EnvironmentError::Runtime("its list of processes is not understood".to_owned())
+            })?;
+        // The variables of another user of the root can only be read in the root's user namespace.
+        // This `grep` is the one of the machine.
+        let file = |number: &u32| format!("/proc/{number}/environ");
+        let fixed = "unshare /usr/bin/grep --files-with-matches --no-messages --null-data";
+        let fixed = fixed
+            .split(' ')
+            .chain(["--line-regexp", "--fixed-strings", "--", variable]);
+        let files = numbers.iter().map(file);
+        let found = self
+            .podman(fixed.map(str::to_owned).chain(files))?
+            .finished()?;
+        if found.code > 2 {
+            return Err(EnvironmentError::Runtime(found.stderr));
+        }
+        Ok(numbers
+            .iter()
+            .map(|number| {
+                (
+                    *number,
+                    found.stdout.lines().any(|line| line == file(number)),
+                )
+            })
+            .collect())
     }
 
     fn state(&self, name: &str) -> Result<String> {

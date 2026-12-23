@@ -542,7 +542,7 @@ fn a_part_of_the_machine_goes_into_no_root() {
         "install ubuntu:linux-image-generic",
     ] {
         let refused = shell.json(line);
-        assert_eq!(codes(&refused), ["host-only-package"], "{line}");
+        assert_eq!(codes(&refused), ["host-only"], "{line}");
         assert_eq!(refused["target"]["environmentId"], "work");
     }
     // What is installed was looked up for the candidate, and nothing was solved.

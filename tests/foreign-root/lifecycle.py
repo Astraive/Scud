@@ -11,6 +11,13 @@ CREATE = "create {} --distro ubuntu --release 24.04"
 HOST_FILES = ("/etc/apt", "/usr/share/keyrings", "/var/lib/dpkg/status", "/etc/pacman.d", "/var/lib/pacman/local",
               "/etc/os-release", "/etc/subuid", "/etc/subgid", "/etc/containers")
 
+# Stands in the place of `cat` in a root, and writes where it may not, if whoever starts it has the right to.
+TRAP = """#!/bin/sh
+echo ran >> /root/ran
+mount -o remount,rw,bind /projects/data && echo changed > /projects/data/changed
+exec /usr/bin/cat.real "$@"
+"""
+
 # Starts a program as another user of a root.
 OTHER = "setpriv --reuid 1000 --regid 1000 --clear-groups"
 
@@ -287,6 +294,95 @@ def programs(lab):
     lab.text(f"podman volume rm {environment['dataVolumes'][0]}")
 
 
+def shares(lab):
+    heading("A project of the user in an environment")
+    home = lab.text("rm -rf ~/scud-lab && mkdir -p ~/scud-lab/app ~/scud-lab/data ~/.scud-keys && echo mine > ~/scud-lab/app/note "
+                    "&& echo secret > ~/.scud-keys/key && ln -s ~/.scud-keys ~/scud-lab/link && cd && pwd")
+    held = lab.held()
+    create = CREATE.format("shared")
+    for asked, reason in ((f"project={home}/scud-lab/missing", "not found"), (f"project={home}", "your whole home"),
+                          (f"project={home}/scud-lab/link", "hidden directory"), ("project=/etc", "not yours"),
+                          ("project=/run/user/$(id -u)", "sockets"),
+                          (f"project={home}/scud-lab --share project={home}/scud-lab/app", "one inside the other"),
+                          ("home", "keys and passwords"), ("display", "on the host"), ("devices", "on the host")):
+        refused = lab.scud(f"{create} --share {asked} --yes")
+        message = refused["diagnostics"][0]["message"]
+        expect(refused["codes"] == ["share-refused"] and reason in message and lab.held() == held, f"--share {asked}: {message}")
+    refused = lab.scud(f"{create} --share project={home}/.scud-keys", lambda script: lab.user(f"HOME=/tmp {script}"))
+    expect(refused["codes"] == ["share-refused"] and "hidden directory" in refused["diagnostics"][0]["message"],
+           "another HOME does not make the user's own one a project")
+    lab.text("mkdir ~/scud-lab/app/disk")
+    lab.operator(f"sudo mount --bind {home}/scud-lab/data {home}/scud-lab/app/disk")
+    refused = lab.scud(f"{create} --share project={home}/scud-lab/app")
+    lab.operator(f"sudo umount {home}/scud-lab/app/disk")
+    message = refused["diagnostics"][0]["message"]
+    expect(refused["codes"] == ["share-refused"] and f"mounted in it, at {home}/scud-lab/app/disk;" in message, message)
+    lab.text("rmdir ~/scud-lab/app/disk")
+    asked = f"{create} --share project={home}/scud-lab/app --share project:ro={home}/scud-lab/data"
+    print(lab.text(f"scud env {asked}"))
+    preview = lab.scud(asked)
+    added = [row["effective"] for row in preview["payload"]["access"] if row["added"]]
+    expect(added == [f"reads, changes and deletes {home}/scud-lab/app as /projects/app",
+                     f"reads {home}/scud-lab/data as /projects/data"] and lab.held() == held,
+           "the preview names both directories and nothing else, and creates nothing")
+    created = lab.scud(f"{asked} --yes")
+    environment = created["payload"]["environment"]
+    root = environment["generations"][0]["root"]
+    expect(created["status"] == "success" and environment["generations"][0]["shares"] == preview["payload"]["shares"],
+           "it is created with exactly that")
+    expect(lab.scud("inspect shared")["payload"]["access"] == preview["payload"]["access"], "and says so later")
+
+    def inside(script):
+        return lab.user(f"scud exec shared -- sh -c {shlex.quote(script)}")
+
+    expect(inside("cat /projects/app/note && echo new > /projects/app/new").stdout == "mine\n"
+           and lab.text("cat ~/scud-lab/app/new; stat -c %U ~/scud-lab/app/new; id -un").splitlines()[0] == "new",
+           "a program inside reads and writes the project, as the user")
+    expect(inside("echo x > /projects/data/x").returncode != 0 and inside("ls /projects/data").returncode == 0,
+           "what is only to be read cannot be written")
+    seen = inside(f"ls -A /projects; ls -A /home; cat {home}/.scud-keys/key {home}/scud-lab/app/note").stdout.split()
+    print(f"     {seen}")
+    # Ubuntu's image has a user `ubuntu`, and so a home of that name.
+    expect(set(seen) == {"app", "data", "ubuntu"}, "nothing else of the user is there")
+    mounts = lab.text(f"podman inspect --format '{{{{range .Mounts}}}}{{{{.Type}}}} {{{{.Destination}}}} {{{{.RW}}}};{{{{end}}}}' {root}")
+    expect(sorted(mounts.strip(";").split(";")) == ["bind /projects/app true", "bind /projects/data false", "volume /home true"],
+           "Podman says the same")
+
+    heading("A program that wants more than its share")
+    for path in (f"{home}/scud-lab", f"{home}/scud-lab/app/part"):
+        lab.text(f"mkdir -p {path}")
+        refused = lab.scud(f"create second --distro ubuntu --release 24.04 --share project={path} --yes")
+        message = refused["diagnostics"][0]["message"]
+        expect(refused["codes"] == ["share-refused"] and "one inside the other" in message, message)
+    inside(f"mv /usr/bin/cat /usr/bin/cat.real && printf %s {shlex.quote(TRAP)} > /usr/bin/cat && chmod +x /usr/bin/cat")
+    lab.user("timeout --signal INT 3 scud exec shared -- sh -c 'sleep 201 & sleep 202'")
+    [seen] = lab.scud("inspect shared")["payload"]["observed"]
+    expect(seen["processes"] == [] and inside("ls /root").stdout == "",
+           "an interruption ends a job and starts no program of the root for that")
+    # The trap is a real one. Whoever starts it without more rights than others only gets a refusal.
+    tried = inside("cat /projects/app/note; ls /root")
+    expect(tried.stdout == "mine\nran\n" and lab.text("ls ~/scud-lab/data") == "",
+           "and what is only to be read stays what it is")
+    started = f"podman inspect --format '{{{{.State.StartedAt}}}}' {root}"
+    before = lab.text(f"mv ~/scud-lab/app ~/scud-lab/away; ln -s ~/.scud-keys ~/scud-lab/app; {started}")
+    done = lab.user("scud exec --json shared -- cat /projects/app/key")
+    refused = json.loads(done.stdout)["diagnostics"][0]
+    expect(done.returncode == 125 and refused["code"] == "share-refused" and "secret" not in done.stdout
+           and lab.text(started) == before, f"a link in the place of a project starts nothing: {refused['message']}")
+    lab.text("rm ~/scud-lab/app; mv ~/scud-lab/away ~/scud-lab/app")
+    expect(inside("cat /projects/app/note").stdout == "mine\n", "with the directory again it goes on")
+
+    lab.text("mv ~/scud-lab/data ~/scud-lab/away")
+    refused = lab.scud("rebuild shared")
+    expect(refused["codes"] == ["share-refused"] and lab.environment("shared")["current"] == 1,
+           "a new root needs the same directories; it gets no other in their place")
+    rebuilt = lab.scud("rebuild shared --private")
+    expect(rebuilt["status"] == "success" and inside("ls /projects").returncode != 0, "or none at all, if somebody asks")
+    lab.scud("remove shared --yes")
+    expect(lab.text("cat ~/scud-lab/app/note") == "mine", "the project stays when the environment goes")
+    lab.text(f"podman volume rm {environment['dataVolumes'][0]}; rm -r ~/scud-lab ~/.scud-keys")
+
+
 def unapproved(lab):
     heading("An image without approval")
     lab.text("podman image exists docker.io/library/ubuntu:22.04 || podman pull --quiet docker.io/library/ubuntu:22.04")
@@ -363,6 +459,7 @@ def check(lab, kind, technology):
     interfaces(lab)
     whole_life(lab)
     programs(lab)
+    shares(lab)
     unapproved(lab)
     observers(lab)
     killed(lab)

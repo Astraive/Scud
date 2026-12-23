@@ -10,9 +10,11 @@
 - Added `scud sources refresh` and `scud update`. An update is one plan for the whole system, from package lists that are kept apart from pacman's until pacman makes the update. A part of an update is always refused.
 - Added `scud exec` and `scud env enter`, which run programs in an environment with their own streams, exit code and signals. The root runs only as long as somebody uses it.
 - Added packages in environments: with `--env`, the package commands use the environment's own APT and dpkg, apply exactly the plan that was shown, and never touch the host's packages.
+- Added Debian 13, Fedora 45 and Kali 2026.4 environments. Each uses only its own distribution's repositories and keys. Fedora's packages are changed through its own DNF 5 and RPM.
+- Added `scud env create --share project=<directory>`. It first shows everything that the environment could reach. A whole home, a display, sound and devices are refused.
+- Kernels, drivers, firmware and boot loaders are refused in environments, because they belong to the host.
 - Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, installs a chosen package with the package manager of the environment that has its distribution, and shows what is missing if there is none.
 - Added a record of who asked for a package. `scud why` shows every request and everything else that keeps a package, and `scud release` takes one request back without removing anything.
 - Added `scud export`, which makes a command or a menu entry on the host for one program of one environment. It never replaces a file, a command or a menu entry of somebody else, and never starts another program than the recorded one. `scud exports` shows what is wrong with each, and removing the package or the environment removes them.
-- Refused kernels, drivers, firmware and boot loaders in environments, before anything is started.
 
 No software releases have shipped.
