@@ -218,3 +218,35 @@ fn an_edited_entry_is_reported_and_stays() {
     // The icon was as Scud wrote it, and nobody else had it.
     assert_eq!(files(&shell).len(), 1);
 }
+
+/// The same request again takes over what the package has changed, but no edited file.
+#[test]
+fn an_export_can_be_made_again() {
+    let shell = shell();
+    let before = export(&shell, "work");
+    let name = before["name"].as_str().unwrap();
+    let changed = ENTRY.replace("Name=Viewer", "Name=Better");
+    shell.world().offer("viewer", viewer(changed, Some(png(2))));
+    *shell.world().version.write().unwrap() = "2.0-1".to_owned();
+    shell.change("update --env work");
+    let line = "export viewer --desktop --env work";
+    let made = shell.ask(line);
+    let change = &made["payload"]["change"];
+    assert_eq!(
+        (&change["effect"], &change["export"]["id"]),
+        (&json!("updated"), &before["id"])
+    );
+    let written = files(&shell);
+    assert_eq!(written.len(), 2, "one entry and the new icon");
+    let entry = shell.places().applications.join(format!("{name}.desktop"));
+    let text = String::from_utf8(written[&entry].clone()).unwrap();
+    assert!(text.contains("Name=Better"), "{text}");
+    assert_eq!(findings(&shell, name), []);
+
+    // One name is one export, whatever kind it is.
+    let taken = shell.ask(&format!("export viewer --env work --as {name}"));
+    assert_eq!(code(&taken), "export-name-taken");
+    fs::write(&entry, "my own").unwrap();
+    assert_eq!(code(&shell.ask(line)), "export-file-exists");
+    assert_eq!(fs::read_to_string(&entry).unwrap(), "my own");
+}
