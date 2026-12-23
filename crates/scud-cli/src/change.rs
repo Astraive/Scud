@@ -2,15 +2,15 @@
 //! look at the result, in that order.
 
 use std::{
-    thread,
+    iter, thread,
     time::{Duration, Instant},
 };
 
 use scud_core::{
     Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest, Completion,
     Component, Diagnostic, Digest, Domain, Ending, Envelope, Error, InstalledPackage,
-    NotAuthorized, Operation, Outcome, OutcomeState, PackageSelector, Payload, Plan, PlanId,
-    Receipt, Retry, Router, Severity, Status, Timestamp,
+    NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageSelector, Payload, Plan, PlanId,
+    Receipt, Retry, Router, Severity, Status, TargetIdentity, Timestamp,
 };
 use scud_store::{Entry, Journal, StoreError};
 
@@ -34,8 +34,33 @@ pub struct ChangeOptions {
     wait: u16,
 }
 
-pub fn journal(context: &Context) -> Journal {
-    Journal::new(&context.operations, VERSION)
+/// Where the operations of one owner are recorded, and whether this user may write there.
+pub struct Records {
+    pub journal: Journal,
+    is_writable: bool,
+}
+
+/// The records of the machine, and those of the user's own environments.
+pub fn records(context: &Context) -> Vec<Records> {
+    let system = Records {
+        journal: Journal::new(&context.operations, VERSION),
+        is_writable: context.actor_uid == 0,
+    };
+    let own = context.foreign.as_ref().map(|foreign| Records {
+        journal: Journal::new(&foreign.user_operations, VERSION),
+        is_writable: true,
+    });
+    iter::once(system).chain(own).collect()
+}
+
+/// The records that an operation in this environment belongs to.
+fn records_of(target: &TargetIdentity, context: &Context) -> Records {
+    let mut all = records(context);
+    match target.owner {
+        // Only a frontend with foreign environments can have such a target.
+        Owner::User { .. } if all.len() > 1 => all.remove(1),
+        _ => all.remove(0),
+    }
 }
 
 pub fn run(
@@ -54,6 +79,7 @@ pub fn run(
     let plan = patiently(until, progress, |progress| {
         router.prepare(change, package, progress)
     })?;
+    let plan_target = plan.target.clone();
     let target = Some(plan.target.clone());
     let failed = |cause: Cause| Error {
         target: target.clone().map(Box::new),
@@ -67,8 +93,11 @@ pub fn run(
     let is_root = context.actor_uid == 0;
     if plan.proposal.nothing_to_do {
         let mut receipt = unchanged(plan, now());
-        if may_apply && is_root {
-            let journal = journal(context);
+        let Records {
+            journal,
+            is_writable,
+        } = records_of(&plan_target, context);
+        if may_apply && is_writable {
             let writer = journal.lock(until).map_err(unusable)?;
             let id = writer.new_id(&receipt.started_at);
             receipt.operation_id = Some(id.clone());
@@ -119,7 +148,7 @@ pub fn run(
         approved_at: now(),
     };
 
-    let journal = journal(context);
+    let journal = records_of(&plan_target, context).journal;
     let writer = journal.lock(until).map_err(unusable)?;
     if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
         return Err(failed(Cause::Unresolved(open.0)));
@@ -207,11 +236,13 @@ pub fn run(
 pub fn refresh(router: &Router, context: &Context, progress: Progress) -> Result<Envelope, Error> {
     let operation = Operation::Refresh;
     let failed = |cause| Error::new(cause, Some(operation));
-    if context.actor_uid != 0 {
+    let target = router.target(operation)?;
+    let records = records_of(&target, context);
+    if !records.is_writable {
         return Err(failed(Cause::RootRequired));
     }
-    let journal = journal(context);
-    let _writer = journal
+    let _writer = records
+        .journal
         .lock(Instant::now() + Duration::from_secs(DEFAULT_WAIT.into()))
         .map_err(|error| failed(journal_cause(&error)))?;
     let answer = router.refresh(progress)?;
@@ -231,42 +262,52 @@ pub fn reconcile(
     let operation = Operation::Reconcile;
     let failed = |cause| Error::new(cause, Some(operation));
     let unusable = |error: StoreError| failed(journal_cause(&error));
-    let journal = journal(context);
-    if unresolved(&journal).map_err(unusable)?.is_empty() {
-        let operations = Vec::new();
+    let mut open = Vec::new();
+    for records in records(context) {
+        if !unresolved(&records.journal).map_err(unusable)?.is_empty() {
+            open.push(records);
+        }
+    }
+    // What this user may settle does not wait for the rest.
+    let refused = open.iter().any(|records| !records.is_writable);
+    open.retain(|records| records.is_writable);
+    if refused && open.is_empty() {
+        return Err(failed(Cause::RootRequired));
+    }
+    let deadline = Instant::now() + Duration::from_secs(DEFAULT_WAIT.into());
+    let mut operations = Vec::new();
+    let mut repairs = Vec::new();
+    for Records { journal, .. } in &open {
+        let writer = journal.lock(deadline).map_err(unusable)?;
+        for (id, mut entry) in unresolved(journal).map_err(unusable)? {
+            let packages = router.observe(&entry.receipt.plan, progress)?;
+            let ending = match &entry.receipt.completion {
+                Some(completion) => reported(completion),
+                None => router.ending(&entry.receipt.plan, &id)?,
+            };
+            entry.receipt.outcome = Some(outcome(
+                &entry,
+                &packages,
+                &ending,
+                Timestamp::from((context.now)()),
+            ));
+            writer.write(&id, &entry).map_err(unusable)?;
+            repairs.extend(not_as_planned(&entry.receipt).filter(|_| {
+                entry
+                    .receipt
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.state == OutcomeState::NeedsRepair)
+            }));
+            operations.push(entry.receipt);
+        }
+    }
+    router.settle(progress)?;
+    if operations.is_empty() {
         return Ok(Envelope {
             status: Status::Unchanged,
             ..Envelope::success(operation, None, Payload::History { operations })
         });
-    }
-    if context.actor_uid != 0 {
-        return Err(failed(Cause::RootRequired));
-    }
-    let deadline = Instant::now() + Duration::from_secs(DEFAULT_WAIT.into());
-    let writer = journal.lock(deadline).map_err(unusable)?;
-    let mut operations = Vec::new();
-    let mut repairs = Vec::new();
-    for (id, mut entry) in unresolved(&journal).map_err(unusable)? {
-        let packages = router.observe(&entry.receipt.plan, progress)?;
-        let ending = match &entry.receipt.completion {
-            Some(completion) => reported(completion),
-            None => router.ending(&entry.receipt.plan, &id)?,
-        };
-        entry.receipt.outcome = Some(outcome(
-            &entry,
-            &packages,
-            &ending,
-            Timestamp::from((context.now)()),
-        ));
-        writer.write(&id, &entry).map_err(unusable)?;
-        repairs.extend(not_as_planned(&entry.receipt).filter(|_| {
-            entry
-                .receipt
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.state == OutcomeState::NeedsRepair)
-        }));
-        operations.push(entry.receipt);
     }
     let mut envelope = match repairs.first() {
         Some(_) => Envelope {
@@ -285,9 +326,12 @@ pub fn reconcile(
 pub fn history(id: Option<&str>, context: &Context) -> Result<Envelope, Error> {
     let operation = Operation::History;
     let failed = |cause| Error::new(cause, Some(operation));
-    let entries = journal(context)
-        .entries()
-        .map_err(|error| failed(Cause::Journal(error.to_string())))?;
+    let mut entries = Vec::new();
+    for Records { journal, .. } in records(context) {
+        let own = journal.entries();
+        entries.extend(own.map_err(|error| failed(Cause::Journal(error.to_string())))?);
+    }
+    entries.sort_by(|one, other| one.receipt.started_at.cmp(&other.receipt.started_at));
     let operations: Vec<_> = entries
         .into_iter()
         .map(|entry| entry.receipt)

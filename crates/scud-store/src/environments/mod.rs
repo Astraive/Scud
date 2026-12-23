@@ -7,5 +7,7 @@
 mod registry;
 mod snapshot;
 
-pub use registry::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Staging};
+pub use registry::{
+    Allocation, EnvironmentRegistry, Lease, NewRoot, Place, RootLock, Staging, Unused,
+};
 pub use snapshot::{Snapshot, resolve};

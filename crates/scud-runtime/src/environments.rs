@@ -1,7 +1,8 @@
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
     ContainerCycle, EnvironmentError, EnvironmentId, EnvironmentState, EnvironmentView, IdMapping,
-    RequestId, Retirement, SourceId, TargetIdentity, Timestamp, Transition,
+    ObservedRoot, RequestId, Retirement, RootGeneration, RootState, SourceId, TargetIdentity,
+    Timestamp, Transition,
 };
 use scud_store::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot};
 
@@ -222,7 +223,10 @@ impl Environments<'_> {
             environment: id.clone(),
             state: EnvironmentState::Running,
         };
+        // Nobody can start to use a root through Scud until all of them are gone.
+        let mut unused = Vec::new();
         for root in &self.registry.read()?.retirement(id)?.roots {
+            unused.push(self.registry.unused(root)?.ok_or_else(refused)?);
             if in_use(root)? {
                 return Err(refused());
             }
@@ -248,6 +252,37 @@ impl Environments<'_> {
         })
     }
 
+    /// What the runtime says about these roots. It starts none, and a runtime that does not answer
+    /// only makes their state unknown.
+    pub fn observe<'r>(
+        &self,
+        roots: impl IntoIterator<Item = (&'r EnvironmentId, &'r RootGeneration)>,
+    ) -> Vec<ObservedRoot> {
+        roots
+            .into_iter()
+            .map(|(id, root)| {
+                let state = match self.runtime.state(&root.root).as_deref() {
+                    Ok("absent") => RootState::Missing,
+                    Ok("created" | "stopped" | "exited") => RootState::Stopped,
+                    Ok("running") => RootState::Running,
+                    Ok("paused") => RootState::Paused,
+                    _ => RootState::Unknown,
+                };
+                ObservedRoot {
+                    environment_id: id.clone(),
+                    generation: root.generation,
+                    root: root.root.clone(),
+                    state,
+                    processes: match state {
+                        RootState::Missing | RootState::Stopped => Some(Vec::new()),
+                        RootState::Running => self.runtime.processes(&root.root).ok(),
+                        RootState::Paused | RootState::Unknown => None,
+                    },
+                }
+            })
+            .collect()
+    }
+
     fn view(&self, id: &EnvironmentId) -> Result<EnvironmentView> {
         let snapshot: Snapshot = self.registry.read()?;
         scud_store::resolve(&[snapshot], id.as_str(), None)
@@ -265,11 +300,7 @@ pub fn prove(
     approved: &ApprovedImage,
     progress: &mut dyn FnMut(&str),
 ) -> Result<ContainerCycle> {
-    let mut bytes = [0; 8];
-    getrandom(&mut bytes, GetRandomFlags::empty())
-        .map_err(|error| EnvironmentError::Runtime(error.to_string()))?;
-    let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    let name = format!("scud-cycle-{digits}");
+    let name = format!("scud-cycle-{}", random_digits()?);
     for old in runtime.abandoned(CYCLE)? {
         progress(&format!("Removing {old}, which an earlier check left"));
         runtime.discard(&old, CYCLE)?;
@@ -313,6 +344,14 @@ pub fn prove(
         Some("absent") => Ok(cycle),
         _ => Err(EnvironmentError::Runtime(format!("{name} is still there"))),
     }
+}
+
+/// Sixteen digits that nobody else has.
+pub(crate) fn random_digits() -> Result<String> {
+    let mut bytes = [0; 8];
+    getrandom(&mut bytes, GetRandomFlags::empty())
+        .map_err(|error| EnvironmentError::Runtime(error.to_string()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// How many IDs a `uid_map` or `gid_map` covers.
