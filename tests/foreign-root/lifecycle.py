@@ -251,7 +251,9 @@ def programs(lab):
              " comm 2> /dev/null | grep -c sleep | grep -q 2; do sleep 0.1; done")
     expect(observed() == ("running", ["sleep"]), "one job runs")
     for sent, script, most in (("INT", "sleep 201 & sleep 202", 9), ("TERM", "sleep 201 & sleep 202", 9),
-                               ("INT", 'trap "" INT TERM; sleep 201; sleep 202', 20)):
+                               ("INT", 'trap "" INT TERM; sleep 201; sleep 202', 20),
+                               # Only Scud gets this one. The others also reach Podman, as from a terminal.
+                               ("TERM --foreground", 'trap "" INT TERM; sleep 201; sleep 202', 20)):
         begun = time.monotonic()
         lab.user(f"timeout --signal {sent} 3 scud exec tools -- sh -c '{script}'")
         took = time.monotonic() - begun - 3

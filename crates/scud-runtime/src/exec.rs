@@ -94,19 +94,19 @@ impl Environments<'_> {
         let handle = signals.handle();
         let (status, forwarded) = thread::scope(|scope| {
             let forwarder = scope.spawn(|| {
-                let mut first = None;
-                for signal in signals.forever() {
-                    first.get_or_insert(signal);
-                    // The program may only be about to start.
-                    let sent = Instant::now();
-                    while processes.signal(&signal.to_string()) == Some(0)
-                        && !handle.is_closed()
-                        && sent.elapsed() < GRACE
-                    {
-                        thread::sleep(Duration::from_millis(100));
-                    }
+                let signal = signals.forever().next()?;
+                // The program may only be about to start.
+                let sent = Instant::now();
+                while processes.signal(&signal.to_string()) == Some(0)
+                    && !handle.is_closed()
+                    && sent.elapsed() < GRACE
+                {
+                    thread::sleep(Duration::from_millis(100));
                 }
-                first
+                // The runtime's client may go on until the program does, so this cannot wait for
+                // it. More signals than the first one change nothing.
+                processes.end();
+                Some(signal)
             });
             let status = child.wait();
             handle.close();
@@ -115,10 +115,8 @@ impl Environments<'_> {
         let status = status.map_err(failed)?;
         // The terminal sends an interruption to the runtime's client too. It ends then, and the
         // program inside does not.
-        if let Some(signal) = forwarded.or(status.signal()) {
-            if forwarded.is_none() {
-                processes.signal(&signal.to_string());
-            }
+        if let Some(signal) = status.signal().filter(|_| forwarded.is_none()) {
+            processes.signal(&signal.to_string());
             processes.end();
         }
         Ok(match (status.code(), status.signal()) {
