@@ -124,7 +124,8 @@ impl Release {
     }
 }
 
-/// `Thu, 25 Apr 2024 15:10:33 UTC`. Debian leaves out the zero of a day with one digit.
+/// `Thu, 25 Apr 2024 15:10:33 UTC`. Debian leaves out the zero of a day with one digit, and Ubuntu
+/// the one of an hour.
 fn date(text: &str) -> Option<Timestamp> {
     let words: Vec<_> = text.split_whitespace().collect();
     let [weekday, day, month, year, time, zone] = words.as_slice() else {
@@ -133,7 +134,7 @@ fn date(text: &str) -> Option<Timestamp> {
     if !matches!(*zone, "UTC" | "GMT" | "+0000") {
         return None;
     }
-    let text = format!("{weekday} {day:0>2} {month} {year} {time} GMT");
+    let text = format!("{weekday} {day:0>2} {month} {year} {time:0>8} GMT");
     httpdate::parse_http_date(&text)
         .ok()
         .map(|time: SystemTime| time.into())
@@ -200,4 +201,27 @@ fn record(block: &str, arch: &str) -> Option<Record> {
         installed_size: size("Installed-Size", "KiB"),
         raw: block.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_can_have_numbers_with_one_digit() {
+        for (text, expected) in [
+            ("Thu, 25 Apr 2024 15:10:33 UTC", "2024-04-25T15:10:33Z"),
+            ("Wed, 02 Dec 2026  4:58:30 UTC", "2026-12-02T04:58:30Z"),
+            ("Wed,  2 Dec 2026 04:58:30 +0000", "2026-12-02T04:58:30Z"),
+        ] {
+            assert_eq!(date(text).unwrap().to_string(), expected, "{text}");
+        }
+        for text in [
+            "",
+            "Wed, 02 Dec 2026 04:58:30 CET",
+            "Wed, 02 Dec 2026 4 UTC",
+        ] {
+            assert_eq!(date(text), None, "{text}");
+        }
+    }
 }

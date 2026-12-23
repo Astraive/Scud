@@ -58,6 +58,8 @@ def check_routing(lab, native):
         expect(SIGNED_BY in review["keys"], "the review shows the fingerprint that Ubuntu publishes")
         routing.scud(f"sources approve {id} --policy {review['policyRevision']}")
         fetched = routing.scud(f"sources refresh --source {id}")
+        if fetched["status"] != "success":
+            print(json.dumps(fetched["diagnostics"], indent=2))
         [source] = fetched["payload"]["sources"]
         print(json.dumps({**source["snapshot"], "pages": len(source["snapshot"]["pages"])}, indent=2))
         expect(fetched["status"] == "success" and source["environments"] == [environment],
