@@ -18,6 +18,7 @@ from exports import check_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
 from routing import check_routing
+from slice import check_slice
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = (ROOT / "crates/scud-runtime/images.json", ROOT / "runtimes/oci-podman/tests/fixtures/impostor.json")
@@ -159,6 +160,7 @@ def main():
     check_packages(lab)
     check_routing(lab, native=False)
     check_exports(lab, native=False)
+    check_slice(lab, native=False)
     without_ids(lab)
     few_inodes(lab)
 
