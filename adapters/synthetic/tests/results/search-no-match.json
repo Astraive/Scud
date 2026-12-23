@@ -11,6 +11,8 @@
   },
   "payload": {
     "candidates": [],
+    "total": 0,
+    "offset": 0,
     "indexes": [
       {
         "sourceId": "arch",
@@ -21,6 +23,42 @@
         "sourceId": "arch",
         "repository": "extra-testing",
         "publishedAt": null
+      }
+    ],
+    "sources": [
+      {
+        "sourceId": "arch",
+        "ecosystem": "synthetic",
+        "distribution": null,
+        "release": null,
+        "trust": "native",
+        "policyRevision": null,
+        "approval": null,
+        "replaced": null,
+        "freshness": null,
+        "fetchedAt": null,
+        "snapshot": null,
+        "lastAttempt": null,
+        "environments": [
+          "native"
+        ]
+      },
+      {
+        "sourceId": "aur",
+        "ecosystem": "synthetic",
+        "distribution": null,
+        "release": null,
+        "trust": "native",
+        "policyRevision": null,
+        "approval": null,
+        "replaced": null,
+        "freshness": null,
+        "fetchedAt": null,
+        "snapshot": null,
+        "lastAttempt": null,
+        "environments": [
+          "native"
+        ]
       }
     ]
   },

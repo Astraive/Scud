@@ -6,12 +6,15 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 
 | Command | Result |
 | --- | --- |
-| `scud search <package>` | Matching packages from the sources of one environment. |
+| `scud search <package>` | Matching packages from the sources of one environment and from every approved source. |
 | `scud info <package>` | Everything known about one package. |
 | `scud list` | Installed packages of one environment, and what changed. |
 | `scud install <package>` | What installing a package would do. It is done once you agree. |
 | `scud remove <name>` | What removing a package would do. It is done once you agree. |
-| `scud sources refresh` | Fetches the current package lists for `scud update`. pacman's own lists stay as they are. Needs root. |
+| `scud sources list` | Every source, whether it may be used and how old its metadata is. |
+| `scud sources refresh` | Fetches the metadata of [configured sources](#sources) and, as root, the package lists for `scud update`. pacman's own lists stay as they are. |
+| `scud sources approve <id>` | What trusting a configured source means. It is trusted once you agree. |
+| `scud sources disable <id>`, `enable <id>` | Takes no new packages from a source, or takes them again. Installed packages stay. |
 | `scud update` | What updating every package would do. It is done once you agree. |
 | `scud history [<operation>]` | The recorded operations. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
@@ -33,7 +36,7 @@ A package is written `[source:][repository/]name[version]`. The version is `=`, 
 
 1. The settings and flags may name an environment. Its backend has to report it, and it has to serve the source prefix if there is one.
 2. If the scope disagrees with the named environment, the stronger layer counts. In the same layer it is an error.
-3. Without a named environment, exactly one environment has to fit the scope and source. Scud refuses to guess between several.
+3. Without a named environment, exactly one environment has to fit the scope and source. If nobody set a scope and no environment in system scope has the source that you named, those in user scope count. Scud refuses to guess between several.
 4. If a backend does not answer, Scud reports that. It does not claim that an environment is missing or is the only one.
 
 The default is system scope, which is the native host.
@@ -49,6 +52,52 @@ The environment `native` is the host's pacman. Its only source is `arch`, which 
 - **List** shows each package's version, architecture and native install reason. If pacman gives no reason, it is `unknown`, never `dependency`. If another program is changing packages or left pacman's lock file behind, Scud reports `backend-busy` instead of half a result.
 
 Without a complete installed database every one of these commands ends with `backend-unavailable`, because pacman would create an empty one. pacman prints no locale-independent format for its records, so Scud runs it untranslated, in the locale C.UTF-8, and accepts only pacman 7 and replies of the expected form.
+
+## Sources
+
+An environment brings its own sources, such as `arch`. Others can be configured, so that Scud finds their packages before there is an environment for them. [The reasons for these rules](../decisions/scud-cat-001.md) have their own page.
+
+```toml
+schema = 1
+
+[[sources]]
+id = "ubuntu-24.04"
+ecosystem = "apt"               # or "rpm"
+distribution = "ubuntu"
+release = "24.04"
+suite = "noble"                 # only for apt
+origin = "Ubuntu"               # for rpm the CPE name, such as "cpe:/o:opensuse:leap:15.6"
+arch = "amd64"                  # as the distribution writes it
+repositories = ["main", "universe"]
+mirrors = ["https://archive.ubuntu.com/ubuntu"]
+keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+timeout_seconds = 300           # the default, shared by the mirrors
+max_age_days = 7                # the default
+
+[[applications]]
+id = "fd"
+packages = ["arch:fd", "ubuntu-24.04:fd-find"]
+```
+
+The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and its mirror is the directory that holds `repodata`. Mirrors are tried in their order, and one that hangs uses only its share of `timeout_seconds`. An ID cannot mean two sources: if the system and user settings disagree, or an environment uses that ID for another release, repository or keyring, the command ends with `source-id-reused`.
+
+- **Approve first.** `scud sources approve <id>` shows the release, the repositories and the fingerprints of the keys. Compare them with what the distribution publishes. On a terminal it asks. Otherwise pass the revision it shows with `--policy <revision>`. The approval counts for your user and this source, until the source or its keys change.
+- **Refresh.** `scud sources refresh` fetches every source that is on, two at a time. `--source <id>` names some. A failed one keeps the metadata it had, and the result is `partial` if others worked. Repeating it is safe. Without root the lists for `scud update` are left out. With `--env`, only the lists of that environment are fetched.
+- **Search.** `--source <id>` (more than one is possible), `--arch <name>` and `--installed` narrow a search, and all of them have to fit. `--limit` and `--offset` cut the result into parts after that; `total` counts all of it. With `--env`, only that environment is searched. `installed` is `null` when an environment would first have to be started to say it.
+- **Old or missing metadata** is a warning beside the result. No match in a source that has no current metadata is `insufficient-evidence`: the package may well exist.
+- **Versions** are compared by the rules of their own source, so `ubuntu-24.04:jq>=1.7` works and `jq>=1.7` over several package systems does not.
+- **Disable.** `--dry-run` shows which installed packages came from the source and what stops working. Without it, that is recorded for your user. Nothing is uninstalled, and `enable` takes it back.
+- **Applications** are groups that you have checked yourself. Search results name the group. Its ID is no package and cannot be installed.
+
+### Installing from them
+
+`scud install <name>` takes the native package if there is one, and the plan lists the other candidates with the reason for each. `ubuntu-24.04:jq` means exactly that source, and never falls back to another. If nothing native has the name, one source that fits is chosen, and two are a question.
+
+A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`. The environment prefers the corrections of its release. If a chosen package needs exactly an older library, the plan is blocked with `unsatisfied-dependency`: configure the suite with the corrections, such as `noble-updates`, as a source of its own and choose from that.
+
+Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
+
+The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scud/sources` (`~/.local/share` by default).
 
 ## Changing packages
 
@@ -160,7 +209,7 @@ environment = "native"
 allowed_sources = ["arch"]
 ```
 
-For `scope` and `environment` the strongest layer wins: flags, then user, then system, then the default. `policy.allowed_sources` works the other way: each file can only narrow it. A source is permitted when every file that has a list includes it, so a user file cannot widen the system policy.
+For `scope` and `environment` the strongest layer wins: flags, then user, then system, then the default. `policy.allowed_sources` works the other way: each file can only narrow it. A source is permitted when every file that has a list includes it, so a user file cannot widen the system policy. [`[[sources]]` and `[[applications]]`](#sources) of both files count together.
 
 ## JSON output
 
@@ -177,6 +226,29 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `source-conflict` | The environment does not serve the requested source. |
 | `scope-conflict` | The environment and the scope disagree. |
 | `source-refused` | `policy.allowed_sources` excludes the source. |
+| `source-id-reused` | Two definitions use one source ID. |
+| `unknown-source` | No such source is configured. |
+| `source-not-approved` | Nobody approved this source yet. |
+| `source-policy-changed` | The source or its keys changed since the approval, or `--policy` names another revision. |
+| `source-disabled` | The user disabled this source. |
+| `source-signature-invalid` | No key of this source has a valid signature on the metadata. |
+| `source-wrong-release` | The metadata is of another origin or release, or has only packages for other architectures. |
+| `source-metadata-expired` | The metadata says itself that it is too old. |
+| `source-metadata-not-yet-valid` | The metadata is dated later than this machine's clock says. |
+| `source-mirror-lags` | The mirror has older metadata than Scud already had from the same release and keys. |
+| `source-metadata-incomplete` | A file is not the one that the signed metadata names, or cannot be read completely. |
+| `source-identity-collision` | The metadata has two different files for one package. |
+| `source-unavailable` | The metadata could not be fetched, or there is none. |
+| `source-timeout` | The source did not answer in its time. |
+| `source-busy` | Another Scud process is fetching this source. |
+| `source-record-unusable` | A file or program that Scud needs for sources cannot be used. |
+| `source-metadata-old` | Warning: the result comes from metadata that a later attempt could not replace, or that is too old. |
+| `insufficient-evidence` | There was no match, but a source could not say whether it has the package. |
+| `version-incomparable` | A version without a source, over several package systems. |
+| `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
+| `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
+| `environment-required` | The package needs an environment of its distribution, and there is none. |
+| `application-no-package` | The name is an application. The message names its packages. |
 | `target-not-configured` | No such environment. |
 | `target-ambiguous` | More than one environment fits. |
 | `package-not-found` | None of the package lists that were looked through has the package. A list that is `missing` was not. |

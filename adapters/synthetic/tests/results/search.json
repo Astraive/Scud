@@ -17,9 +17,30 @@
         "repository": "extra",
         "versionRaw": "1.7.1-2",
         "arch": "x86_64",
-        "description": "Command-line JSON processor"
+        "description": "Command-line JSON processor",
+        "ecosystem": "synthetic",
+        "distribution": null,
+        "release": null,
+        "applications": [],
+        "cpu": "x86_64",
+        "cpuFits": true,
+        "artifactSha256": null,
+        "environments": [
+          "native"
+        ],
+        "installed": [
+          {
+            "environmentId": "native",
+            "name": "jq",
+            "arch": "x86_64",
+            "versionRaw": "1.7.1-2",
+            "reason": "explicit"
+          }
+        ]
       }
     ],
+    "total": 1,
+    "offset": 0,
     "indexes": [
       {
         "sourceId": "arch",
@@ -30,6 +51,25 @@
         "sourceId": "arch",
         "repository": "extra-testing",
         "publishedAt": null
+      }
+    ],
+    "sources": [
+      {
+        "sourceId": "arch",
+        "ecosystem": "synthetic",
+        "distribution": null,
+        "release": null,
+        "trust": "native",
+        "policyRevision": null,
+        "approval": null,
+        "replaced": null,
+        "freshness": null,
+        "fetchedAt": null,
+        "snapshot": null,
+        "lastAttempt": null,
+        "environments": [
+          "native"
+        ]
       }
     ]
   },

@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BackendId, EnvironmentId, SourceId};
+use crate::{BackendId, Digest, EnvironmentId, SourceDescriptor, SourceId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -57,6 +57,56 @@ pub struct EnvironmentRecord {
     /// `None` when the backend does not count its generations.
     pub generation: Option<Generation>,
     pub sources: BTreeSet<SourceId>,
+    /// `None` for the host's own system.
+    #[serde(default)]
+    pub userland: Option<Userland>,
+}
+
+/// The distribution of an environment, and where its package manager gets packages from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Userland {
+    pub distribution: String,
+    pub release: String,
+    /// The distribution's own spelling, such as `amd64`.
+    pub arch: String,
+    pub repositories: Vec<UserlandRepository>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserlandRepository {
+    pub suites: Vec<String>,
+    pub components: Vec<String>,
+    /// The keyring that has to sign it.
+    pub keyring_sha256: Option<Digest>,
+}
+
+impl Userland {
+    /// Whether everything that `source` lists is also offered here, by the names of the
+    /// distribution. Whether it is the same is up to the keys, or to the digest of each file.
+    pub fn offers(&self, source: &SourceDescriptor) -> bool {
+        self.repository(source).is_some()
+    }
+
+    /// Whether `source` with this keyring and the environment have one authority.
+    pub fn has_authority(&self, source: &SourceDescriptor, keyring: &Digest) -> bool {
+        self.repository(source)
+            .is_some_and(|repository| repository.keyring_sha256.as_ref() == Some(keyring))
+    }
+
+    fn repository(&self, source: &SourceDescriptor) -> Option<&UserlandRepository> {
+        let suite = source.suite.as_ref()?;
+        let same = self.distribution == source.distribution
+            && self.release == source.release
+            && self.arch == source.arch;
+        let holds = |repository: &&UserlandRepository| {
+            let mut components = source.repositories.iter();
+            repository.suites.contains(suite)
+                && components.all(|one| repository.components.iter().any(|own| own == one.as_str()))
+        };
+        self.repositories.iter().find(holds).filter(|_| same)
+    }
 }
 
 /// The serialized form of a target. It reports where something happened and grants nothing.

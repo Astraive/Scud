@@ -6,7 +6,7 @@
 
 | Topic | Sources | Choice |
 | --- | --- | --- |
-| Crates | The [package architecture](../architecture/package-management-architecture.md#20-rust-implementation-and-project-structure) lists 13 crates and the [environment architecture](../architecture/environment-architecture.md#15-implementation-structure) lists 8. Both say to split only when it helps. | Three crates: `crates/scud-core`, `crates/scud-cli` and `crates/scud-store`, which keeps Scud's own records. There is no `scud-api`, because the core types are the contract and have one frontend. Add a crate from the lists when code needs its own dependencies, privileges or build. |
+| Crates | The [package architecture](../architecture/package-management-architecture.md#20-rust-implementation-and-project-structure) lists 13 crates and the [environment architecture](../architecture/environment-architecture.md#15-implementation-structure) lists 8. Both say to split only when it helps. | Four crates: `crates/scud-core`, `crates/scud-cli`, `crates/scud-store`, which keeps Scud's own records, and `crates/scud-catalog`, which [reads other distributions' package lists](scud-cat-001.md) and alone needs to unpack and parse them. There is no `scud-api`, because the core types are the contract and have one frontend. Add a crate from the lists when code needs its own dependencies, privileges or build. |
 | Adapters | `adapters/<tool>/` in the package architecture, one `scud-backends` crate in the earlier naming examples. | `adapters/<tool>/`, one crate each, named `scud-adapter-<tool>`. An adapter's native libraries then stay out of every other build. |
 | Runtimes | `runtimes/<name>/` and a `scud-runtime` crate in the environment architecture. | Both. `crates/scud-runtime` decides which images are allowed and in which order a root is built, checked and published. `runtimes/oci-podman` only does what Podman can do. The order can then be tested with failures that Podman does not produce on demand. |
 | Installed packages | `scud list --installed` in the architecture, `scud list-installed` in the naming examples. | `scud list`. It has nothing else to list, so a required flag would add nothing. |
@@ -27,5 +27,5 @@
 ## Build inputs
 
 - Rust 1.97.0, pinned in `rust-toolchain.toml`. `Cargo.lock` is committed and every check uses `--locked`.
-- Runtime libraries: `clap`, `rustix` (the terminal's width and the user), `serde`, `serde_json`, `sha2`, `tempfile` (private directories for pacman), `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema`.
+- Runtime libraries: `clap`, `flate2` (package lists), `httpdate` (dates in them), `roxmltree` (RPM's lists), `rustix` (the terminal's width and the user), `serde`, `serde_json`, `sha2`, `tempfile` (private directories for pacman), `thiserror` and `toml`, with unused default features off. Tests also use `jsonschema`.
 - `scud --version` names the Git revision. Any other build, such as an archive unpacked inside a packaging repository, reads `SCUD_REVISION` or says `unknown`.
