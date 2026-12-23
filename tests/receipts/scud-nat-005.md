@@ -1,13 +1,13 @@
 # SCUD-NAT-005 to 007: install and removal receipt
 
-[Decision](../../docs/decisions/scud-nat-005.md) · Issues [#32](https://github.com/Astraive/Scud/issues/32), [#35](https://github.com/Astraive/Scud/issues/35), [#42](https://github.com/Astraive/Scud/issues/42) and their children · **2026-12-22 UTC**
+[Decision](../../docs/decisions/scud-nat-005.md) · Issues [#32](https://github.com/Astraive/Scud/issues/32), [#35](https://github.com/Astraive/Scud/issues/35), [#42](https://github.com/Astraive/Scud/issues/42) and their children · **2026-12-23 UTC**
 
 ## Inputs
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `0600995d081a4c4ea693c81617aacc74f26f0028` |
-| Run | [Arch root, 51195420811](https://github.com/Astraive/Scud/actions/runs/51195420811): every check passed |
+| Revision under test | `f6f2cc1b7b9933f23f3762aaf883590b06315cb4`, which has the corrections after the first review of [#216](https://github.com/Astraive/Scud/pull/216) |
+| Run | [Arch root, 51232708741](https://github.com/Astraive/Scud/actions/runs/51232708741): every check passed |
 | Root | [target.json](../arch-root/target.json): a pinned Arch root on a GitHub runner, **not a virtual machine**. [lifecycle.py](../arch-root/lifecycle.py) uses it with a small repository, signed by a key of the run, and for `jq` with Arch's own files. |
 | Guest | The host image of [target.json](../proof/target.json): **a virtual machine with KVM**, booted with its own kernel 7.3.8-arch1-1 and systemd. [run_native.py](../proof/run_native.py) uses only Arch's own packages. |
 | Solver | pacman 7.1.0.r9.g54d9411-4, package lists of 2026-12-15 |
@@ -36,7 +36,7 @@ No owner has approved these targets. The approval of the pair in [#10](https://g
 
 | Ticket | Expected | Observed |
 | --- | --- | --- |
-| APPLY-001 | An approval releases only the reviewed plan. | Another state, target generation or package needs a new one, also with `--plan`. Without a terminal and without an ID there is only a preview. |
+| APPLY-001 | An approval releases only the reviewed plan. | Another state, target generation or package needs a new one, also with `--plan`. Without a terminal and without an ID the plan is shown and the command fails. In the guest, a `y` typed before the plan was there did not count. |
 | APPLY-002 | Only a completely verified set is eligible. | Changed contents, a missing signature and the signature of another file: nothing was installed. Missing evidence for one of two files: no dispatch (`only_completely_verified_files_are_eligible`). |
 | APPLY-003 | The second change reports contention and works after a normal release. | While a real pacman held its lock, Scud waited two seconds and ended with `backend-busy`. The same plan worked after the release. |
 | APPLY-003 | No foreign lock is touched. | Same inode and date, and the holder went on. A lock that a killed pacman left also stayed. |
@@ -44,8 +44,11 @@ No owner has approved these targets. The approval of the pair in [#10](https://g
 | APPLY-004 | Nothing starts without a readable record. | No dispatch when it cannot be stored. An unfinished write is no operation: `nothing_starts_without_a_readable_record` |
 | APPLY-005 | Both packages have native reasons. | Guest: `jq` explicit, `oniguruma` dependency, with signatures by Arch's keys |
 | APPLY-005 | An interrupted change stays open until it is inspected. | Scud killed, pacman killed, and the power of the guest cut while pacman ran: each record had the plan and no result, and no new change started before `scud reconcile` |
+| APPLY-005 | An end that nobody saw is no success. | Scud interrupted with its whole process group, as by Ctrl-C: pacman went on and finished. Scud and pacman killed in the last hook, after pacman had logged the end: `needs-repair` both times, and the unfinished hook `zz-last.hook` is named |
+| APPLY-005 | Any package that pacman can install works. | A package with the file name `Grüße, 世界`. Control: pacman in the plain C locale could not unpack it |
 | APPLY-006 | The complete case has the expected versions and differences. | `succeeded` with each difference |
 | APPLY-006 | A reported success without all effects needs repair. | `needs-repair`: `a_reported_success_without_the_planned_effects_needs_repair` |
+| APPLY-006 | A failed transaction is judged by what it left. | A script printed pacman's own message about a held lock, and a later package failed. `needs-repair` with both changed packages, and pacman was started once |
 | NAT-006 | A refused permission or stale plan changes nothing. | `permission-denied` and `stale-plan`, with equal native files |
 
 ## Removal
@@ -77,4 +80,4 @@ After the power cut, pacman's lock file was gone in this run, because pacman doe
 - **A real computer:** not run. Retest when a maintainer names one.
 - **The approved fixture of [#35](https://github.com/Astraive/Scud/issues/35):** nobody has approved one. Retest after an approval by an owner.
 - **A coherent upgrade ([#36](https://github.com/Astraive/Scud/issues/36)):** Scud refuses partial upgrades and has no upgrade yet.
-- **Interruption during the last hooks of a transaction:** pacman logs its end before them.
+- **Proof that the last hooks finished without Scud:** pacman logs only their start, so Scud asks for a look instead.
