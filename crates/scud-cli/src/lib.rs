@@ -24,11 +24,14 @@ use scud_core::{
 use scud_runtime::{ApprovedImages, Ended, Runtime};
 use scud_store::{EnvironmentRegistry, InventoryStore, StoreError, reconcile};
 
+use catalog::SearchFilters;
 use change::ChangeOptions;
 
+mod catalog;
 mod change;
 mod environments;
 mod human;
+mod sources;
 
 pub use environments::Foreign;
 
@@ -67,10 +70,13 @@ enum ScopeArgument {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Search the sources of one environment.
+    /// Search the sources of one environment and every approved source. It reads what is there
+    /// and fetches nothing.
     Search {
         /// `[source:][repository/]name[version]`, such as `jq`, `arch:jq` or `jq>=1.7`.
         package: String,
+        #[command(flatten)]
+        filters: SearchFilters,
     },
     /// Show everything known about one package.
     Info {
@@ -126,8 +132,32 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SourcesCommand {
-    /// Fetch the current package lists for `scud update`. The native lists stay as they are.
-    Refresh,
+    /// List every source, whether it may be used and how old its metadata is.
+    List,
+    /// Fetch current metadata. As root this includes the package lists for `scud update`. The
+    /// native lists stay as they are.
+    Refresh {
+        /// Only this source. Repeat it for several.
+        #[arg(long = "source", value_name = "ID")]
+        sources: Vec<String>,
+    },
+    /// Look at a configured source and its keys, and approve exactly that.
+    Approve {
+        source: String,
+        /// Approve the policy with this revision without asking. If it is not the current one any
+        /// more, nothing is approved.
+        #[arg(long, value_name = "REVISION")]
+        policy: Option<String>,
+    },
+    /// Take no new packages from a source. Installed packages stay as they are.
+    Disable {
+        source: String,
+        /// Only show what it would mean.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Use a disabled source again.
+    Enable { source: String },
 }
 
 fn exit_code_help() -> String {
@@ -150,6 +180,11 @@ pub struct Context<'a> {
     pub user_settings: Option<PathBuf>,
     /// Where Scud keeps its own records. Absent when the user has no state directory.
     pub state: Option<PathBuf>,
+    /// Where Scud keeps the metadata of configured sources, and the decisions about them. Absent
+    /// when the user has no data directory.
+    pub data: Option<PathBuf>,
+    /// Holds the programs that fetch and check metadata.
+    pub programs: PathBuf,
     /// The clock.
     pub now: &'a dyn Fn() -> SystemTime,
     /// Where the operations that change the machine are recorded.
@@ -203,6 +238,8 @@ pub fn main(
         system_settings: system_settings.as_ref(),
         user_settings: xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("settings.toml")),
         state: xdg("XDG_STATE_HOME", ".local/state"),
+        data: xdg("XDG_DATA_HOME", ".local/share"),
+        programs: "/usr/bin".into(),
         now: &SystemTime::now,
         operations: operations.into(),
         actor_uid: uid,
@@ -385,31 +422,20 @@ fn execute(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Envelope, Error> {
     let settings = |operation| {
-        effective_settings(arguments, context).map_err(|cause| Error::new(cause, Some(operation)))
+        effective_settings(arguments, context)
+            .and_then(|settings| sources::with_disabled(settings, context))
+            .map_err(|cause| Error::new(cause, Some(operation)))
     };
     match &arguments.command {
-        Command::Search { package } => {
+        Command::Search { package, filters } => {
             let operation = Operation::Search;
             let selector = selector(package, operation)?;
-            let settings = settings(operation)?;
-            let answer = Router::new(context.backends, &settings).search(&selector, progress)?;
-            let payload = Payload::Search {
-                candidates: answer.value.found,
-                indexes: answer.value.indexes,
-            };
-            Ok(Envelope::success(operation, Some(answer.target), payload))
+            catalog::search(selector, filters, &settings(operation)?, context, progress)
         }
         Command::Info { package } => {
             let operation = Operation::Info;
             let selector = selector(package, operation)?;
-            let settings = settings(operation)?;
-            let answer = Router::new(context.backends, &settings).info(&selector, progress)?;
-            let (package, indexes) = answer.value;
-            let payload = Payload::Info {
-                package: Box::new(package),
-                indexes,
-            };
-            Ok(Envelope::success(operation, Some(answer.target), payload))
+            catalog::info(&selector, &settings(operation)?, context, progress)
         }
         Command::List => {
             let operation = Operation::Inventory;
@@ -420,18 +446,20 @@ fn execute(
             let operation = command.operation();
             environments::run(command, &settings(operation)?, arguments, context, progress)
         }
-        Command::Install { package, options } => change::run(
-            ChangeRequest::Install,
-            Some(&selector(package, Operation::Install)?),
+        Command::Install { package, options } => catalog::install(
+            &selector(package, Operation::Install)?,
             options,
+            &settings(Operation::Install)?,
             arguments.json,
-            &Router::new(context.backends, &settings(Operation::Install)?),
             context,
             progress,
         ),
         Command::Remove { package, options } => change::run(
-            ChangeRequest::Remove,
-            Some(&selector(package, Operation::Remove)?),
+            &change::Request {
+                change: ChangeRequest::Remove,
+                package: Some(&selector(package, Operation::Remove)?),
+                chosen: None,
+            },
             options,
             arguments.json,
             &Router::new(context.backends, &settings(Operation::Remove)?),
@@ -439,21 +467,21 @@ fn execute(
             progress,
         ),
         Command::Update { options } => change::run(
-            ChangeRequest::Update,
-            None,
+            &change::Request {
+                change: ChangeRequest::Update,
+                package: None,
+                chosen: None,
+            },
             options,
             arguments.json,
             &Router::new(context.backends, &settings(Operation::Update)?),
             context,
             progress,
         ),
-        Command::Sources {
-            command: SourcesCommand::Refresh,
-        } => change::refresh(
-            &Router::new(context.backends, &settings(Operation::Refresh)?),
-            context,
-            progress,
-        ),
+        Command::Sources { command } => {
+            let settings = settings(command.operation())?;
+            sources::run(command, &settings, arguments.json, context, progress)
+        }
         Command::History { id } => change::history(id.as_deref(), context),
         Command::Reconcile => change::reconcile(
             &Router::new(context.backends, &settings(Operation::Reconcile)?),
