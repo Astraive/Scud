@@ -561,11 +561,15 @@ name = "scud-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "jsonschema",
  "rustix",
  "scud-adapter-pacman",
  "scud-core",
+ "scud-runtime",
+ "scud-runtime-podman",
  "scud-store",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -580,9 +584,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "scud-runtime"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "scud-core",
+ "scud-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "scud-runtime-podman"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "scud-core",
+ "scud-runtime",
+ "scud-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "scud-store"
 version = "0.0.0"
 dependencies = [
+ "rustix",
  "scud-core",
  "serde",
  "serde_json",

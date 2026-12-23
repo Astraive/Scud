@@ -6,10 +6,12 @@
 
 mod backend;
 mod envelope;
+mod environment;
 mod error;
 mod identifier;
 mod inventory;
 mod router;
+mod runtime;
 mod selector;
 mod settings;
 mod status;
@@ -21,14 +23,23 @@ pub use backend::{
     Operation, PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
 };
 pub use envelope::{Diagnostic, Envelope, Payload, SCHEMA_VERSION, Severity};
+pub use environment::{
+    BaseImage, Environment, EnvironmentError, EnvironmentPayload, EnvironmentState,
+    EnvironmentView, GuestIdentity, ImageDigest, Keyring, OwnedStorage, Repository, Retirement,
+    RootGeneration, StorageKind, Transition,
+};
 pub use error::{Cause, Domain, Error, Retry};
 pub use identifier::{
-    BackendId, EnvironmentId, IdentifierError, PackageName, RepositoryName, SourceId,
+    BackendId, EnvironmentId, EnvironmentName, IdentifierError, PackageName, RepositoryName,
+    RequestId, SourceId,
 };
 pub use inventory::{
     Change, ChangeCause, ChangeKind, Inventory, Observation, ObservedPackage, Ownership,
 };
 pub use router::{Answer, Router};
+pub use runtime::{
+    ContainerCycle, HostKind, HostReport, IdMapping, RuntimeProblem, RuntimeReport, StorageReport,
+};
 pub use selector::{PackageSelector, Relation, SelectorError, VersionConstraint};
 pub use settings::{
     EffectiveSettings, Layer, LayerSettings, Origin, OverriddenSetting, RefusedSource, Setting,
