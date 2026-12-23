@@ -385,6 +385,9 @@ fn an_explicit_candidate_goes_into_the_root_of_its_distribution() {
     let key = Key::new();
     let shell = with_guests(&key, &["work"], &listed());
     sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let refreshed = shell.json("sources refresh --source ubuntu-24.04");
+    let source = &refreshed["payload"]["sources"][0];
+    assert_eq!(source["environments"], json!(["work"]), "{refreshed}");
     let line = "install ubuntu-24.04:jq";
     let shown = shell.json(&format!("{line} --dry-run"));
     assert_eq!(
