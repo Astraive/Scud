@@ -3,7 +3,7 @@
 use scud_core::EnvironmentError;
 use scud_runtime::Container;
 
-use crate::{Inspected, Result};
+use crate::{Inspected, Mount, Result};
 
 /// Podman's own default for a container without privileges. Their numbers are those of the
 /// kernel, which prints them as a mask.
@@ -29,6 +29,9 @@ const DEVICES: [&str; 16] = [
 
 /// The variables that Podman and the approved images set.
 const VARIABLES: [&str; 5] = ["PATH", "HOME", "HOSTNAME", "TERM", "container"];
+
+/// Kali's image sets this too. With any other value it would be the user's own.
+const LANGUAGE: &str = "LANG=C.UTF-8";
 
 /// Files that Podman writes for the container and mounts into it.
 const MOUNTS: [&str; 6] = [
@@ -78,16 +81,31 @@ pub fn from_outside(found: &Inspected, asked: &Container) -> Vec<String> {
     let additional = found.bounding_caps.iter().filter(|name| !known(name));
     exposed.extend(additional.map(|name| format!("the capability {name}")));
     let unexpected = found.mounts.iter().filter(|mount| {
-        let home = mount.r#type == "volume" && mount.destination == "/home";
-        !home || mount.name.as_deref() != asked.home
+        let is_home = mount.r#type == "volume"
+            && mount.destination == "/home"
+            && mount.name.as_deref() == asked.home;
+        let is_shared = is_project(mount)
+            && asked.shares.iter().any(|share| {
+                share.source == mount.source
+                    && share.target == mount.destination
+                    && share.read_only != mount.writable
+            });
+        !is_home && !is_shared
     });
     exposed.extend(unexpected.map(|mount| format!("a mount at {}", mount.destination)));
     exposed
 }
 
+pub fn is_project(mount: &Mount) -> bool {
+    mount.r#type == "bind" && mount.destination.starts_with("/projects/")
+}
+
 /// What its first process really has. Podman does not report everything that it adds, such as a
 /// device, a variable or a mount from `mounts.conf`.
-pub fn from_inside(run: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String>> {
+pub fn from_inside(
+    shared: &[&str],
+    run: impl Fn(&[&str]) -> Result<String>,
+) -> Result<Vec<String>> {
     // These are programs of the image, which was approved by its digest.
     let text = run(&["/usr/bin/sh", "-c", LOOK])?;
     let [status, devices, environ, mountinfo] = text.split('\u{1e}').collect::<Vec<_>>()[..] else {
@@ -123,6 +141,7 @@ pub fn from_inside(run: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String
     // Values can be secrets, so only the names get into a message.
     let variables: String = environ
         .split_terminator('\0')
+        .filter(|variable| *variable != LANGUAGE)
         .map(|variable| variable.split('=').next().unwrap_or_default().to_owned() + "\n")
         .collect();
     unexpected(&variables, &VARIABLES, "the variables");
@@ -138,6 +157,6 @@ pub fn from_inside(run: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String
         })
         .map(|path| path.to_owned() + "\n")
         .collect();
-    unexpected(&mounts, &MOUNTS, "mounts at");
+    unexpected(&mounts, &[&MOUNTS[..], shared].concat(), "mounts at");
     Ok(exposed)
 }

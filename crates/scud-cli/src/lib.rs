@@ -181,6 +181,7 @@ pub fn main(
             images: &images,
             uid,
             user_records: data.join("environments"),
+            home: env::var_os("HOME").map(PathBuf::from),
             system_records: "/var/lib/scud/environments".into(),
             user_operations: data.join("operations"),
             input_is_terminal: io::stdin().is_terminal(),
@@ -191,11 +192,13 @@ pub fn main(
             }),
         })
     });
-    let apt = foreign.as_ref().map(|foreign| {
+    let registry = |foreign: &Foreign| {
         let owner = Owner::User { uid };
-        let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
-        AptBackend::new(foreign.runtime, registry)
-    });
+        EnvironmentRegistry::new(&foreign.user_records, owner, VERSION)
+    };
+    let apt = foreign
+        .as_ref()
+        .map(|foreign| AptBackend::new(foreign.runtime, registry(foreign)));
     let mut backends = backends.to_vec();
     backends.extend(apt.as_ref().map(|apt| apt as &dyn Backend));
     let context = Context {

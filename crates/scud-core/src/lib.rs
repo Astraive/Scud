@@ -8,6 +8,7 @@
 //! an [`Approval`] and [`Evidence`] turn that into an [`AuthorizedPlan`], and only that can be
 //! applied. The [`Receipt`] says what a fresh look at the environment found afterwards.
 
+mod access;
 mod backend;
 mod digest;
 mod envelope;
@@ -26,6 +27,7 @@ mod status;
 mod target;
 mod timestamp;
 
+pub use access::{Access, Resource, Share, ShareRequest, access};
 pub use backend::{
     Backend, BackendFailure, Capability, InstallReason, InstalledPackage, Lookup, Operation,
     PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
