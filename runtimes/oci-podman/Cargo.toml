@@ -1,0 +1,23 @@
+[package]
+name = "scud-runtime-podman"
+description = "Runs roots as rootless containers through the podman command line."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustix = { workspace = true, features = ["fs", "process", "system"] }
+scud-core.workspace = true
+scud-runtime.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+scud-store.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

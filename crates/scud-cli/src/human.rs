@@ -70,6 +70,7 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             inventory_lines(inventory, &place, authority)
         }
         Some(Payload::Settings(settings)) => settings_lines(settings),
+        Some(Payload::Environment(payload)) => crate::environments::lines(payload),
         Some(Payload::Plan { plan }) => {
             let mut lines = plan_lines(plan);
             lines.push("Preview only. Nothing was changed.".to_owned());

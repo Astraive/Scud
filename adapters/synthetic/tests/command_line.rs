@@ -84,6 +84,7 @@ impl Shell {
             actor_uid: self.actor,
             ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: self.width,
+            foreign: None,
         };
         let arguments = ["scud"]
             .into_iter()

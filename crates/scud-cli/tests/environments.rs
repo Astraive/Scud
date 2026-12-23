@@ -1,0 +1,981 @@
+//! `scud env` over a stand-in for the container runtime, which records every call and can fail or
+//! stop at any of them. What Podman really does is tested in `runtimes/oci-podman`.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    panic,
+    path::PathBuf,
+    sync::Mutex,
+    thread,
+    time::{Duration, UNIX_EPOCH},
+};
+
+use scud_cli::{Context, Foreign, run};
+use scud_core::{
+    BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner, RuntimeProblem,
+    RuntimeReport, Status, StorageReport,
+};
+use scud_runtime::{ApprovedImages, Container, Runtime};
+use scud_store::EnvironmentRegistry;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const IMAGES: &str = include_str!("../../scud-runtime/images.json");
+
+const SOURCES: &str = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\n\
+    Suites: noble noble-updates noble-backports\nComponents: main universe restricted multiverse\n\
+    Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n";
+
+#[derive(Default)]
+struct Held {
+    calls: Vec<String>,
+    /// Containers with their owner and state.
+    containers: BTreeMap<String, (String, String)>,
+    volumes: BTreeMap<String, String>,
+    /// The call that fails, or stops the whole command.
+    fails_at: Option<&'static str>,
+    dies_at: Option<&'static str>,
+    /// The only containers whose removal by force fails.
+    stuck: Vec<String>,
+    /// Somebody starts a container right before the runtime is told to remove it.
+    starts_late: bool,
+    /// Runs before a root is recorded as ready.
+    before_promotion: Option<Box<dyn Fn() + Send>>,
+    problems: Vec<RuntimeProblem>,
+    os_release: Option<&'static str>,
+    sources: Option<String>,
+}
+
+#[derive(Default)]
+struct StandIn(Mutex<Held>);
+
+impl StandIn {
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.0.lock().unwrap()
+    }
+
+    fn call(&self, name: &str, detail: &str) -> Result<(), EnvironmentError> {
+        let (fails, dies) = {
+            let mut held = self.held();
+            held.calls.push(format!("{name} {detail}"));
+            (held.fails_at == Some(name), held.dies_at == Some(name))
+        };
+        if dies {
+            // Unwinding drops every lock, as the end of a process does.
+            panic::resume_unwind(Box::new("killed"));
+        }
+        match fails {
+            true => Err(EnvironmentError::Runtime(format!("{name} failed"))),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Runtime for StandIn {
+    fn backend(&self) -> scud_core::BackendId {
+        "podman".parse().unwrap()
+    }
+
+    fn probe(&self) -> RuntimeReport {
+        self.call("probe", "").unwrap();
+        RuntimeReport {
+            backend: self.backend(),
+            version: Some("4.9.3".to_owned()),
+            oci_runtime: Some("crun 1.14.1".to_owned()),
+            host: HostReport {
+                uid: 1000,
+                arch: std::env::consts::ARCH.to_owned(),
+                kernel: "7.3.8".to_owned(),
+                distribution: None,
+                kind: HostKind::VirtualMachine,
+                technology: Some("qemu".to_owned()),
+            },
+            mapping: Some(IdMapping {
+                uids: 65_537,
+                gids: 65_537,
+            }),
+            storage: Some(StorageReport {
+                path: "/home/alice/.local/share/containers/storage".to_owned(),
+                driver: "overlay".to_owned(),
+                filesystem: "extfs".to_owned(),
+                available_bytes: 1 << 40,
+                required_bytes: 1 << 31,
+                available_inodes: Some(1_000_000),
+                required_inodes: 50_000,
+            }),
+            problems: self.held().problems.clone(),
+            cycle: None,
+        }
+    }
+
+    fn acquire(
+        &self,
+        image: &BaseImage,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<(), EnvironmentError> {
+        self.call(
+            "acquire",
+            &format!("{}@{}", image.origin, image.manifest_digest),
+        )
+    }
+
+    fn create(&self, container: &Container) -> Result<String, EnvironmentError> {
+        {
+            let mut held = self.held();
+            let owner = container.owner.to_owned();
+            if let Some(home) = container.home {
+                held.volumes.insert(home.to_owned(), owner.clone());
+            }
+            let created = (owner, "created".to_owned());
+            assert_eq!(
+                held.containers.insert(container.name.to_owned(), created),
+                None
+            );
+        }
+        // Even a creation that fails can leave something behind.
+        self.call("create", container.name)?;
+        Ok("c0ffee".to_owned())
+    }
+
+    fn start(&self, name: &str) -> Result<(), EnvironmentError> {
+        self.call("start", name)?;
+        self.held().containers.get_mut(name).unwrap().1 = "running".to_owned();
+        Ok(())
+    }
+
+    fn stop(&self, name: &str) -> Result<(), EnvironmentError> {
+        self.call("stop", name)?;
+        if let Some(act) = self.held().before_promotion.take() {
+            act();
+        }
+        self.held().containers.get_mut(name).unwrap().1 = "exited".to_owned();
+        Ok(())
+    }
+
+    fn run(&self, name: &str, command: &[&str]) -> Result<String, EnvironmentError> {
+        self.call("run", &command.join(" "))?;
+        let held = self.held();
+        assert_eq!(held.containers[name].1, "running");
+        let sources = "/etc/apt/sources.list.d/ubuntu.sources";
+        Ok(match command {
+            ["/usr/bin/cat", "/etc/os-release"] => held
+                .os_release
+                .unwrap_or("ID=ubuntu\nVERSION_ID=\"24.04\"\n")
+                .to_owned(),
+            ["/usr/bin/cat", "/proc/self/uid_map" | "/proc/self/gid_map"] => {
+                "0 1000 1\n1 100000 65536\n".to_owned()
+            }
+            ["/usr/bin/cat", path] if *path == sources => {
+                held.sources.clone().unwrap_or_else(|| SOURCES.to_owned())
+            }
+            ["/usr/bin/dpkg", "--print-architecture"] => "amd64\n".to_owned(),
+            ["/usr/bin/dpkg", "--version"] => {
+                "Debian 'dpkg' package management program version 1.22.6 (amd64).\n".to_owned()
+            }
+            ["/usr/bin/apt-get", "--version"] => "apt 2.8.3 (amd64)\n".to_owned(),
+            ["/usr/bin/apt-config", "dump"] => "APT::Architecture \"amd64\";\n".to_owned(),
+            ["/usr/bin/find", ..] => format!("{sources}\n"),
+            ["/usr/bin/sha256sum", path] => format!("{}  {path}\n", "a".repeat(64)),
+            ["/usr/bin/dpkg-query", ..] => {
+                "dpkg\t1.22.6ubuntu6.5\tamd64\tinstalled\napt\t2.8.3\tamd64\tinstalled\n".to_owned()
+            }
+            ["/usr/bin/apt-mark", "showmanual"] => "apt\n".to_owned(),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    fn state(&self, name: &str) -> Result<String, EnvironmentError> {
+        let held = self.held();
+        let state = held.containers.get(name).map(|(_, state)| state.clone());
+        Ok(state.unwrap_or_else(|| "absent".to_owned()))
+    }
+
+    fn remove(&self, name: &str, owner: &str) -> Result<(), EnvironmentError> {
+        self.call("remove", name)?;
+        let mut held = self.held();
+        let late = held.starts_late;
+        if let Some((found, state)) = held.containers.get_mut(name) {
+            assert_eq!(found, owner);
+            if late {
+                *state = "running".to_owned();
+            }
+            // As `podman rm` without `--force` does.
+            if ["running", "paused"].contains(&state.as_str()) {
+                return Err(EnvironmentError::Runtime(format!("{name} is {state}")));
+            }
+        }
+        held.containers.remove(name);
+        Ok(())
+    }
+
+    fn discard(&self, name: &str, owner: &str) -> Result<(), EnvironmentError> {
+        self.call("discard", name)?;
+        if self.held().stuck.iter().any(|stuck| stuck == name) {
+            return Err(EnvironmentError::Runtime(format!("{name} is stuck")));
+        }
+        if let Some((found, _)) = self.held().containers.remove(name) {
+            assert_eq!(found, owner);
+        }
+        Ok(())
+    }
+
+    fn abandoned(&self, owner: &str) -> Result<Vec<String>, EnvironmentError> {
+        let held = self.held();
+        let owned = held.containers.iter().filter(|(_, (o, _))| o == owner);
+        Ok(owned.map(|(name, _)| name.clone()).collect())
+    }
+
+    fn remove_volume(&self, name: &str, owner: &str) -> Result<(), EnvironmentError> {
+        self.call("remove-volume", name)?;
+        if let Some(found) = self.held().volumes.remove(name) {
+            assert_eq!(found, owner);
+        }
+        Ok(())
+    }
+}
+
+struct Shell {
+    runtime: StandIn,
+    images: ApprovedImages,
+    directory: TempDir,
+}
+
+impl Shell {
+    fn new() -> Self {
+        Self {
+            runtime: StandIn::default(),
+            images: ApprovedImages::from_json(IMAGES).unwrap(),
+            directory: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.path().join(name)
+    }
+
+    fn run(&self, line: &str) -> (Status, String, String) {
+        let context = Context {
+            backends: &[],
+            system_settings: &self.path("system.toml"),
+            user_settings: None,
+            state: None,
+            now: &|| UNIX_EPOCH + Duration::from_secs(1_798_000_000),
+            operations: self.path("operations"),
+            actor_uid: 1000,
+            ask: None,
+            width: None,
+            foreign: Some(Foreign {
+                runtime: &self.runtime,
+                images: &self.images,
+                uid: 1000,
+                user_records: self.path("user"),
+                system_records: self.path("system"),
+            }),
+        };
+        let line = ["scud", "env"].into_iter().chain(line.split_whitespace());
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let status = run(line.map(Into::into), &context, &mut stdout, &mut stderr).unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (status, text(stdout), text(stderr))
+    }
+
+    /// Runs with `--json` and checks the result against the published schema.
+    fn json(&self, line: &str) -> Value {
+        let (status, stdout, _) = self.run(&format!("{line} --json"));
+        let result: Value = serde_json::from_str(&stdout).expect(&stdout);
+        let schema = include_str!("../../../schemas/result-envelope.schema.json");
+        let validator =
+            jsonschema::draft202012::new(&serde_json::from_str(schema).unwrap()).unwrap();
+        let errors: Vec<_> = validator
+            .iter_errors(&result)
+            .map(|e| e.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}\n{result:#}");
+        let envelope: Envelope = serde_json::from_value(result.clone()).unwrap();
+        assert_eq!(envelope.status, status);
+        assert_eq!(
+            serde_json::to_value(&envelope).unwrap(),
+            result,
+            "round trip"
+        );
+        result
+    }
+
+    fn code(&self, line: &str) -> String {
+        let result = self.json(line);
+        result["diagnostics"][0]["code"]
+            .as_str()
+            .unwrap_or("none")
+            .to_owned()
+    }
+
+    fn create(&self, name: &str) -> Value {
+        self.json(&format!("create {name} --distro ubuntu --release 24.04"))
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.runtime.held().calls)
+    }
+}
+
+#[test]
+fn an_environment_lives_from_creation_to_removal() {
+    let shell = Shell::new();
+    let created = shell.create("dev");
+    let id = created["target"]["environmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(created["target"]["generation"], 1);
+    let environment = &created["payload"]["environment"];
+    let root = &environment["generations"][0];
+    assert_eq!(
+        (&environment["state"], &environment["ownerUid"]),
+        (&json!("ready"), &json!(1000))
+    );
+    // The report names where the image came from, what it is and which generation it became.
+    let entry: Value = serde_json::from_str(IMAGES).unwrap();
+    let entry = &entry["images"][0];
+    assert_eq!(root["image"]["origin"], entry["origin"]);
+    assert_eq!(root["image"]["tag"], "24.04");
+    assert_eq!(root["image"]["indexDigest"], entry["indexDigest"]);
+    assert_eq!(
+        root["image"]["manifestDigest"],
+        entry["platforms"][0]["manifestDigest"]
+    );
+    assert_eq!(
+        (&root["release"], &root["arch"]),
+        (&json!("24.04"), &json!("x86_64"))
+    );
+    assert_eq!(root["guest"]["packageArch"], "amd64");
+    assert_eq!(
+        root["guest"]["keyrings"][0]["path"],
+        "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+    );
+    assert_eq!(root["startingInventory"].as_array().unwrap().len(), 2);
+    let steps = created["payload"]["transitions"].as_array().unwrap();
+    let step = |index: usize, field: &str| steps[index][field].clone();
+    assert_eq!(
+        (step(0, "stateBefore"), step(0, "stateAfter")),
+        (Value::Null, json!("provisioning"))
+    );
+    assert_eq!(
+        (step(1, "stateBefore"), step(1, "stateAfter")),
+        (json!("provisioning"), json!("ready"))
+    );
+    assert_eq!(
+        (step(1, "currentBefore"), step(1, "currentAfter")),
+        (Value::Null, json!(1))
+    );
+    assert_eq!(
+        (
+            step(1, "registryRevisionBefore"),
+            step(1, "registryRevisionAfter")
+        ),
+        (json!(1), json!(2))
+    );
+
+    let rebuilt = shell.json("rebuild dev --generation 1");
+    assert_eq!(rebuilt["target"]["generation"], 2);
+    let inspected = shell.json("inspect dev");
+    let roots = inspected["payload"]["environment"]["generations"]
+        .as_array()
+        .unwrap();
+    assert_eq!(roots[0]["state"], "superseded");
+    assert_eq!(
+        (&roots[0]["image"], &roots[0]["guest"]),
+        (&root["image"], &root["guest"])
+    );
+    for late in [
+        "rebuild dev --generation 1",
+        "remove dev --generation 1 --yes",
+        "rename dev x --generation 1",
+    ] {
+        shell.calls();
+        assert_eq!(shell.code(late), "stale-generation", "{late}");
+        assert_eq!(shell.calls(), Vec::<String>::new());
+    }
+
+    assert_eq!(
+        shell.json("rename dev work")["target"]["environmentId"],
+        id.as_str()
+    );
+    assert_eq!(shell.code("inspect dev"), "target-not-configured");
+    let listed = shell.json("list");
+    assert_eq!(listed["payload"]["environments"][0]["name"], "work");
+    let owners: Vec<_> = listed["payload"]["storage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| (item["kind"].as_str().unwrap(), item["owner"].as_str()))
+        .collect();
+    let own = Some(id.as_str());
+    assert_eq!(
+        owners,
+        [
+            ("base-image", None),
+            ("root", own),
+            ("root", own),
+            ("data-volume", own)
+        ]
+    );
+
+    shell.calls();
+    let preview = shell.json("remove work");
+    assert_eq!(
+        shell.calls(),
+        Vec::<String>::new(),
+        "a preview changes nothing"
+    );
+    let removed = shell.json("remove work --yes");
+    assert_eq!(
+        preview["payload"]["retirement"],
+        removed["payload"]["removed"]
+    );
+    let volume = &removed["payload"]["removed"]["keptVolumes"][0];
+    let held = shell.runtime.held();
+    assert!(held.containers.is_empty());
+    assert_eq!(
+        held.volumes.keys().collect::<Vec<_>>(),
+        [volume.as_str().unwrap()]
+    );
+    drop(held);
+    // The ID still means the same environment, and nothing can use it.
+    let after = shell.json(&format!("inspect {id}"));
+    assert_eq!(after["payload"]["environment"]["state"], "removed");
+    assert_eq!(after["payload"]["environment"]["dataVolumes"][0], *volume);
+    assert_eq!(
+        shell.code(&format!("rebuild {id}")),
+        "environment-not-ready"
+    );
+    assert_eq!(shell.code("remove work --yes"), "target-not-configured");
+}
+
+#[test]
+fn only_an_approved_image_reaches_the_runtime() {
+    let shell = Shell::new();
+    for line in [
+        "create dev --distro ubuntu --release 22.04",
+        "create dev --distro ubuntu --release noble",
+        "create dev --distro debian --release 24.04",
+    ] {
+        let result = shell.json(line);
+        assert_eq!(result["status"], "unauthorized");
+        assert_eq!(
+            result["diagnostics"][0]["code"], "image-not-approved",
+            "{line}"
+        );
+    }
+    // The settings can take back what the list approves.
+    fs::write(
+        shell.path("system.toml"),
+        "schema = 1\n[policy]\nallowed_sources = [\"arch\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        shell.create("dev")["diagnostics"][0]["code"],
+        "source-refused"
+    );
+    assert_eq!(shell.code("doctor --cycle"), "source-refused");
+    assert_eq!(
+        shell.calls(),
+        ["probe "],
+        "only the doctor asked the runtime anything"
+    );
+    assert!(!shell.path("user/registry.json").exists());
+}
+
+#[test]
+fn each_architecture_has_its_own_digest_and_a_tag_has_no_say() {
+    let images = ApprovedImages::from_json(IMAGES).unwrap();
+    let ubuntu = "ubuntu".parse().unwrap();
+    let select = |arch| images.select(&ubuntu, "24.04", arch).unwrap();
+    let (here, other) = (select("x86_64").image, select("aarch64").image);
+    assert_eq!(
+        (&here.tag, &here.index_digest),
+        (&other.tag, &other.index_digest)
+    );
+    assert_ne!(here.manifest_digest, other.manifest_digest);
+    let list: Value = serde_json::from_str(IMAGES).unwrap();
+    for (index, image) in [&here, &other].into_iter().enumerate() {
+        let digest = &list["images"][0]["platforms"][index]["manifestDigest"];
+        assert_eq!(digest, image.manifest_digest.as_str());
+    }
+    assert!(images.select(&ubuntu, "24.04", "s390x").is_err());
+
+    // Whatever `ubuntu:24.04` leads to by now, both roots come from the approved digest: Scud
+    // never sends a tag to the runtime.
+    let shell = Shell::new();
+    shell.create("dev");
+    shell.json("rebuild dev");
+    let asked: Vec<_> = shell
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("acquire"))
+        .collect();
+    let expected = format!("acquire docker.io/library/ubuntu@{}", here.manifest_digest);
+    assert_eq!(asked, [expected.clone(), expected]);
+
+    let mut changed = list;
+    for broken in [
+        "",
+        "24.04",
+        "sha256:12",
+        &format!("sha256:{}", "G".repeat(64)),
+    ] {
+        changed["images"][0]["indexDigest"] = json!(broken);
+        assert!(
+            ApprovedImages::from_json(&changed.to_string()).is_err(),
+            "{broken}"
+        );
+    }
+}
+
+#[test]
+fn a_machine_that_is_not_ready_allocates_nothing() {
+    let shell = Shell::new();
+    shell.runtime.held().problems = ["id-mapping-too-small", "storage-inodes-low"]
+        .map(|code| RuntimeProblem {
+            code: code.to_owned(),
+            message: "no".to_owned(),
+        })
+        .to_vec();
+    for line in [
+        "doctor",
+        "doctor --cycle",
+        "create dev --distro ubuntu --release 24.04",
+    ] {
+        let result = shell.json(line);
+        let codes: Vec<_> = result["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| &d["code"])
+            .collect();
+        assert_eq!(codes, ["id-mapping-too-small", "storage-inodes-low"]);
+        assert_eq!(result["payload"]["runtime"]["cycle"], Value::Null);
+    }
+    assert_eq!(shell.calls(), ["probe ", "probe ", "probe "]);
+    assert!(!shell.path("user/registry.json").exists());
+}
+
+#[test]
+fn a_booted_machine_is_no_proof_that_a_container_works() {
+    let shell = Shell::new();
+    let plain = shell.json("doctor");
+    let host = &plain["payload"]["runtime"]["host"];
+    assert_eq!(
+        (&host["kind"], &host["technology"]),
+        (&json!("virtual-machine"), &json!("qemu"))
+    );
+    assert_eq!(plain["payload"]["runtime"]["cycle"], Value::Null);
+    let (_, text, _) = shell.run("doctor");
+    assert!(text.contains("a virtual machine (qemu)"));
+    assert!(text.contains("container test: not run, so nothing here says that a container works"));
+
+    let proven = shell.json("doctor --cycle");
+    let cycle = &proven["payload"]["runtime"]["cycle"];
+    assert_eq!(
+        cycle["states"],
+        json!(["created", "running", "exited", "absent"])
+    );
+    assert_eq!(cycle["mapping"]["uids"], 65_537);
+    shell.runtime.held().fails_at = Some("run");
+    assert_eq!(shell.code("doctor --cycle"), "runtime-failed");
+    assert!(shell.runtime.held().containers.is_empty());
+}
+
+#[test]
+fn a_failure_at_any_step_leaves_no_root_and_no_name_that_works() {
+    for step in ["acquire", "create", "start", "run", "stop"] {
+        let shell = Shell::new();
+        shell.create("other");
+        shell.runtime.held().fails_at = Some(step);
+        let failed = shell.create("dev");
+        assert_eq!(failed["diagnostics"][0]["code"], "runtime-failed", "{step}");
+        let found = shell.json("inspect dev");
+        assert_eq!(found["payload"]["environment"]["state"], "failed");
+        assert_eq!(found["payload"]["environment"]["current"], Value::Null);
+        assert_eq!(found["payload"]["environment"]["dataVolumes"], json!([]));
+        let held = shell.runtime.held();
+        assert_eq!(
+            (held.containers.len(), held.volumes.len()),
+            (1, 1),
+            "only the other one is left"
+        );
+        drop(held);
+
+        // A failed successor changes nothing about the root that is in use.
+        let before = shell.json("inspect other");
+        assert_eq!(shell.code("rebuild other"), "runtime-failed");
+        let after = shell.json("inspect other");
+        assert_eq!(after["target"], before["target"]);
+        let roots = &after["payload"]["environment"]["generations"];
+        assert_eq!(
+            (&roots[0]["state"], &roots[1]["state"]),
+            (&json!("ready"), &json!("failed"))
+        );
+        assert_eq!(
+            shell.runtime.held().volumes.len(),
+            1,
+            "its data is still there"
+        );
+
+        shell.runtime.held().fails_at = None;
+        assert_eq!(shell.create("dev")["status"], "success");
+        assert_eq!(shell.json("rebuild other")["target"]["generation"], 3);
+    }
+}
+
+#[test]
+fn another_system_with_apt_is_not_ubuntu() {
+    let foreign = SOURCES.replace("archive.ubuntu.com/ubuntu", "deb.debian.org/debian");
+    let trusted = SOURCES.replace("Types: deb", "Types: deb\nTrusted: yes");
+    for (os_release, sources) in [
+        (Some("ID=debian\nVERSION_ID=\"12\"\n"), None),
+        (Some("ID=ubuntu\nVERSION_ID=\"22.04\"\n"), None),
+        (Some("NAME=Ubuntu\n"), None),
+        (None, Some(foreign)),
+        (None, Some(trusted)),
+        (None, Some(String::new())),
+    ] {
+        let shell = Shell::new();
+        shell.runtime.held().os_release = os_release;
+        shell.runtime.held().sources = sources;
+        let result = shell.create("dev");
+        assert_eq!(result["status"], "verification-failed", "{result:#}");
+        assert_eq!(result["diagnostics"][0]["code"], "guest-mismatch");
+        assert_eq!(
+            shell.json("inspect dev")["payload"]["environment"]["state"],
+            "failed"
+        );
+        assert!(shell.runtime.held().containers.is_empty());
+    }
+}
+
+#[test]
+fn a_command_that_was_killed_is_cleaned_up_by_the_next_one() {
+    for step in ["acquire", "create", "run", "stop"] {
+        let shell = Shell::new();
+        shell.runtime.held().dies_at = Some(step);
+        let line = "create dev --distro ubuntu --release 24.04";
+        assert!(panic::catch_unwind(panic::AssertUnwindSafe(|| shell.run(line))).is_err());
+        shell.runtime.held().dies_at = None;
+        // Reading shows that it is not usable and changes nothing.
+        assert_eq!(
+            shell.json("inspect dev")["payload"]["environment"]["state"],
+            "provisioning"
+        );
+        assert_eq!(shell.code("rebuild dev"), "environment-not-ready");
+        assert_eq!(
+            shell.json("inspect dev")["payload"]["environment"]["state"],
+            "failed"
+        );
+        let held = shell.runtime.held();
+        assert!(
+            held.containers.is_empty() && held.volumes.is_empty(),
+            "{step}"
+        );
+        drop(held);
+        assert_eq!(shell.create("dev")["status"], "success");
+    }
+}
+
+#[test]
+fn an_interrupted_removal_can_be_finished() {
+    let shell = Shell::new();
+    let id = shell.create("dev")["target"]["environmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    shell.runtime.held().fails_at = Some("remove");
+    assert_eq!(shell.code("remove dev --yes"), "runtime-failed");
+    let state = || shell.json(&format!("inspect {id}"))["payload"]["environment"]["state"].clone();
+    assert_eq!(state(), "removing");
+    assert_eq!(shell.code("rebuild dev"), "environment-not-ready");
+    shell.runtime.held().fails_at = None;
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+    assert_eq!(state(), "removed");
+    assert!(shell.runtime.held().containers.is_empty());
+}
+
+#[test]
+fn a_root_that_runs_is_not_removed() {
+    let shell = Shell::new();
+    let created = shell.create("dev");
+    let environment = &created["payload"]["environment"];
+    let root = environment["generations"][0]["root"].as_str().unwrap();
+    shell.runtime.start(root).unwrap();
+    // A paused root has processes too.
+    for state in ["running", "paused"] {
+        shell.runtime.held().containers.get_mut(root).unwrap().1 = state.to_owned();
+        assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+        assert_eq!(
+            shell.json("inspect dev")["payload"]["environment"],
+            *environment,
+            "{state}"
+        );
+    }
+    shell.runtime.stop(root).unwrap();
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+#[test]
+fn a_root_that_is_started_at_the_last_moment_is_not_removed() {
+    let shell = Shell::new();
+    let created = shell.create("dev");
+    let root = &created["payload"]["environment"]["generations"][0]["root"];
+    let root = root.as_str().unwrap();
+    shell.runtime.held().starts_late = true;
+    assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+    assert_eq!(shell.runtime.held().containers[root].1, "running");
+    // The removal had begun, so nothing uses the environment any more. It can be finished.
+    shell.runtime.held().starts_late = false;
+    shell.runtime.stop(root).unwrap();
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+    assert!(shell.runtime.held().containers.is_empty());
+}
+
+#[test]
+fn a_cleanup_that_fails_only_stops_its_own_environment() {
+    let shell = Shell::new();
+    shell.create("other");
+    shell.runtime.held().dies_at = Some("start");
+    let line = "create dev --distro ubuntu --release 24.04";
+    assert!(panic::catch_unwind(panic::AssertUnwindSafe(|| shell.run(line))).is_err());
+    shell.runtime.held().dies_at = None;
+    let dev = shell.json("inspect dev")["payload"]["environment"].clone();
+    let root = dev["generations"][0]["root"].as_str().unwrap().to_owned();
+    shell.runtime.held().stuck.push(root.clone());
+
+    let id = dev["environmentId"].as_str().unwrap();
+    for line in [
+        "create third --distro ubuntu --release 24.04",
+        "rebuild other",
+        "remove third --yes",
+    ] {
+        let result = shell.json(line);
+        assert_eq!(result["status"], "success", "{line}");
+        let [warning] = &result["diagnostics"].as_array().unwrap()[..] else {
+            panic!("{line}: not one warning")
+        };
+        assert_eq!(
+            (&warning["code"], &warning["severity"]),
+            (&json!("cleanup-failed"), &json!("warning"))
+        );
+        assert!(warning["message"].as_str().unwrap().contains(id));
+    }
+    // A command about that environment says why it cannot go on.
+    assert_eq!(
+        shell.create("dev")["diagnostics"][0]["code"],
+        "runtime-failed"
+    );
+    assert_eq!(shell.code("rebuild dev"), "runtime-failed");
+    assert_eq!(
+        shell.json("inspect dev")["payload"]["environment"]["state"],
+        "provisioning"
+    );
+    assert!(shell.runtime.held().containers.contains_key(&root));
+
+    shell.runtime.held().stuck.clear();
+    assert_eq!(shell.create("dev")["status"], "success");
+    assert!(!shell.runtime.held().containers.contains_key(&root));
+}
+
+/// Without the right to read a directory, `rename` in it works and syncing it does not. Root may
+/// always read it, so the test needs another user.
+#[test]
+fn a_root_that_became_ready_is_kept_when_the_disk_does_not_confirm_it() {
+    if rustix::process::geteuid().is_root() {
+        println!("not run as root");
+        return;
+    }
+    let shell = Shell::new();
+    let records = shell.path("user");
+    let set = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let closed = records.clone();
+    shell.runtime.held().before_promotion = Some(Box::new(move || set(&closed, 0o300)));
+    let created = shell.create("dev");
+    set(&records, 0o700);
+    assert_eq!(
+        created["diagnostics"][0]["code"],
+        "environment-record-unusable"
+    );
+    let environment = &shell.json("inspect dev")["payload"]["environment"];
+    assert_eq!(environment["state"], "ready");
+    let root = environment["generations"][0]["root"].as_str().unwrap();
+    assert_eq!(shell.runtime.held().containers[root].1, "exited");
+    assert_eq!(shell.json("rebuild dev")["status"], "success");
+}
+
+#[test]
+fn a_check_removes_what_an_interrupted_one_left() {
+    let shell = Shell::new();
+    shell.runtime.held().dies_at = Some("start");
+    assert!(panic::catch_unwind(panic::AssertUnwindSafe(|| shell.run("doctor --cycle"))).is_err());
+    shell.runtime.held().dies_at = None;
+    assert_eq!(shell.runtime.held().containers.len(), 1);
+    shell.create("dev");
+    assert_eq!(shell.json("doctor --cycle")["status"], "success");
+    assert_eq!(shell.runtime.held().containers.len(), 1, "only the root");
+}
+
+#[test]
+fn the_same_request_builds_one_root() {
+    let shell = Shell::new();
+    let line = "create dev --distro ubuntu --release 24.04 --request r1";
+    let results: Vec<_> = thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| in_parallel(&shell, line)))
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    let count = |status| results.iter().filter(|(found, _)| *found == status).count();
+    assert_eq!(
+        (count("success"), count("unchanged")),
+        (1, 3),
+        "{results:?}"
+    );
+    assert!(results.iter().all(|(_, id)| *id == results[0].1));
+    let created = |calls: Vec<String>| calls.iter().filter(|c| c.starts_with("create")).count();
+    assert_eq!(created(shell.calls()), 1);
+    assert_eq!(
+        shell.json("rebuild dev --request r2 --generation 1")["status"],
+        "success"
+    );
+    assert_eq!(
+        shell.json("rebuild dev --request r2 --generation 1")["status"],
+        "unchanged"
+    );
+    assert_eq!(created(shell.calls()), 1);
+    assert_eq!(
+        shell.code("create other --distro ubuntu --release 24.04 --request r1"),
+        "request-already-used"
+    );
+
+    shell.runtime.held().fails_at = Some("start");
+    let line = "create third --distro ubuntu --release 24.04 --request r3";
+    assert_eq!(shell.code(line), "runtime-failed");
+    shell.runtime.held().fails_at = None;
+    assert_eq!(
+        shell.code(line),
+        "request-already-used",
+        "a failed request stays failed"
+    );
+}
+
+/// The status and environment of one command that competes with others.
+fn in_parallel(shell: &Shell, line: &str) -> (String, String) {
+    loop {
+        let result = shell.json(line);
+        // Two commands can meet before either has recorded the request. The loser may try again.
+        if result["diagnostics"][0]["code"] != "environment-busy" {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            return (
+                text(&result["status"]),
+                text(&result["target"]["environmentId"]),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_in_two_scopes_has_to_be_qualified() {
+    let shell = Shell::new();
+    let mine = shell.create("dev")["target"]["environmentId"].clone();
+    // An administrator's record with an environment of the same name.
+    let other = Shell::new();
+    other.create("dev");
+    let contents = fs::read_to_string(other.path("user/registry.json")).unwrap();
+    let contents = contents.replace(
+        "\"scope\":\"user\",\"ownerUid\":1000",
+        "\"scope\":\"system\"",
+    );
+    fs::create_dir_all(shell.path("system")).unwrap();
+    fs::write(shell.path("system/registry.json"), &contents).unwrap();
+    let system = EnvironmentRegistry::new(shell.path("system"), Owner::System, "test");
+    let theirs = system.read().unwrap().views()[0]
+        .environment
+        .environment_id
+        .to_string();
+
+    let result = shell.json("remove dev --yes");
+    assert_eq!(result["diagnostics"][0]["code"], "target-ambiguous");
+    let message = result["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains(mine.as_str().unwrap()) && message.contains(&theirs),
+        "{message}"
+    );
+    assert_eq!(
+        shell.json("inspect dev --scope user")["target"]["environmentId"],
+        mine
+    );
+    assert_eq!(
+        shell.json("inspect dev --scope system")["target"]["environmentId"],
+        theirs.as_str()
+    );
+    assert_eq!(
+        shell.json("list")["payload"]["environments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    shell.calls();
+    for line in [
+        "remove dev --yes --scope system",
+        &format!("rebuild {theirs}"),
+        "create x --distro ubuntu --release 24.04 --scope system",
+    ] {
+        assert_eq!(shell.code(line), "missing-capability", "{line}");
+    }
+    assert_eq!(shell.calls(), Vec::<String>::new());
+    assert_eq!(
+        fs::read_to_string(shell.path("system/registry.json")).unwrap(),
+        contents
+    );
+}
+
+#[test]
+fn the_scope_of_the_settings_is_about_packages() {
+    let shell = Shell::new();
+    fs::write(
+        shell.path("system.toml"),
+        "schema = 1\nscope = \"system\"\n",
+    )
+    .unwrap();
+    assert_eq!(shell.create("dev")["status"], "success");
+    assert_eq!(shell.json("inspect dev")["target"]["scope"], "user");
+}
+
+#[test]
+fn the_text_says_the_same_as_the_result() {
+    let shell = Shell::new();
+    let run = |line: &str| {
+        let (status, stdout, stderr) = shell.run(line);
+        assert_eq!(status, Status::Success, "{stderr}");
+        stdout
+    };
+    assert_eq!(run("list"), "No environments.\n");
+    assert!(
+        run("create dev --distro ubuntu --release 24.04")
+            .starts_with("dev  ready  ubuntu 24.04 x86_64  generation 1  user scope  env-")
+    );
+    let inspected = run("inspect dev");
+    for part in [
+        "persistent data: scud-",
+        "generation 1: ready",
+        "digest: sha256:",
+        "found inside: ubuntu 24.04 amd64, apt 2.8.3",
+        "started with 2 packages",
+    ] {
+        assert!(inspected.contains(part), "{inspected}");
+    }
+    assert!(run("remove dev").ends_with("Repeat the command with --yes to remove it.\n"));
+    assert!(run("remove dev --yes").contains("persistent data, kept: scud-"));
+    assert_eq!(shell.code("list --env native"), "invalid-arguments");
+}
