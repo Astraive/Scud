@@ -51,7 +51,8 @@ class Slice(Host):
 
     def unmanaged(self):
         """The files of the user that are neither Scud's records, Podman's storage nor GitHub's running job."""
-        others = (".local/share/containers", ".local/share/scud", ".config/scud", ".cache", "work", "actions-runner", "runners")
+        others = (".local/share/containers", ".local/share/scud", ".local/state/scud", ".config/scud", ".cache", "work",
+                  "actions-runner", "runners")
         places = " -o ".join(f"-path ./{place}" for place in others)
         return set(self.lab.text(f"cd ~ && find . \\( {places} \\) -prune -o -type f -exec sha256sum {{}} +").splitlines())
 
