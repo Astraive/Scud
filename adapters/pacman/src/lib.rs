@@ -16,7 +16,7 @@ use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
     EnvironmentRecord, Evidence, InstallReason, InstalledPackage, Lookup, Owner, PackageCandidate,
     PackageChange, PackageDetail, PackageIndex, PackageName, PackageRequest, Plan, Proposal,
-    Relation, RepositoryName, SourceId, Target,
+    RawRecord, Relation, RepositoryName, SourceId, Target,
 };
 
 mod change;
@@ -268,6 +268,11 @@ impl PacmanBackend {
                     .map(|names| names.split("  ").map(str::to_owned).collect()),
                 download_size_raw: record.size("Download Size"),
                 installed_size_raw: record.size("Installed Size"),
+                raw: Some(RawRecord {
+                    adapter: self.id.clone(),
+                    format: "pacman-si-7".to_owned(),
+                    text: record.text.to_owned(),
+                }),
             });
         }
         Ok(Lookup { found, indexes })
@@ -366,6 +371,23 @@ impl Backend for PacmanBackend {
     ) -> Result<Vec<InstalledPackage>, BackendFailure> {
         let database = self.database(progress)?;
         self.settled_inventory(&database, progress)
+    }
+
+    /// pacman keeps no origin. It counts a package as its repositories' own while one of them has
+    /// its name.
+    fn installed_from(
+        &self,
+        _target: &Target,
+        source: &SourceId,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<BTreeSet<String>, BackendFailure> {
+        if *source != self.source {
+            return Err(BackendFailure::Unsupported);
+        }
+        self.database(progress)?;
+        // Without a match, pacman ends like a search.
+        let names = self.programs.pacman(["-Qqn"])?.matches(progress)?;
+        Ok(names.lines().map(str::to_owned).collect())
     }
 
     fn search(

@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, EnvironmentId, IdentifierError,
-    Operation, Origin, PackageSelector, Scope, SelectorError, SettingsError, SourceId, Status,
-    TargetIdentity,
+    Operation, Origin, PackageName, PackageSelector, Scope, SelectorError, SettingsError,
+    SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -52,6 +52,41 @@ pub enum Cause {
         refused: SourceId,
         excluded_by: Origin,
     },
+    #[error(
+        "source `{source_id}` means two things: {first} and {second} both define it; give one of them another ID"
+    )]
+    SourceIdReused {
+        source_id: SourceId,
+        first: String,
+        second: String,
+    },
+    #[error(
+        "version `{0}` has no meaning for several package systems at once; name the source, as in `source:package`"
+    )]
+    IncomparableVersions(String),
+    /// Nothing was found, and a source could not say whether it has the package.
+    #[error("no match in what Scud has, but that is no proof that there is none: {}", .0.join("; "))]
+    InsufficientEvidence(Vec<String>),
+    /// Some source has the package, and none of the candidates may be used.
+    #[error("`{package}` cannot be installed: {}", .reasons.join("; "))]
+    NoEligibleCandidate {
+        package: String,
+        reasons: Vec<String>,
+    },
+    #[error("{package} can only be installed in an environment of {userland}, and there is none")]
+    EnvironmentRequired { package: String, userland: String },
+    #[error("`{application}` is an application and no package; name one of its packages: {}", .packages.join(", "))]
+    ApplicationIsNoPackage {
+        application: PackageName,
+        packages: Vec<String>,
+    },
+    #[error("{0}")]
+    OldMetadata(String),
+    #[error("no source `{0}` is configured")]
+    UnknownSource(SourceId),
+    /// A configured source could not be used. The failure says why.
+    #[error("{0}")]
+    Source(SourceFailure),
     #[error("every source of environment `{0}` is excluded by `policy.allowed_sources`")]
     NoPermittedSource(EnvironmentId),
     #[error("environment `{0}` is not configured")]
@@ -129,6 +164,8 @@ pub enum Domain {
     Policy,
     Capability,
     Backend,
+    /// A source that Scud reads itself, or its metadata.
+    Source,
     /// Scud's own record of what is installed.
     Store,
 }
@@ -184,6 +221,39 @@ impl Cause {
             Self::SourceRefused { .. } | Self::NoPermittedSource(_) => {
                 ("source-refused", Domain::Policy, Unauthorized, Retry::Never)
             }
+            Self::SourceIdReused { .. } => {
+                ("source-id-reused", Domain::Settings, Rejected, Retry::Never)
+            }
+            Self::UnknownSource(_) => ("unknown-source", Domain::Request, Rejected, Retry::Never),
+            Self::Source(failure) => failure.code.classify(),
+            Self::IncomparableVersions(_) => (
+                "version-incomparable",
+                Domain::Request,
+                Rejected,
+                Retry::Never,
+            ),
+            Self::InsufficientEvidence(_) => {
+                ("insufficient-evidence", Domain::Source, Failed, Retry::Safe)
+            }
+            Self::NoEligibleCandidate { .. } => (
+                "no-eligible-candidate",
+                Domain::Policy,
+                Rejected,
+                Retry::Never,
+            ),
+            Self::EnvironmentRequired { .. } => (
+                "environment-required",
+                Domain::Target,
+                Rejected,
+                Retry::Never,
+            ),
+            Self::ApplicationIsNoPackage { .. } => (
+                "application-no-package",
+                Domain::Request,
+                Rejected,
+                Retry::Never,
+            ),
+            Self::OldMetadata(_) => ("source-metadata-old", Domain::Source, Failed, Retry::Safe),
             Self::UnknownEnvironment(_) | Self::NoEnvironment(_) => (
                 "target-not-configured",
                 Domain::Target,
@@ -277,6 +347,31 @@ impl Cause {
                     Retry::AfterReconcile,
                 ),
             },
+        }
+    }
+}
+
+impl SourceProblem {
+    fn classify(self) -> (&'static str, Domain, Status, Retry) {
+        use Status::{Failed, Unauthorized, VerificationFailed};
+        let policy = |code| (code, Domain::Policy, Unauthorized, Retry::Never);
+        let invalid = |code| (code, Domain::Source, VerificationFailed, Retry::Never);
+        let missing = |code| (code, Domain::Source, Failed, Retry::Safe);
+        match self {
+            Self::NotApproved => policy("source-not-approved"),
+            Self::PolicyChanged => policy("source-policy-changed"),
+            Self::Disabled => policy("source-disabled"),
+            Self::Excluded => policy("source-refused"),
+            Self::Signature => invalid("source-signature-invalid"),
+            Self::WrongRelease => invalid("source-wrong-release"),
+            Self::Expired => invalid("source-metadata-expired"),
+            Self::MirrorLags => invalid("source-mirror-lags"),
+            Self::Incomplete => invalid("source-metadata-incomplete"),
+            Self::Collision => invalid("source-identity-collision"),
+            Self::Busy => missing("source-busy"),
+            Self::Unreachable => missing("source-unavailable"),
+            Self::Timeout => missing("source-timeout"),
+            Self::Local => missing("source-record-unusable"),
         }
     }
 }

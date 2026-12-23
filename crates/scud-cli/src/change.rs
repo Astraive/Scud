@@ -7,10 +7,10 @@ use std::{
 };
 
 use scud_core::{
-    Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest, Completion,
-    Component, Diagnostic, Digest, Domain, Ending, Envelope, Error, InstalledPackage,
-    NotAuthorized, Operation, Outcome, OutcomeState, PackageSelector, Payload, Plan, PlanId,
-    Receipt, Retry, Router, Severity, Status, Timestamp,
+    Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest,
+    Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error, InstalledPackage,
+    NotAuthorized, Operation, Outcome, OutcomeState, PackageIndex, PackageSelector, Payload, Plan,
+    PlanId, Receipt, Retry, Router, Severity, Status, Timestamp,
 };
 use scud_store::{Entry, Journal, StoreError};
 
@@ -32,6 +32,13 @@ pub struct ChangeOptions {
     /// How long to wait for another package manager to finish.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
+}
+
+impl ChangeOptions {
+    /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
+    pub fn is_preview(&self, json: bool) -> bool {
+        self.dry_run || json && self.plan.is_none()
+    }
 }
 
 pub fn journal(context: &Context) -> Journal {
@@ -61,8 +68,7 @@ pub fn run(
     };
     let unusable = |error: StoreError| failed(journal_cause(&error));
 
-    // Whoever reads JSON is no person who could answer.
-    let preview = options.dry_run || json && options.plan.is_none();
+    let preview = options.is_preview(json);
     let may_apply = !preview && (options.plan.is_some() || context.ask.is_some());
     let is_root = context.actor_uid == 0;
     if plan.proposal.nothing_to_do {
@@ -95,7 +101,14 @@ pub fn run(
     }
     if preview {
         let plan = Box::new(plan);
-        return Ok(Envelope::success(operation, target, Payload::Plan { plan }));
+        return Ok(Envelope::success(
+            operation,
+            target,
+            Payload::Plan {
+                plan,
+                routing: None,
+            },
+        ));
     }
     if plan.proposal.requires_root && !is_root {
         return Ok(refused(plan, &failed(Cause::RootRequired)));
@@ -202,11 +215,14 @@ pub fn run(
     Ok(finished(operation, entry.receipt, applied.err()))
 }
 
-/// Fetches package lists for a later update. The lists that an update uses must not change under
-/// it, so this waits for its turn like an operation, and is none.
-pub fn refresh(router: &Router, context: &Context, progress: Progress) -> Result<Envelope, Error> {
-    let operation = Operation::Refresh;
-    let failed = |cause| Error::new(cause, Some(operation));
+/// Fetches the package lists for a later update. The lists that an update uses must not change
+/// under it, so this waits for its turn like an operation, and is none.
+pub fn refresh(
+    router: &Router,
+    context: &Context,
+    progress: Progress,
+) -> Result<Answer<Vec<PackageIndex>>, Error> {
+    let failed = |cause| Error::new(cause, Some(Operation::Refresh));
     if context.actor_uid != 0 {
         return Err(failed(Cause::RootRequired));
     }
@@ -214,11 +230,7 @@ pub fn refresh(router: &Router, context: &Context, progress: Progress) -> Result
     let _writer = journal
         .lock(Instant::now() + Duration::from_secs(DEFAULT_WAIT.into()))
         .map_err(|error| failed(journal_cause(&error)))?;
-    let answer = router.refresh(progress)?;
-    let payload = Payload::Refresh {
-        indexes: answer.value,
-    };
-    Ok(Envelope::success(operation, Some(answer.target), payload))
+    router.refresh(progress)
 }
 
 /// Looks at the environment of every operation without a known outcome and records what it finds.
@@ -366,6 +378,7 @@ fn refused(plan: Plan, error: &Error) -> Envelope {
     Envelope {
         payload: Some(Payload::Plan {
             plan: Box::new(plan),
+            routing: None,
         }),
         ..Envelope::failure(error)
     }
