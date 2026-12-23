@@ -59,6 +59,15 @@ The review found races, an ID of the system that was taken, replaced files that 
 | XDG-004 | A default can change more than once. | In the VM, by `gio mime`: another entry, then the first one again. Without the first one the other was the default, and without both the user's own. Fixture: both orders, with and without a choice of before, and a `mimeapps.list` that is a link with mode 0600 and stays both. |
 | REGISTRY-002 | Only a list that cannot be read is a failure. | Fixture: the script that lists the programs of a package, with a stand-in for `dpkg-query`. A dangling path at the end is left out, and a failure of `dpkg-query` is one of the script. |
 
+## Together with shared directories
+
+The branch then got the change with Debian, Fedora, Kali and shared directories, and a lock for each root that starts. These observations are from revision `e014ecd4`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51438849079/job/158950825573) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51438849079/job/158950825639), where everything above was repeated too.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| LAUNCH-004, COEXIST-001 | Several users of an idle root all get it. | On `65eba097` one of three equal exports had failed once in twenty rounds, because Podman refuses to start a root that somebody else has just started. Now twenty rounds of five programs at once: all ran, and the root was stopped again after each. The twenty rounds of three equal exports each had one `created` and two `unchanged`. Fixture: ten rounds of five, which fail without the lock. |
+| ROUTE-004 | Parts of the host are refused by one list. | `linux-image-generic` and `grub-pc`: `host-only` before the root was started. Fedora's `kmod` and `kmod-devel` were planned. |
+
 ## Review record
 
 The command `jq-ubuntu-24.04` in the VM:
