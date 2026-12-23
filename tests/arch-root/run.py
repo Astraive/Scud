@@ -291,7 +291,7 @@ def main():
         heading("Adapter tests with the real pacman")
         with disposable(root, work) as copy:
             enter(copy, "/opt/native-tests", "--include-ignored", capture_output=False)
-        for step in (queries, side_effects, drift, *lifecycle.STEPS, *updates.STEPS, *catalog.STEPS):
+        for step in (queries, side_effects, drift, *catalog.STEPS, *lifecycle.STEPS, *updates.STEPS):
             with disposable(root, work) as copy:
                 step(copy)
         if args.measure:
