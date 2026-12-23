@@ -11,7 +11,9 @@ use scud_core::{
     RootGeneration, RuntimeReport, Scope, Severity, SourceId, Status, TargetIdentity, Timestamp,
     Transition,
 };
-use scud_runtime::{ApprovedImages, Environments, Job, Leftover, Order, Runtime, Streams, prove};
+use scud_runtime::{
+    ApprovedImages, Ended, Environments, Job, Leftover, Order, Runtime, Streams, prove,
+};
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
 use crate::{Arguments, Context, VERSION};
@@ -462,14 +464,13 @@ impl Finder<'_> {
     }
 }
 
-/// Runs a program for `scud exec` and returns its exit code. An error means that it was never
-/// started.
+/// Runs a program for `scud exec`. An error means that it was never started.
 pub fn exec(
     asked: &ExecArguments,
     settings: &EffectiveSettings,
     arguments: &Arguments,
     context: &Context,
-) -> std::result::Result<u8, Error> {
+) -> std::result::Result<Ended, Error> {
     let start = || {
         let foreign = foreign(arguments, context)?;
         let streams = match (asked.tty, foreign.input_is_terminal) {
@@ -494,13 +495,13 @@ pub fn exec(
     start().map_err(|cause| Error::new(cause, Some(Operation::Exec)))
 }
 
-/// Opens a shell for `scud env enter` and returns its exit code.
+/// Opens a shell for `scud env enter`.
 pub fn enter(
     target: &TargetArguments,
     settings: &EffectiveSettings,
     arguments: &Arguments,
     context: &Context,
-) -> std::result::Result<u8, Error> {
+) -> std::result::Result<Ended, Error> {
     let start = || {
         let foreign = foreign(arguments, context)?;
         if !foreign.input_is_terminal || !foreign.output_is_terminal {
@@ -526,7 +527,7 @@ fn start(
     settings: &EffectiveSettings,
     context: &Context,
     foreign: &Foreign,
-) -> Result<u8> {
+) -> Result<Ended> {
     let owner = Owner::User { uid: foreign.uid };
     let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
     let finder = Finder {
