@@ -175,6 +175,12 @@ impl EnvironmentRegistry {
             if existing.is_some() {
                 return Ok(None);
             }
+            // So may one that shares something else.
+            let taken = registry.shares();
+            for share in &root.shares {
+                let apart = share.apart(taken.iter());
+                apart.map_err(|problem| EnvironmentError::ShareRefused(vec![problem]))?;
+            }
             let generation = match place {
                 Place::New(name) => {
                     if let Some(taken) = registry.names.get(name) {
