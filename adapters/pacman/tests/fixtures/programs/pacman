@@ -35,6 +35,8 @@ if [ -e "$replies/$query.ask" ]; then
     done 3<"$replies/$query.ask"
     rm -f "$replies/db.lck"
     [ "$answer" = y ] || exit 1
+    # What it prints while it makes the change.
+    [ ! -e "$replies/$query.then" ] || cat "$replies/$query.then" >&2
     # The transaction starts and fails.
     [ ! -e "$replies/$query.fails" ] || { cat "$replies/$query.fails" >&2; exit 1; }
 fi

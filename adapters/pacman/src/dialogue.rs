@@ -146,14 +146,15 @@ impl Transcript {
         lines.map_while(|line| line.strip_prefix(":: ")).collect()
     }
 
-    /// pacman reports success even if one of these failed, and does not say which one.
-    pub fn failed_steps(&self) -> Vec<String> {
-        let mut messages = self.messages();
-        messages.retain(|line| {
-            line == "error: command failed to execute correctly"
-                || line.starts_with("error: command terminated by signal ")
-        });
-        messages
+    /// The errors since the first `agreed` bytes. pacman reports success even if a script or hook
+    /// failed or could not be started, so any error that it prints after the yes counts.
+    pub fn failed_steps(&self, agreed: usize) -> Vec<String> {
+        let since = self.text.get(agreed..).unwrap_or(&self.text);
+        since
+            .lines()
+            .filter(|line| line.starts_with("error: "))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The configuration files of `warning: /etc/foo installed as /etc/foo.pacnew`.

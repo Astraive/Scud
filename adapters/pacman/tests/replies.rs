@@ -806,22 +806,48 @@ fn a_failed_fetch_keeps_the_lists_of_the_last_one() {
 }
 
 #[test]
-fn a_failed_hook_and_an_open_decision_are_reported() {
+fn a_list_that_pacman_never_fetches_is_named_with_its_setting() {
+    let replies = update();
+    replies.set("Usage.extra", "Search\nInstall\n");
+    let blockers = replies.blockers(ChangeRequest::Update);
+    assert_eq!(blockers[0].0, BlockerCode::PackageLists);
+    assert!(
+        blockers[0].1.contains("list of extra, because its `Usage`"),
+        "{blockers:?}"
+    );
+    replies.set("Usage.extra", "Sync\nInstall\nUpgrade\n");
+    assert!(replies.plan(ChangeRequest::Update).unwrap().is_applicable());
+}
+
+#[test]
+fn a_failed_step_and_an_open_decision_are_reported() {
+    let new_file = "warning: /etc/jq.conf installed as /etc/jq.conf.pacnew";
+    for step in [
+        "error: command failed to execute correctly",
+        // pacman says these about steps that it could not even start.
+        "error: unable to run hook zz.hook: could not satisfy dependencies",
+        "error: could not fork a new process (Cannot allocate memory)",
+    ] {
+        let replies = installation();
+        let plan = replies.plan(ChangeRequest::Install).unwrap();
+        replies.set("-S.err", "error: failed retrieving a file from a mirror\n");
+        let printed = format!("{new_file}\nwarning: something installed as usual\n{step}\n");
+        replies.set("-S.then", &printed);
+        let completion = replies.complete(plan).unwrap();
+        assert!(completion.succeeded);
+        assert_eq!(completion.new_configuration, ["/etc/jq.conf.pacnew"]);
+        // What went wrong before the yes was no part of the change.
+        assert_eq!(completion.failed_steps, [step]);
+    }
+
     let replies = installation();
     let plan = replies.plan(ChangeRequest::Install).unwrap();
-    replies.set(
-        "-S.err",
-        "warning: /etc/jq.conf installed as /etc/jq.conf.pacnew\n\
-         warning: something installed as usual\n\
-         error: command failed to execute correctly\n",
-    );
+    let error = "error: failed to commit transaction (unexpected error)";
+    replies.set("-S.fails", &format!("{new_file}\n{error}\n"));
     let completion = replies.complete(plan).unwrap();
-    assert!(completion.succeeded);
+    assert!(!completion.succeeded);
     assert_eq!(completion.new_configuration, ["/etc/jq.conf.pacnew"]);
-    assert_eq!(
-        completion.failed_steps,
-        ["error: command failed to execute correctly"]
-    );
+    assert_eq!(completion.failed_steps, [error]);
 }
 
 #[test]

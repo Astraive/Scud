@@ -17,7 +17,7 @@ pub struct Completion {
     pub succeeded: bool,
     /// Its own warnings and errors, for people.
     pub messages: Vec<String>,
-    /// Scripts and hooks that failed, although it reported success.
+    /// The errors of scripts, hooks and other steps, although it may have reported success.
     #[serde(default)]
     pub failed_steps: Vec<String>,
     /// Configuration files that it put beside the existing ones. Somebody has to compare them.
@@ -30,7 +30,7 @@ pub struct Completion {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Ending {
     /// Scud heard the native package manager report success, so everything had run by then. That
-    /// includes the scripts and hooks that `failed`.
+    /// includes the steps that `failed`.
     Reported { failed: Vec<String> },
     /// Only the native log says that every package was changed. It names the `hooks` that were
     /// started after that, and not whether they finished.
@@ -126,7 +126,7 @@ impl Outcome {
             problems.extend(match ending {
                 Ending::Reported { failed } if failed.is_empty() => None,
                 Ending::Reported { failed } => Some(format!(
-                    "every package is as planned, but a script or hook failed: {}",
+                    "every package is as planned, but a script, a hook or another step failed: {}",
                     failed.join(", ")
                 )),
                 Ending::Logged { hooks } => Some(format!(

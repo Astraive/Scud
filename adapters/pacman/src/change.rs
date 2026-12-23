@@ -492,7 +492,8 @@ impl PacmanBackend {
         // An interrupt at the terminal ends Scud, and pacman still finishes what it has begun.
         command.process_group(0);
 
-        let mut agreed = false;
+        // How much pacman had printed when Scud said yes.
+        let mut agreed = None;
         let mut stopped = None;
         let transcript = dialogue::hold(&mut command, directory.path(), |text, question| {
             let goes = dialogue::conflict(question).or_else(|| dialogue::replacement(question));
@@ -505,7 +506,7 @@ impl PacmanBackend {
             }
             match self.still_planned(plan, &database, text, progress) {
                 Ok(()) => {
-                    agreed = true;
+                    agreed = Some(text.len());
                     Reply::LastYes
                 }
                 Err(failure) => {
@@ -518,18 +519,18 @@ impl PacmanBackend {
             return Err(failure);
         }
         let completion = Completion {
-            succeeded: true,
+            succeeded: transcript.succeeded(),
             messages: transcript.messages(),
-            failed_steps: transcript.failed_steps(),
+            failed_steps: agreed.map_or_else(Vec::new, |agreed| transcript.failed_steps(agreed)),
             new_configuration: transcript.new_configuration(),
         };
         // pacman only took over the lists, and that needs no question.
-        if !agreed && actions.is_empty() && transcript.has_nothing_to_do() {
+        if agreed.is_none() && actions.is_empty() && transcript.has_nothing_to_do() {
             let native = database.join("sync");
             self.settled(&database, &plan.proposal.inputs, Some(&native), progress)?;
             return Ok(completion);
         }
-        if !agreed {
+        if agreed.is_none() {
             // It ended before the question, so nothing has changed.
             return Err(if transcript.found_the_lock_held() {
                 BackendFailure::Busy
@@ -539,10 +540,15 @@ impl PacmanBackend {
             });
         }
         // From here on no failure may say that nothing has changed. Only a look can.
-        if transcript.succeeded() {
-            Ok(completion)
+        if completion.succeeded {
+            return Ok(completion);
+        }
+        let failure = transcript.failure(progress);
+        // The part that was made may have left files that somebody has to compare.
+        if completion.new_configuration.is_empty() {
+            Err(failure)
         } else {
-            Err(transcript.failure(progress))
+            Ok(completion)
         }
     }
 
