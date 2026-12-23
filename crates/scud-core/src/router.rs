@@ -2,9 +2,9 @@ use std::cmp::Ordering;
 
 use crate::{
     AuthorizedPlan, Backend, BackendFailure, Capability, Cause, ChangeRequest, Completion,
-    Component, EffectiveSettings, EnvironmentRecord, Error, Evidence, InstalledPackage, Lookup,
-    Operation, PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest,
-    PackageSelector, Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
+    Component, EffectiveSettings, Ending, EnvironmentRecord, Error, Evidence, InstalledPackage,
+    Lookup, Operation, PackageCandidate, PackageChange, PackageDetail, PackageIndex,
+    PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -209,12 +209,12 @@ impl<'a> Router<'a> {
             .map(|answer| answer.value)
     }
 
-    /// Whether the transaction of an operation ran to its end, from the native log.
-    pub fn finished(&self, plan: &Plan, operation_id: &str) -> Result<bool, Error> {
+    /// What the native log says about the end of an operation.
+    pub fn ending(&self, plan: &Plan, operation_id: &str) -> Result<Ending, Error> {
         let bound = self.bind_plan(plan)?;
         bound
             .dispatch(plan.change.into(), Capability::Reconcile, |target| {
-                bound.backend.finished(target, operation_id)
+                bound.backend.ending(target, operation_id)
             })
             .map(|answer| answer.value)
     }

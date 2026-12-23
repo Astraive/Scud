@@ -42,7 +42,7 @@ pub use plan::{
     ChangeRequest, Component, Effect, Evidence, Impact, Inputs, Leftovers, NotAuthorized,
     PackageChange, Plan, PlanId, PlanIdError, Policy, Proposal, SignatureVerdict, SourceTrust,
 };
-pub use receipt::{Completion, Outcome, OutcomeState, Receipt};
+pub use receipt::{Completion, Ending, Outcome, OutcomeState, Receipt};
 pub use router::{Answer, Router};
 pub use selector::{PackageSelector, Relation, SelectorError, VersionConstraint};
 pub use settings::{

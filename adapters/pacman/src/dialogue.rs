@@ -146,12 +146,18 @@ impl Transcript {
         lines.map_while(|line| line.strip_prefix(":: ")).collect()
     }
 
-    /// Translates an ended conversation that did not reach its goal.
+    /// Whether pacman ended because another program holds its lock. A script of a package that
+    /// calls pacman prints the same line, so this means nothing once a transaction has started.
+    pub fn found_the_lock_held(&self) -> bool {
+        self.text
+            .lines()
+            .any(|line| line == "error: failed to init transaction (unable to lock database)")
+    }
+
+    /// Translates an ended conversation that did not reach its goal. It never says that nothing
+    /// was changed.
     pub fn failure(&self, progress: Progress) -> BackendFailure {
         let says = |text: &str| self.text.contains(text);
-        if says("(unable to lock database)") {
-            return BackendFailure::Busy;
-        }
         for message in self.messages() {
             progress(&format!("pacman: {message}"));
         }

@@ -1,7 +1,11 @@
 //! `scud install` and `scud remove` over the synthetic adapter: what is dispatched, what is
 //! recorded and what the user learns. The real pacman is in `tests/arch-root`.
 
-use std::{cell::RefCell, fs, time::Instant};
+use std::{
+    cell::RefCell,
+    fs, thread,
+    time::{Duration, Instant},
+};
 
 use scud_adapter_synthetic::SyntheticBackend;
 use scud_core::{Capability, Plan, Status};
@@ -335,11 +339,45 @@ fn an_ordinary_user_can_preview_and_not_apply() {
         (code(&result), &result["status"]),
         ("permission-denied", &json!("unauthorized"))
     );
-    // Without an ID there is only the preview, because nothing that is agreed to could follow.
-    assert_eq!(shell.run("install jq").status, Status::Success);
+    // Without an ID the plan is shown and nobody is asked, because nothing could follow. It was
+    // not applied, so a script must not go on.
+    let shown = shell.run("install jq");
+    assert_eq!(shown.status, Status::Unauthorized);
+    assert!(shown.stdout.contains("Preview only."), "{}", shown.stdout);
+    assert_eq!(shell.run("install jq --dry-run").status, Status::Success);
     assert_eq!(*shell.asked.borrow(), "");
     assert_eq!(shell.applied(), 0);
     assert!(!shell.settings("operations").exists());
+}
+
+#[test]
+fn without_a_person_or_an_id_nothing_is_approved() {
+    let shell = shell(|_| {});
+    let shown = shell.run("install jq");
+    assert_eq!(shown.status, Status::Rejected);
+    assert!(shown.stdout.contains("Preview only."), "{}", shown.stdout);
+    assert!(shown.stderr.contains("error[not-approved]"));
+    assert_eq!(shell.applied(), 0);
+}
+
+#[test]
+fn reading_the_plan_does_not_use_up_the_waiting_time() {
+    let shell = Shell {
+        answer: Some(true),
+        thinks_for: Duration::from_millis(1200),
+        ..shell(|_| {})
+    };
+    let journal = Journal::new(shell.settings("operations"), "test");
+    let other = journal.lock(Instant::now()).unwrap();
+    // Another operation ends half a second after the answer.
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(Duration::from_millis(1700));
+            drop(other);
+        });
+        shell.run("install jq --wait 1")
+    });
+    assert_eq!(ran.status, Status::Success, "{}", ran.stderr);
 }
 
 #[test]
@@ -443,7 +481,15 @@ fn an_interrupted_change_stays_unresolved_until_it_is_inspected() {
 
 #[test]
 fn an_unheard_end_is_looked_up_in_the_native_log() {
-    for (finished, state) in [(true, "succeeded"), (false, "needs-repair")] {
+    let logged = |hooks: &[&str]| json!({ "kind": "logged", "hooks": hooks });
+    for (ending, expected) in [
+        (
+            logged(&["90-mkinitcpio-install.hook"]),
+            "last hooks may not have finished: 90-mkinitcpio-install.hook",
+        ),
+        (logged(&[]), "last hooks may not have finished"),
+        (json!({ "kind": "missing" }), "did not end properly"),
+    ] {
         let shell = shell(|_| {});
         let result = shell.install();
         // What is left when Scud was killed after the native package manager had started.
@@ -456,11 +502,17 @@ fn an_unheard_end_is_looked_up_in_the_native_log() {
 
         let shell = shell.with(|e| {
             e["installed"] = e["installedAfter"].clone();
-            e["finished"] = json!(finished);
+            e["ending"] = ending;
         });
         let inspected = shell.json("reconcile");
         let found = &inspected["payload"]["operations"][0];
-        assert_eq!(found["outcome"]["state"], state);
+        // The log cannot say that everything ran, so this is never a plain success.
+        assert_eq!(code(&inspected), "needs-repair");
+        assert_eq!(found["outcome"]["state"], "needs-repair");
+        let [problem] = &found["outcome"]["problems"].as_array().unwrap()[..] else {
+            panic!("one problem: {found}")
+        };
+        assert!(problem.as_str().unwrap().contains(expected), "{problem}");
         assert_eq!(found["completion"], Value::Null);
     }
 }

@@ -14,6 +14,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
+use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
 use scud_core::{
     Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope, Error,
     Inventory, Layer, LayerSettings, Observation, Operation, PackageSelector, Payload, Retry,
@@ -111,7 +112,6 @@ fn exit_code_help() -> String {
 }
 
 /// What a frontend provides besides the arguments.
-#[derive(Clone)]
 pub struct Context<'a> {
     pub backends: &'a [&'a dyn Backend],
     pub system_settings: &'a Path,
@@ -131,15 +131,6 @@ pub struct Context<'a> {
     pub width: Option<usize>,
 }
 
-impl Context<'_> {
-    fn without_questions(&self, silent: bool) -> Self {
-        Self {
-            ask: self.ask.filter(|_| !silent),
-            ..self.clone()
-        }
-    }
-}
-
 /// Runs the process's own command line.
 pub fn main(
     backends: &[&dyn Backend],
@@ -156,7 +147,7 @@ pub fn main(
         operations: operations.into(),
         actor_uid: rustix::process::geteuid().as_raw(),
         ask: interactive.then_some(&ask),
-        width: rustix::termios::tcgetwinsize(io::stdout())
+        width: tcgetwinsize(io::stdout())
             .ok()
             .map(|size| size.ws_col.into())
             .filter(|columns| *columns > 0),
@@ -176,6 +167,10 @@ pub fn main(
 /// Asks on standard error, so that standard output holds only the result.
 fn ask(question: &str) -> bool {
     let mut answer = String::new();
+    // Whatever was typed before the plan could be read is no answer to it.
+    if tcflush(io::stdin(), QueueSelector::IFlush).is_err() {
+        return false;
+    }
     let mut stderr = io::stderr().lock();
     let asked = write!(stderr, "{question}").and_then(|()| stderr.flush());
     asked.is_ok()
@@ -291,17 +286,18 @@ fn execute(
             ChangeRequest::Install,
             &selector(package, Operation::Install)?,
             options,
+            arguments.json,
             &Router::new(context.backends, &settings(Operation::Install)?),
-            // Whoever reads JSON is no person who could answer.
-            &context.without_questions(arguments.json),
+            context,
             progress,
         ),
         Command::Remove { package, options } => change::run(
             ChangeRequest::Remove,
             &selector(package, Operation::Remove)?,
             options,
+            arguments.json,
             &Router::new(context.backends, &settings(Operation::Remove)?),
-            &context.without_questions(arguments.json),
+            context,
             progress,
         ),
         Command::History { id } => change::history(id.as_deref(), context),
