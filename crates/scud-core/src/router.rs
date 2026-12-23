@@ -233,6 +233,20 @@ impl<'a> Router<'a> {
             .map(|answer| answer.value)
     }
 
+    /// Makes environments usable again that a change left in the middle and that are complete.
+    pub fn settle(&self, progress: Progress) -> Result<(), Error> {
+        for backend in self.backends {
+            backend.settle(progress).map_err(|failure| {
+                let backend = backend.id().clone();
+                Error::new(
+                    Cause::Backend { backend, failure },
+                    Some(Operation::Reconcile),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// The only way to a mutation.
     pub fn apply(
         &self,

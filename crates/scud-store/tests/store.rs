@@ -56,6 +56,7 @@ fn package(name: &str, version: &str, reason: InstallReason) -> InstalledPackage
         arch: "x86_64".into(),
         version_raw: version.into(),
         reason,
+        incomplete: None,
     }
 }
 

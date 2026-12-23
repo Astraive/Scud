@@ -35,6 +35,8 @@ pub enum Ending {
     /// Only the native log says that every package was changed. It names the `hooks` that were
     /// started after that, and not whether they finished.
     Logged { hooks: Vec<String> },
+    /// The native log says that all of it ended without an error, scripts and hooks included.
+    Ended,
     /// Nothing says that it reached its end.
     Missing,
 }
@@ -109,10 +111,7 @@ impl Outcome {
             .iter()
             .map(|difference| {
                 let state = |package: &Option<InstalledPackage>| match package {
-                    Some(package) => format!(
-                        "{} {} ({})",
-                        package.name, package.version_raw, package.reason
-                    ),
+                    Some(package) => package.to_string(),
                     None => "nothing".to_owned(),
                 };
                 format!(
@@ -124,6 +123,7 @@ impl Outcome {
             .collect();
         if problems.is_empty() {
             problems.extend(match ending {
+                Ending::Ended => None,
                 Ending::Reported { failed } if failed.is_empty() => None,
                 Ending::Reported { failed } => Some(format!(
                     "every package is as planned, but a script, a hook or another step failed: {}",
@@ -200,6 +200,7 @@ fn expected(proposal: &Proposal, baseline: &[InstalledPackage]) -> Vec<Installed
                         arch: action.arch.clone(),
                         version_raw: version.clone(),
                         reason: action.reason,
+                        incomplete: None,
                     },
                 );
             }

@@ -14,7 +14,7 @@ use std::{
 };
 
 use scud_adapter_synthetic::SyntheticBackend;
-use scud_cli::{Context, run};
+use scud_cli::{Context, End, run};
 use scud_core::{Envelope, InstallReason, InstalledPackage, Status};
 use scud_store::InventoryStore;
 use serde_json::Value;
@@ -90,7 +90,9 @@ impl Shell {
             .into_iter()
             .chain(line.split_whitespace())
             .map(Into::into);
-        let status = run(arguments, &context, &mut stdout, stderr).unwrap();
+        let End::Status(status) = run(arguments, &context, &mut stdout, stderr).unwrap() else {
+            panic!("no program was started")
+        };
         (status, String::from_utf8(stdout).unwrap())
     }
 
@@ -489,6 +491,7 @@ fn the_backend_is_asked_only_after_the_record_is_locked() {
             arch: "x86_64".into(),
             version_raw: "2.2.1-1".into(),
             reason: InstallReason::Explicit,
+            incomplete: None,
         };
         let now = (UNIX_EPOCH + Duration::from_secs(shell.now)).into();
         slower.record(vec![tree], now, &[]).unwrap();

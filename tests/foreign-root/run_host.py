@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
+from packages import check_packages
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = (ROOT / "crates/scud-runtime/images.json", ROOT / "runtimes/oci-podman/tests/fixtures/impostor.json")
@@ -134,6 +135,7 @@ def main():
     lab = Lab(shell, shell)
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())
+    check_packages(lab)
     without_ids(lab)
     few_inodes(lab)
 
