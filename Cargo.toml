@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "adapters/*"]
+members = ["crates/*", "adapters/*", "runtimes/*"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +17,8 @@ rustix = { version = "1.1", default-features = false, features = ["process", "st
 scud-adapter-pacman = { path = "adapters/pacman" }
 scud-cli = { path = "crates/scud-cli" }
 scud-core = { path = "crates/scud-core" }
+scud-runtime = { path = "crates/scud-runtime" }
+scud-runtime-podman = { path = "runtimes/oci-podman" }
 scud-store = { path = "crates/scud-store" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

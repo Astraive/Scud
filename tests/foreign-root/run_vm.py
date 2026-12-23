@@ -1,0 +1,93 @@
+"""Check Scud's environments in a disposable Arch VM:
+
+    python3 tests/foreign-root/run_vm.py --work-dir DIR --scud FILE --podman-tests FILE
+
+The guest is the pinned host image of tests/proof/target.json with the Podman of the pinned package snapshot. Every
+result is about that virtual machine. Needs QEMU with KVM, cloud-localds and ssh.
+"""
+import argparse
+import json
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+from lifecycle import Failed, Lab, check, expect, heading
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proof"))
+from run_proof import HERE, SSH_PORT, USER_DATA, Machine, Stop, file_sha256, new_overlay  # noqa: E402
+
+PREPARE = """echo 'Server = {snapshot}/$repo/os/$arch' | sudo tee /etc/pacman.d/mirrorlist
+sudo pacman -Syu --noconfirm --needed podman
+sudo install -m 755 /tmp/scud /tmp/podman-tests /usr/local/bin/
+"""
+
+
+def copy(work, files):
+    subprocess.run(["scp", "-q", "-i", work / "key", "-P", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+                    "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", *files,
+                    "laboperator@127.0.0.1:/tmp/"], check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--scud", type=Path, required=True)
+    parser.add_argument("--podman-tests", type=Path, required=True)
+    args = parser.parse_args()
+    work = args.work_dir.resolve()
+    target = json.loads((HERE / "target.json").read_text())["host"]
+    image = work / "image/host.qcow2"
+    image.parent.mkdir(parents=True, exist_ok=True)
+    if not image.exists():
+        subprocess.run(["curl", "-fsSL", "--proto", "=https", "--retry", "3", "-o", image, target["image"]], check=True)
+    if file_sha256(image) != target["imageSha256"]:
+        raise Stop("the image is not the pinned one")
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "scud-lab", "-f", work / "key"], check=True)
+    (work / "user-data").write_text(USER_DATA.format(key=(work / "key.pub").read_text().strip()))
+    (work / "meta-data").write_text("instance-id: scud-lab\nlocal-hostname: scud-lab\n")
+    subprocess.run(["cloud-localds", work / "seed.img", work / "user-data", work / "meta-data"], check=True)
+    overlay = work / "foreign-root.qcow2"
+    new_overlay(overlay, image)
+
+    machine = Machine(work, overlay)
+    try:
+        for file, name in ((args.scud, "scud"), (args.podman_tests, "podman-tests")):
+            (work / name).write_bytes(file.read_bytes())
+        copy(work, [work / "scud", work / "podman-tests"])
+        print(machine.operator(PREPARE.format(snapshot=target["packageSnapshot"])).splitlines()[-1])
+        machine.shut_down()
+        # The upgrade brought another kernel.
+        machine = Machine(work, overlay)
+        packages = machine.operator("uname -r; pacman -Q podman crun linux").splitlines()
+        print(*packages, sep="\n")
+        expect(f"podman {target['tools']['podman']}" in packages, "Podman is the pinned one")
+
+        def run(user):
+            return lambda script: machine.ssh(user, "bash -lc " + shlex.quote(script), check=False)
+
+        lab = Lab(run("scudlab"), run("laboperator"))
+        heading("The adapter's tests against this Podman")
+        done = lab.user("podman-tests --ignored --test-threads 1 --nocapture 2>&1")
+        print(done.stdout)
+        expect(done.returncode == 0, "all of them pass")
+        check(lab, "virtual-machine", "kvm")
+        machine.shut_down()
+
+        heading("The same machine without KVM: every instruction is emulated")
+        machine = Machine(work, overlay, accelerator="tcg", processor="max")
+        report = lab.scud("doctor")["payload"]["runtime"]
+        print(json.dumps(report["host"], indent=2))
+        expect((report["host"]["kind"], report["host"]["technology"]) == ("virtual-machine", "qemu"),
+               "the report calls it a guest of the QEMU emulator, never a physical machine")
+        machine.shut_down()
+    finally:
+        machine.kill()
+    expect(file_sha256(image) == target["imageSha256"], "the image is unchanged; the overlay is thrown away")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Failed, Stop) as reason:
+        raise SystemExit(f"stopped: {reason}") from None
