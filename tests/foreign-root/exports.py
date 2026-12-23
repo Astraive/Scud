@@ -364,7 +364,8 @@ def removal(host):
     expect((finding["code"], finding["repair"]) == ("unreadable-file", "scud unexport jq-linked"),
            "a file that somebody replaced with a link is reported")
     removed = host.change("remove jq --env work")["payload"]["exports"]
-    gone = {one["export"]["name"]: one for one in removed}
+    # The result also names greet-2, whose program is not in the new root.
+    gone = {one["export"]["name"]: one for one in removed if one["effect"] == "retired"}
     kept = [path.rsplit("/", 1)[1] for path in gone["jq-linked"]["keptFiles"]]
     expect((set(gone), kept) == ({JQ, "jq-linked"}, ["jq-linked"]), "both exports go with the package")
     expect(host.run(f"test ! -e ~/.local/bin/{JQ} && test -L ~/.local/bin/jq-linked")[0] == 0,
