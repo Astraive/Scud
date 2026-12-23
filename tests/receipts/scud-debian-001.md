@@ -7,6 +7,7 @@
 | Field | Value |
 | --- | --- |
 | Revision under test | `afb0a1b725c460cfa6f6de0216613977125b0e78` |
+| Repeated | At `2a9dd669144eb35a670f2ad1822cfe8903a9f20d`, after the merge with the other sources, every check passed again: [runner](https://github.com/Astraive/Scud/actions/runs/51410128600/job/158852024978), [Arch VM](https://github.com/Astraive/Scud/actions/runs/51410128600/job/158852025362). The values below are those of the first run. |
 | Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51382026288/job/158754038876) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine. The [comparison with the registry](https://github.com/Astraive/Scud/actions/runs/51382026288/job/158754038832) is a job of its own. |
 | Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51382026288/job/158754038391) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
 | Root | Debian 13 x86_64, list `sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c`, image `sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f` |
