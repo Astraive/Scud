@@ -46,6 +46,19 @@
 | CAT-006, CAT-007, DUAL-001, DUAL-002 | A plain name and one with its source lead to two places. | In the VM: `jq` was `arch:extra/jq` with both of Ubuntu's named as `native-preferred`, `ubuntu-updates:jq` was Ubuntu's alone. A disabled source, two roots that fit and a root that was gone each had their own refusal, and the host was not asked instead. No preview changed the host or the root. |
 | ROUTE-004 | Parts of the host are refused first. | `linux-image-generic` and `grub-pc`: `host-only-package`, and every root was still `stopped`. `jq` was planned. |
 
+## After the review
+
+The review found races, an ID of the system that was taken, replaced files that kept an export alive, and defaults that led to an entry that was gone. These observations are from revision `6eb99d02`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51419230530/job/158883224784) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51419230530/job/158883224340), where everything above was repeated too.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| EXP-003, COEXIST-001 | Equal requests at once are one export, and a file has a record. | Twenty rounds of three processes with the same `scud export`: always one `created` and two `unchanged`, with the file intact. Twenty rounds of `scud unexport` during `scud export`: each ended with both the file and its record, or neither. Fixture [at_once.rs](../../crates/scud-exports/tests/at_once.rs): sixty rounds of each, which fail with the code before. |
+| EXP-003 | A failed write leaves what was there. | Fixture: the second file of an entry could not be written, and the first one had its old bytes again, with the old record. |
+| XDG-001 | The ID of an entry of the system is not reused. | `office-calc`, `kde-chess` (from `kde/chess.desktop`) and, in the VM, `own-tool` in `/usr/local/share/applications` without `XDG_DATA_DIRS`: `export-would-shadow` also with `--override`, and no file was written. |
+| EXP-006, REGISTRY-004, RETAIN-003, XDG-005 | A replaced file is reported and keeps nothing from going. | The file of `jq-linked` was a link: `unreadable-file`. `scud remove jq` retired it and `jq-ubuntu-24.04`, deleted the untouched file, and named the link in `keptFiles`. The export of `hello`, which the new root did not have either, stayed `disabled`. Fixture: the same with a directory, and with an export that could not be retired, which left one warning. |
+| XDG-004 | A default can change more than once. | In the VM, by `gio mime`: another entry, then the first one again. Without the first one the other was the default, and without both the user's own. Fixture: both orders, with and without a choice of before, and a `mimeapps.list` that is a link with mode 0600 and stays both. |
+| REGISTRY-002 | Only a list that cannot be read is a failure. | Fixture: the script that lists the programs of a package, with a stand-in for `dpkg-query`. A dangling path at the end is left out, and a failure of `dpkg-query` is one of the script. |
+
 ## Review record
 
 The command `jq-ubuntu-24.04` in the VM:
