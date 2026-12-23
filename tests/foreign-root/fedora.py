@@ -145,7 +145,8 @@ def replacement(work):
     work.inside("""set -e; dnf5 --quiet -y install rpm-build > /dev/null 2>&1; mkdir -p /root/build; cd /root/build
         printf 'Name: wget\\nVersion: 1\\nRelease: 1\\nSummary: x\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nx\\n%%files\\n' > wget.spec
         rpmbuild --quiet -bb --define '_topdir /root/build' wget.spec > /dev/null 2>&1; rpm -i --nosignature RPMS/noarch/wget-1-1.noarch.rpm""")
-    print(work.inside("rpm -q wget; dnf5 --quiet --cacheonly repoquery --obsoletes wget2-wget; dnf5 --quiet --cacheonly repoquery --conflicts wget2-wget; dnf5 --quiet --cacheonly repoquery --whatobsoletes wget; dnf5 --cacheonly --assumeno install wget2-wget; rpm -qa '*wget*'; timeout 60 dnf5 --quiet --cacheonly repoquery --queryformat '%{name} %{evr} %{repoid}\\n' --whatprovides wget; true"))
+    print(work.inside("timeout 200 dnf5 --quiet --cacheonly repoquery --queryformat '%{installsize} %{name}|%{obsoletes}\\n' | awk -F'|' 'NF>1 && length($2)>2' | sort -n | head -60; true"))
+    print(json.dumps(work.scud("install wget2-wget --dry-run")["payload"]["plan"]["blockers"]))
     plan = work.plan("install wget2-wget")
     gone = [action for action in plan["actions"] if action["effect"] == "remove"]
     print(json.dumps(gone, indent=2))
@@ -179,5 +180,5 @@ def interruption(work):
 def check_fedora(work, neighbors, round_trip):
     interface(work)
     round_trip(work, neighbors, lambda: native(work))
-    for step in (replacement, interruption, identity, checks, refusals):
+    for step in (interruption, replacement, identity, checks, refusals):
         step(work)
