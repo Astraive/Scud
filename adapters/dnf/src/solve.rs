@@ -154,9 +154,10 @@ fn refusal(printed: &str) -> Vec<Blocker> {
     problems
         .into_iter()
         .map(|message| Blocker {
-            code: match message.contains("protected packages") {
-                true => BlockerCode::Protected,
-                false => BlockerCode::UnsatisfiedDependency,
+            code: match message.as_str() {
+                text if text.contains("protected packages") => BlockerCode::Protected,
+                text if text.contains(" conflicts with ") => BlockerCode::Conflict,
+                _ => BlockerCode::UnsatisfiedDependency,
             },
             message,
         })
@@ -469,6 +470,8 @@ mod tests {
             Problem 1: The operation would result in broken dependencies for the following protected packages: dnf5\n\
             Problem 2: package a requires b, but none of the providers can be installed\n\
             \x20 - conflicting requests\nYou can try to add to command line:\n  --skip-broken\n";
+        let clash = "Failed to resolve the transaction:\nProblem: installed package a-1-1.noarch conflicts with a < 2 provided by b\n";
+        assert_eq!(refusal(clash)[0].code, BlockerCode::Conflict);
         let found = refusal(printed);
         let codes: Vec<_> = found.iter().map(|one| one.code).collect();
         assert_eq!(
