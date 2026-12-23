@@ -85,10 +85,6 @@ impl Sharing {
         if about.uid() != self.uid {
             return Err(format!("{shown} is not yours"));
         }
-        let records = fs::canonicalize(&self.records).unwrap_or_else(|_| self.records.clone());
-        if records.starts_with(&path) || path.starts_with(&records) {
-            return Err(format!("{shown} has Scud's own records"));
-        }
         let home = self.home.as_ref();
         if let Some(home) = home.and_then(|home| fs::canonicalize(home).ok()) {
             if home.starts_with(&path) {
@@ -105,6 +101,10 @@ impl Sharing {
                      settings"
                 ));
             }
+        }
+        let records = fs::canonicalize(&self.records).unwrap_or_else(|_| self.records.clone());
+        if records.starts_with(&path) || path.starts_with(&records) {
+            return Err(format!("{shown} has Scud's own records"));
         }
         let name = path.file_name().and_then(|name| name.to_str());
         let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
