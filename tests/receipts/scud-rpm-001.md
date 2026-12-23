@@ -6,9 +6,9 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `afb0a1b725c460cfa6f6de0216613977125b0e78` |
-| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51382026288/job/158754038876) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine. The [comparison with the registry](https://github.com/Astraive/Scud/actions/runs/51382026288/job/158754038832) is a job of its own. |
-| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51382026288/job/158754038391) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
+| Revision under test | `2a9dd669144eb35a670f2ad1822cfe8903a9f20d` |
+| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51410128600/job/158852024978) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine. The [comparison with the registry](https://github.com/Astraive/Scud/actions/runs/51410128600/job/158852025226) is a job of its own. |
+| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51410128600/job/158852025362) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
 | Root | Fedora 45 x86_64, image `sha256:c43c5abe084915c80171952dfd28c7e1d24a3e5346c33b41e0585edb62c24256` from [images.json](../../crates/scud-runtime/images.json) |
 | Package manager | DNF 5.4.10.0 and RPM 6.1.0 of the root |
 | Neighbors | An Ubuntu 24.04 root and the two other distributions, at the same time and for the same user |
@@ -36,7 +36,7 @@ The Fedora part is [fedora.py](../foreign-root/fedora.py).
 | RPM-005 | Install, run, remove | RPM had `jq` and `oniguruma` with the planned versions, `jq` ran, and after the removal RPM's list was the one from before. Before and after installing, and again after removing: SHA-256 over the sources, keyrings and package list of each other root, and over the host's package databases, repositories and `/etc/containers`. All the same. |
 | RPM-005 | A success without a record does not count. | A `dnf5` that prints `Complete!` and ends with 0: `not-applied`, with both missing packages named. |
 
-Beyond the tickets: Scud was killed with `SIGKILL` while RPM installed `vim-enhanced` and 7 others. DNF finished alone, and `scud reconcile` found `succeeded`. When the whole root was killed during `scud install emacs-nw`, RPM's database had no new package yet, but DNF's history had the beginning: `needs-repair`. A rebuild gave a clean root.
+Beyond the tickets: Scud was killed with `SIGKILL` while RPM installed `vim-enhanced` and 7 others. DNF finished alone, and `scud reconcile` found `succeeded`. When the whole root was killed during `scud install emacs-nw`, RPM's database had no new package yet, but DNF's history had the beginning: `needs-repair` for the operation and for the environment. `scud exec` did not start it and a plan was blocked, and a second `scud reconcile` changed nothing. After `dnf5 install emacs-nw` had ended in the root, it was `ready`. A rebuild gave a clean root.
 
 ## Review record
 
