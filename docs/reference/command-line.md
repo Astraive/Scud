@@ -85,7 +85,7 @@ Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its 
 | `succeeded` | Exactly the planned changes were found, and Scud saw pacman end. |
 | `unchanged` | Nothing had to change, and pacman was not started. |
 | `not-applied` | Nothing changed. |
-| `needs-repair` | Something else than the plan was found, a script or hook failed, or nothing shows that all of them have finished. |
+| `needs-repair` | Something else than the plan was found, a script, a hook or another step failed, or nothing shows that all of them have finished. |
 | none | Nobody has looked yet, for example after a power failure. No other change starts before `scud reconcile`. |
 
 pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.

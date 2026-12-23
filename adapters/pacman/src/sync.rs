@@ -5,9 +5,9 @@
 //! change only inside the one pacman run that also updates the packages.
 
 use std::{
-    fs::{self, DirBuilder, Permissions},
+    fs::{self, Permissions},
     io,
-    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -37,15 +37,21 @@ impl PacmanBackend {
         progress: Progress,
     ) -> Result<Vec<PackageIndex>, BackendFailure> {
         self.database(progress)?;
-        let mut builder = DirBuilder::new();
-        // pacman downloads as a user of its own, and everybody may plan an update.
-        builder.recursive(true).mode(0o755);
-        builder.create(&self.lists).map_err(failed)?;
+        fs::create_dir_all(&self.lists).map_err(failed)?;
         let directory = tempfile::Builder::new()
             .prefix(&format!("{CURRENT}-"))
-            .permissions(Permissions::from_mode(0o755))
             .tempdir_in(&self.lists)
             .map_err(failed)?;
+        // pacman downloads as a user of its own, and everybody may plan an update, whatever the
+        // umask of the administrator is.
+        let own = [
+            self.lists.parent(),
+            Some(&self.lists),
+            Some(directory.path()),
+        ];
+        for path in own.into_iter().flatten() {
+            fs::set_permissions(path, Permissions::from_mode(0o755)).map_err(failed)?;
+        }
         let mut command = self.programs.command("pacman");
         command.arg("--config").arg(&self.programs.config);
         command.arg("--dbpath").arg(directory.path());
@@ -99,6 +105,20 @@ impl PacmanBackend {
         let names = self.programs.configuration(&["--repo-list"], progress)?;
         let mut reasons = Vec::new();
         for name in names.lines() {
+            let usage = self
+                .programs
+                .configuration(&["--repo", name, "Usage"], progress)?;
+            if !usage.lines().any(|use_| matches!(use_, "All" | "Sync")) {
+                return Ok(Some(blocker(
+                    BlockerCode::PackageLists,
+                    format!(
+                        "pacman never fetches the package list of {name}, because its `Usage` in \
+                         pacman's configuration has no `Sync`. An update needs the lists of all \
+                         repositories. Add `Sync`, or take the repository out, then run \
+                         `scud sources refresh`"
+                    ),
+                )));
+            }
             match (
                 published(&self.fetched_lists(), name)?,
                 published(native, name)?,
