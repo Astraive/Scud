@@ -43,6 +43,11 @@ const MOUNTS: [&str; 6] = [
 /// The parts of a container that are the kernel's or its own. `/dev` is looked at on its own.
 const OWN_MOUNTS: [&str; 3] = ["/proc", "/sys", "/dev"];
 
+/// Prints four things about the first process, with a separator between them.
+const LOOK: &str = r"set -e
+cat /proc/1/status; printf '\036'; ls /dev; printf '\036'
+cat /proc/1/environ; printf '\036'; cat /proc/1/mountinfo";
+
 pub fn refuse(exposed: Vec<String>) -> Result<()> {
     match exposed.is_empty() {
         true => Ok(()),
@@ -84,9 +89,13 @@ pub fn from_outside(found: &Inspected, asked: &Container) -> Vec<String> {
 /// device, a variable or a mount from `mounts.conf`.
 pub fn from_inside(run: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String>> {
     // These are programs of the image, which was approved by its digest.
-    let read = |path| run(&["/usr/bin/cat", path]);
+    let text = run(&["/usr/bin/sh", "-c", LOOK])?;
+    let [status, devices, environ, mountinfo] = text.split('\u{1e}').collect::<Vec<_>>()[..] else {
+        return Err(EnvironmentError::Runtime(
+            "the container does not say what it has".to_owned(),
+        ));
+    };
     let mut exposed = Vec::new();
-    let status = read("/proc/1/status")?;
     let field = |name: &str| {
         let value = status.lines().find_map(|line| line.strip_prefix(name));
         value.map(str::trim).unwrap_or_default()
@@ -110,14 +119,14 @@ pub fn from_inside(run: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String
             exposed.push(format!("{what} {}", more.join(" ")));
         }
     };
-    unexpected(&run(&["/usr/bin/ls", "/dev"])?, &DEVICES, "in /dev");
+    unexpected(devices, &DEVICES, "in /dev");
     // Values can be secrets, so only the names get into a message.
-    let variables: String = read("/proc/1/environ")?
+    let variables: String = environ
         .split_terminator('\0')
         .map(|variable| variable.split('=').next().unwrap_or_default().to_owned() + "\n")
         .collect();
     unexpected(&variables, &VARIABLES, "the variables");
-    let mounts: String = read("/proc/1/mountinfo")?
+    let mounts: String = mountinfo
         .lines()
         .filter_map(|line| line.split(' ').nth(4))
         .filter(|path| {

@@ -14,13 +14,18 @@ mod exposure;
 mod probe;
 mod storage;
 
-use std::{env, ffi::OsString, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    path::PathBuf,
+    process::{Child, Stdio},
+};
 
 use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
-use scud_runtime::{Container, Runtime};
+use scud_runtime::{Container, Finished, Program, Runtime, Streams};
 use serde::{Deserialize, de::IgnoredAny};
 
-use command::json;
+use command::{json, not_started};
 pub use storage::room_problems;
 
 type Result<T> = std::result::Result<T, EnvironmentError>;
@@ -191,6 +196,22 @@ impl Podman {
     }
 }
 
+fn exec_arguments(name: &str, program: &Program, options: &[&str]) -> Vec<String> {
+    let mut arguments = vec!["exec".to_owned(), "--user=0:0".to_owned()];
+    arguments.extend(options.iter().map(|&option| option.to_owned()));
+    arguments.push(format!("--workdir={}", program.directory));
+    let variables = program.variables.iter();
+    arguments.extend(variables.map(|(name, value)| format!("--env={name}={value}")));
+    arguments.push(name.to_owned());
+    arguments.extend(
+        program
+            .arguments
+            .iter()
+            .map(|&argument| argument.to_owned()),
+    );
+    arguments
+}
+
 fn not_ours(name: &str) -> EnvironmentError {
     EnvironmentError::Runtime(format!("{name} exists, but Scud did not make it for this"))
 }
@@ -310,10 +331,46 @@ impl Runtime for Podman {
         self.podman(["stop", "--time=0", name])?.success().map(drop)
     }
 
-    fn run(&self, name: &str, command: &[&str]) -> Result<String> {
-        let fixed = ["exec", "--user=0:0", "--env=LC_ALL=C", name];
-        self.podman(fixed.into_iter().chain(command.iter().copied()))?
-            .success()
+    fn execute(&self, name: &str, program: &Program) -> Result<Finished> {
+        let options: &[&str] = if program.sees_all {
+            &["--privileged"]
+        } else {
+            &[]
+        };
+        self.podman(exec_arguments(name, program, options))?
+            .finished()
+    }
+
+    fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child> {
+        let (options, input): (&[&str], _) = match streams {
+            Streams::Output => (&[], Stdio::null()),
+            Streams::InputAndOutput => (&["--interactive"], Stdio::inherit()),
+            Streams::Terminal => (&["--interactive", "--tty"], Stdio::inherit()),
+        };
+        self.command(true)
+            .args(exec_arguments(name, program, options))
+            .stdin(input)
+            .spawn()
+            .map_err(|error| not_started(&error))
+    }
+
+    fn processes(&self, name: &str) -> Result<Vec<String>> {
+        // Podman reads this from outside, so it adds no process.
+        let text = self.podman(["top", name, "pid", "state", "comm"])?;
+        text.success()?
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                match (words.next(), words.next(), words.next()) {
+                    (Some("1"), _, _) | (_, Some("Z"), _) => None,
+                    (Some(_), Some(_), Some(program)) => Some(Ok(program.to_owned())),
+                    _ => Some(Err(EnvironmentError::Runtime(format!(
+                        "its list of processes is not understood: {line}"
+                    )))),
+                }
+            })
+            .collect()
     }
 
     fn state(&self, name: &str) -> Result<String> {

@@ -7,17 +7,18 @@ use std::{
     os::unix::fs::PermissionsExt,
     panic,
     path::PathBuf,
+    process::{Child, Command, Stdio},
     sync::Mutex,
     thread,
     time::{Duration, UNIX_EPOCH},
 };
 
-use scud_cli::{Context, Foreign, run};
+use scud_cli::{Context, End, Foreign, run};
 use scud_core::{
     BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner, RuntimeProblem,
     RuntimeReport, Status, StorageReport,
 };
-use scud_runtime::{ApprovedImages, Container, Runtime};
+use scud_runtime::{ApprovedImages, Container, Finished, Program, Runtime, Streams};
 use scud_store::EnvironmentRegistry;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -44,6 +45,8 @@ struct Held {
     /// Runs before a root is recorded as ready.
     before_promotion: Option<Box<dyn Fn() + Send>>,
     problems: Vec<RuntimeProblem>,
+    /// What runs in every root.
+    programs: Vec<String>,
     os_release: Option<&'static str>,
     sources: Option<String>,
 }
@@ -176,6 +179,15 @@ impl Runtime for StandIn {
             }
             ["/usr/bin/apt-get", "--version"] => "apt 2.8.3 (amd64)\n".to_owned(),
             ["/usr/bin/apt-config", "dump"] => "APT::Architecture \"amd64\";\n".to_owned(),
+            ["/usr/bin/apt-config", "shell", name, setting] => {
+                let place = match *setting {
+                    "Dir::Etc::sourcelist/f" => "/etc/apt/sources.list",
+                    "Dir::Etc::sourceparts/d" => "/etc/apt/sources.list.d/",
+                    "Dir::State::lists/d" => "/var/lib/apt/lists/",
+                    other => panic!("{other}"),
+                };
+                format!("{name}='{place}'\n")
+            }
             ["/usr/bin/find", ..] => format!("{sources}\n"),
             ["/usr/bin/sha256sum", path] => format!("{}  {path}\n", "a".repeat(64)),
             ["/usr/bin/dpkg-query", ..] => {
@@ -186,7 +198,57 @@ impl Runtime for StandIn {
         })
     }
 
+    /// Scud's own scripts are about processes, and those of a job are real ones of this machine.
+    fn execute(&self, name: &str, program: &Program) -> Result<Finished, EnvironmentError> {
+        self.call("execute", name)?;
+        assert_eq!(self.held().containers[name].1, "running");
+        let done = Command::new(program.arguments[0])
+            .args(&program.arguments[1..])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        Ok(Finished {
+            code: done.status.code().unwrap(),
+            stdout: String::from_utf8(done.stdout).unwrap(),
+            stderr: String::from_utf8(done.stderr).unwrap(),
+        })
+    }
+
+    fn attach(
+        &self,
+        name: &str,
+        program: &Program,
+        streams: Streams,
+    ) -> Result<Child, EnvironmentError> {
+        self.call("attach", &format!("{streams:?}"))?;
+        assert_eq!(self.held().containers[name].1, "running");
+        let input = match streams {
+            Streams::Output => Stdio::null(),
+            _ => Stdio::inherit(),
+        };
+        // A shell on the terminal of whoever runs the tests would wait for them.
+        let arguments = match streams {
+            Streams::Terminal => &["/bin/true"],
+            _ => &program.arguments[..],
+        };
+        Ok(Command::new(arguments[0])
+            .args(&arguments[1..])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .envs(program.variables.iter().copied())
+            .stdin(input)
+            .spawn()
+            .unwrap())
+    }
+
+    fn processes(&self, name: &str) -> Result<Vec<String>, EnvironmentError> {
+        self.call("processes", name)?;
+        Ok(self.held().programs.clone())
+    }
+
     fn state(&self, name: &str) -> Result<String, EnvironmentError> {
+        self.call("state", name)?;
         let held = self.held();
         let state = held.containers.get(name).map(|(_, state)| state.clone());
         Ok(state.unwrap_or_else(|| "absent".to_owned()))
@@ -256,6 +318,15 @@ impl Shell {
     }
 
     fn run(&self, line: &str) -> (Status, String, String) {
+        let words: Vec<_> = ["env"].into_iter().chain(line.split_whitespace()).collect();
+        match self.start(&words, false) {
+            (End::Status(status), stdout, stderr) => (status, stdout, stderr),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Runs any command line. The input of the tests is never a terminal unless they say so.
+    fn start(&self, words: &[&str], terminal: bool) -> (End, String, String) {
         let context = Context {
             backends: &[],
             system_settings: &self.path("system.toml"),
@@ -272,19 +343,50 @@ impl Shell {
                 uid: 1000,
                 user_records: self.path("user"),
                 system_records: self.path("system"),
+                user_operations: self.path("user-operations"),
+                input_is_terminal: terminal,
+                output_is_terminal: terminal,
+                terminal_type: Some("xterm".to_owned()),
             }),
         };
-        let line = ["scud", "env"].into_iter().chain(line.split_whitespace());
+        let line = ["scud"].iter().chain(words);
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let status = run(line.map(Into::into), &context, &mut stdout, &mut stderr).unwrap();
+        let end = run(line.map(Into::into), &context, &mut stdout, &mut stderr).unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
-        (status, text(stdout), text(stderr))
+        (end, text(stdout), text(stderr))
+    }
+
+    /// Runs a program that is refused, and returns the code of the only diagnostic.
+    fn refused(&self, words: &[&str], code: u8) -> String {
+        let (end, stdout, _) = self.start(&[&["--json"], words].concat(), false);
+        assert_eq!(end, End::Program(code), "{stdout}");
+        let result = self.check(&stdout);
+        assert_eq!(result["payload"], Value::Null);
+        result["diagnostics"][0]["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn root(&self, name: &str) -> String {
+        let found = self.json(&format!("inspect {name}"));
+        let environment = &found["payload"]["environment"];
+        let current = environment["current"].as_u64().unwrap();
+        let root = &environment["generations"][usize::try_from(current).unwrap() - 1];
+        root["root"].as_str().unwrap().to_owned()
     }
 
     /// Runs with `--json` and checks the result against the published schema.
     fn json(&self, line: &str) -> Value {
         let (status, stdout, _) = self.run(&format!("{line} --json"));
-        let result: Value = serde_json::from_str(&stdout).expect(&stdout);
+        let result = self.check(&stdout);
+        assert_eq!(result["status"], status.name());
+        result
+    }
+
+    /// Checks a result against the published schema.
+    fn check(&self, stdout: &str) -> Value {
+        let result: Value = serde_json::from_str(stdout).expect(stdout);
         let schema = include_str!("../../../schemas/result-envelope.schema.json");
         let validator =
             jsonschema::draft202012::new(&serde_json::from_str(schema).unwrap()).unwrap();
@@ -294,7 +396,6 @@ impl Shell {
             .collect();
         assert!(errors.is_empty(), "{errors:#?}\n{result:#}");
         let envelope: Envelope = serde_json::from_value(result.clone()).unwrap();
-        assert_eq!(envelope.status, status);
         assert_eq!(
             serde_json::to_value(&envelope).unwrap(),
             result,
@@ -975,7 +1076,237 @@ fn the_text_says_the_same_as_the_result() {
     ] {
         assert!(inspected.contains(part), "{inspected}");
     }
-    assert!(run("remove dev").ends_with("Repeat the command with --yes to remove it.\n"));
+    assert!(run("remove dev").contains("To remove exactly this: scud env remove env-"));
     assert!(run("remove dev --yes").contains("persistent data, kept: scud-"));
     assert_eq!(shell.code("list --env native"), "invalid-arguments");
+}
+
+/// A program that says when it runs and ends when it is told to.
+struct Slow {
+    started: PathBuf,
+    finish: PathBuf,
+    script: String,
+}
+
+impl Slow {
+    fn new(shell: &Shell) -> Self {
+        let (started, finish) = (shell.path("started"), shell.path("finish"));
+        let script = format!(
+            "touch {}; until test -e {}; do sleep 0.01; done; exit 5",
+            started.display(),
+            finish.display()
+        );
+        Self {
+            started,
+            finish,
+            script,
+        }
+    }
+
+    fn wait(&self) {
+        while !self.started.exists() {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn a_program_gets_its_arguments_and_returns_its_own_code() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let root = shell.root("dev");
+    let exec = |script: &str, more: &[&str]| {
+        let words = [&["exec", "dev", "--", "/bin/sh", "-c", script, "sh"], more].concat();
+        shell.start(&words, false)
+    };
+    for code in [0, 1, 42, 255] {
+        let (end, stdout, stderr) = exec(&format!("exit {code}"), &[]);
+        assert_eq!(end, End::Program(code));
+        // Scud itself says nothing, so nothing gets into the program's output.
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+    }
+    let check = r#"test $# = 5 && test -z "$1" && test "$2" = 'a  b' && test "$3" = '$HOME;*' &&
+        test "$4" = --json && test "$5" = -- && test "$HOME" = /home"#;
+    let (end, ..) = exec(check, &["", "a  b", "$HOME;*", "--json", "--"]);
+    assert_eq!(end, End::Program(0));
+    // The root only runs as long as somebody needs it.
+    assert_eq!(shell.runtime.held().containers[&root].1, "exited");
+}
+
+#[test]
+fn a_program_that_cannot_start_is_told_from_a_root_that_is_not_there() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let calls = || shell.runtime.held().calls.clone();
+    let missing = ["exec", "dev", "--", "scud-no-such-program"];
+    assert_eq!(shell.refused(&missing, 127), "command-not-found");
+    let before = calls();
+    for (words, code) in [
+        (
+            &["exec", "nowhere", "--", "true"][..],
+            "target-not-configured",
+        ),
+        (
+            &["exec", "dev", "--generation", "7", "--", "true"],
+            "stale-generation",
+        ),
+        (
+            &["exec", "dev", "--env", "native", "--", "true"],
+            "invalid-arguments",
+        ),
+        (&["exec", "dev", "--tty", "--", "true"], "terminal-required"),
+        (&["env", "enter", "dev"], "terminal-required"),
+    ] {
+        assert_eq!(shell.refused(words, 125), code, "{words:?}");
+    }
+    assert_eq!(calls(), before, "none of them reached the runtime");
+
+    // The record has the root, but the runtime lost it. Nothing else is started instead.
+    let root = shell.root("dev");
+    shell.runtime.held().containers.remove(&root);
+    assert_eq!(
+        shell.refused(&["exec", "dev", "--", "true"], 125),
+        "root-missing"
+    );
+    let observed = &shell.json("inspect dev")["payload"]["observed"];
+    assert_eq!(observed[0]["state"], "missing");
+    assert_eq!(shell.json("rebuild dev")["status"], "success");
+    let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
+    assert_eq!(end, End::Program(0));
+}
+
+#[test]
+fn only_a_request_for_a_terminal_gets_one() {
+    let shell = Shell::new();
+    shell.create("dev");
+    for (words, terminal, expected) in [
+        (
+            &["exec", "dev", "--", "true"][..],
+            false,
+            "attach InputAndOutput",
+        ),
+        // Nobody asked for a conversation, so the program finds the end of its input.
+        (&["exec", "dev", "--", "true"], true, "attach Output"),
+        (
+            &["exec", "dev", "--tty", "--", "true"],
+            true,
+            "attach Terminal",
+        ),
+        (&["env", "enter", "dev"], true, "attach Terminal"),
+    ] {
+        let (end, ..) = shell.start(words, terminal);
+        assert_eq!(end, End::Program(0));
+        let held = shell.runtime.held();
+        let attached = held.calls.iter().rfind(|call| call.starts_with("attach"));
+        assert_eq!(attached.unwrap(), expected, "{words:?}");
+    }
+}
+
+#[test]
+fn a_root_is_free_only_after_its_last_job() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let root = shell.root("dev");
+    let state = || shell.runtime.held().containers[&root].1.clone();
+    let slow = Slow::new(&shell);
+    thread::scope(|scope| {
+        let words = ["exec", "dev", "--", "/bin/sh", "-c", &slow.script];
+        let job = scope.spawn({
+            let shell = &shell;
+            move || shell.start(&words, false).0
+        });
+        slow.wait();
+        assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+        // A shorter job ends in the meantime and does not take the root away from the first one.
+        let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
+        assert_eq!(end, End::Program(0));
+        assert_eq!(state(), "running");
+        fs::write(&slow.finish, "").unwrap();
+        assert_eq!(job.join().unwrap(), End::Program(5));
+    });
+    assert_eq!(state(), "exited");
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+#[test]
+fn a_job_that_outlives_its_scud_keeps_the_root() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let root = shell.root("dev");
+    let run = || shell.start(&["exec", "dev", "--", "true"], false).0;
+    // As after the end of a Scud that was killed: no lease, but its program still runs.
+    shell.runtime.held().programs = vec!["sleep".to_owned()];
+    assert_eq!(run(), End::Program(0));
+    assert_eq!(shell.runtime.held().containers[&root].1, "running");
+    let observed = shell.json("inspect dev")["payload"]["observed"][0].clone();
+    assert_eq!(
+        (&observed["state"], &observed["processes"]),
+        (&json!("running"), &json!(["sleep"]))
+    );
+    assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+    shell.runtime.held().programs.clear();
+    assert_eq!(run(), End::Program(0));
+    assert_eq!(shell.runtime.held().containers[&root].1, "exited");
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+#[test]
+fn a_root_whose_state_is_unknown_is_neither_stopped_nor_removed() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let root = shell.root("dev");
+    shell.runtime.held().fails_at = Some("processes");
+    let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
+    assert_eq!(end, End::Program(0));
+    assert_eq!(shell.runtime.held().containers[&root].1, "running");
+    let observed = shell.json("inspect dev")["payload"]["observed"][0].clone();
+    assert_eq!(observed["processes"], Value::Null);
+
+    shell.runtime.held().fails_at = Some("state");
+    let before = shell.json("inspect dev");
+    assert_eq!(before["payload"]["observed"][0]["state"], "unknown");
+    assert_eq!(shell.code("remove dev --yes"), "runtime-failed");
+    assert_eq!(shell.json("inspect dev"), before);
+    assert!(shell.runtime.held().containers.contains_key(&root));
+}
+
+#[test]
+fn looking_tells_stopped_from_missing_and_starts_nothing() {
+    let shell = Shell::new();
+    for name in ["idle", "active", "gone"] {
+        shell.create(name);
+    }
+    let (active, gone) = (shell.root("active"), shell.root("gone"));
+    shell.runtime.start(&active).unwrap();
+    shell.runtime.held().containers.remove(&gone);
+    shell.runtime.held().calls.clear();
+    let list = shell.json("list");
+    let observed = list["payload"]["observed"].as_array().unwrap();
+    let states: Vec<_> = observed.iter().map(|root| &root["state"]).collect();
+    assert_eq!(states, ["stopped", "running", "missing"]);
+    // The record says ready for all three. It is about something else.
+    for name in ["idle", "active", "gone"] {
+        let found = shell.json(&format!("inspect {name}"));
+        assert_eq!(found["payload"]["environment"]["state"], "ready");
+    }
+    let held = shell.runtime.held();
+    let harmless = |call: &String| call.starts_with("state ") || call.starts_with("processes ");
+    assert!(held.calls.iter().all(harmless), "{:?}", held.calls);
+}
+
+#[test]
+fn an_old_removal_does_not_reach_the_next_environment_of_that_name() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let (_, preview, _) = shell.run("remove dev");
+    let (_, request) = preview
+        .trim_end()
+        .split_once("exactly this: scud env ")
+        .unwrap();
+    assert_eq!(shell.json(request)["status"], "success");
+    shell.create("dev");
+    let (root, before) = (shell.root("dev"), shell.json("inspect dev"));
+    assert_eq!(shell.code(request), "stale-generation");
+    assert_eq!(shell.json("inspect dev"), before);
+    assert!(shell.runtime.held().containers.contains_key(&root));
 }

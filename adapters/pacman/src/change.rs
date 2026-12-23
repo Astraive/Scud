@@ -844,6 +844,7 @@ impl PacmanBackend {
         Ok(SourceTrust {
             repository: repository.to_owned(),
             signature_required: has("PackageRequired") && has("PackageTrustedOnly"),
+            release_signed: false,
             checks,
         })
     }

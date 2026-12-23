@@ -397,6 +397,27 @@ fn only_completely_verified_files_are_eligible() {
         assert_eq!(shell.applied(), 0);
         assert_eq!(shell.history(), [Value::Null; 0]);
     }
+    // A signature on the release that names the digest is as good, and has another name.
+    let shell = shell(|e| {
+        for index in 0..2 {
+            e["evidence"][index]["signature"] = json!("trusted-release");
+        }
+    });
+    assert_eq!(shell.install()["status"], "success");
+}
+
+#[test]
+fn a_package_that_is_only_partly_installed_is_not_the_planned_one() {
+    let shell = shell(|e| {
+        let last = e["installedAfter"].as_array_mut().unwrap().last_mut();
+        last.unwrap()["incomplete"] = json!("half-configured");
+    });
+    let result = shell.install();
+    assert_eq!(result["status"], "partial", "{result:#}");
+    let outcome = &result["payload"]["receipt"]["outcome"];
+    assert_eq!(outcome["state"], "needs-repair");
+    let problem = outcome["problems"][0].as_str().unwrap();
+    assert!(problem.contains("only half-configured"), "{problem}");
 }
 
 #[test]
@@ -479,6 +500,32 @@ fn an_interrupted_change_stays_unresolved_until_it_is_inspected() {
     assert_eq!(shell.with(|_| {}).install()["status"], "success");
 }
 
+/// What is left when Scud was killed after the native package manager had started, and what the
+/// native log says about it.
+fn interrupted(ending: Value) -> Shell {
+    let shell = shell(|_| {});
+    let result = shell.install();
+    let id = &result["payload"]["receipt"]["operationId"];
+    let record = shell.settings(&format!("operations/{}.json", id.as_str().unwrap()));
+    let mut open: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    open["receipt"]["completion"] = Value::Null;
+    open["receipt"]["outcome"] = Value::Null;
+    fs::write(&record, open.to_string()).unwrap();
+    shell.with(|e| {
+        e["installed"] = e["installedAfter"].clone();
+        e["ending"] = ending;
+    })
+}
+
+#[test]
+fn an_end_that_the_native_log_vouches_for_is_a_success() {
+    let shell = interrupted(json!({ "kind": "ended" }));
+    let inspected = shell.json("reconcile");
+    assert_eq!(inspected["status"], "success", "{inspected:#}");
+    let outcome = &inspected["payload"]["operations"][0]["outcome"];
+    assert_eq!(outcome["state"], "succeeded");
+}
+
 #[test]
 fn an_unheard_end_is_looked_up_in_the_native_log() {
     let logged = |hooks: &[&str]| json!({ "kind": "logged", "hooks": hooks });
@@ -490,20 +537,7 @@ fn an_unheard_end_is_looked_up_in_the_native_log() {
         (logged(&[]), "last hooks may not have finished"),
         (json!({ "kind": "missing" }), "did not end properly"),
     ] {
-        let shell = shell(|_| {});
-        let result = shell.install();
-        // What is left when Scud was killed after the native package manager had started.
-        let id = &result["payload"]["receipt"]["operationId"];
-        let record = shell.settings(&format!("operations/{}.json", id.as_str().unwrap()));
-        let mut open: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-        open["receipt"]["completion"] = Value::Null;
-        open["receipt"]["outcome"] = Value::Null;
-        fs::write(&record, open.to_string()).unwrap();
-
-        let shell = shell.with(|e| {
-            e["installed"] = e["installedAfter"].clone();
-            e["ending"] = ending;
-        });
+        let shell = interrupted(ending);
         let inspected = shell.json("reconcile");
         let found = &inspected["payload"]["operations"][0];
         // The log cannot say that everything ran, so this is never a plain success.

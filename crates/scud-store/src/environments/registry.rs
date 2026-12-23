@@ -66,6 +66,26 @@ impl RootLock {
     }
 }
 
+/// The use of one root, until it is dropped. A crash drops it too. Several users can share a root.
+#[derive(Debug)]
+pub struct Lease(File);
+
+/// The proof that nobody uses a root through Scud. Whoever wants to use it waits until this is
+/// dropped.
+#[derive(Debug)]
+pub struct Unused {
+    _file: File,
+}
+
+impl Lease {
+    /// Gives the use up. `None` when somebody else still has one.
+    pub fn into_unused(self) -> Option<Unused> {
+        self.0.unlock().ok()?;
+        self.0.try_lock().ok()?;
+        Some(Unused { _file: self.0 })
+    }
+}
+
 pub enum Allocation {
     /// A root that nobody can use yet, and the right to build it.
     New(RootLock, Transition),
@@ -294,6 +314,24 @@ impl EnvironmentRegistry {
             generation: view.environment.root().generation,
             _file: file,
         })
+    }
+
+    /// Starts to use a root. It waits while somebody stops or removes the root, so look at the
+    /// record again afterwards.
+    pub fn lease(&self, root: &str) -> Result<Lease, EnvironmentError> {
+        let file = self.open(&format!("{root}.lease"))?;
+        file.lock_shared().map_err(|error| self.unusable(&error))?;
+        Ok(Lease(file))
+    }
+
+    /// `None` when somebody uses the root through Scud.
+    pub fn unused(&self, root: &str) -> Result<Option<Unused>, EnvironmentError> {
+        let file = self.open(&format!("{root}.lease"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Unused { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(self.unusable(&error)),
+        }
     }
 
     /// Moves the claimed root to another state. Becoming ready for the first time and being
