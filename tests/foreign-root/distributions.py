@@ -154,8 +154,8 @@ def kali(work):
     heading("kali: a snapshot that is not the approved one")
     [approved] = [one["snapshots"] for one in work.environment["generations"][0]["repositories"]]
     release = f"{LISTS}/http.kali.org_kali_dists_kali-last-snapshot_InRelease"
-    # Text after the signature is not signed. So this is a valid release with another digest, as the next one will be.
-    work.inside(f"cp -a {release} /root/release && echo >> {release}")
+    # A comment beside the signature is not signed. So this is a valid release with another digest, as the next one will be.
+    work.inside(f"cp -a {release} /root/release && sed -i '/^-----BEGIN PGP SIGNATURE/a Comment: another file' {release}")
     before = work.now()
     expect(work.blocked("install jq") == {"package-lists"} and work.now() == before,
            f"only the release {approved['kali-last-snapshot'][:12]} offers anything")
