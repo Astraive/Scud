@@ -53,6 +53,9 @@ struct Environment {
     apply: Option<String>,
     /// What the native log says about the end of an interrupted operation. Nothing by default.
     ending: Option<Ending>,
+    /// The configuration files that a successful apply reports.
+    #[serde(default)]
+    new_configuration: Vec<String>,
     /// What is installed once an apply has started, whatever it reports.
     installed_after: Option<Vec<InstalledPackage>>,
     /// Makes every lookup answer with this native state once an apply has started.
@@ -268,6 +271,16 @@ impl Backend for SyntheticBackend {
         Ok(Lookup { found, indexes })
     }
 
+    fn refresh(
+        &self,
+        target: &Target,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<PackageIndex>, BackendFailure> {
+        self.lookup(Capability::Refresh, target, progress, |environment| {
+            environment.indexes.clone()
+        })
+    }
+
     fn prepare(
         &self,
         target: &Target,
@@ -312,6 +325,8 @@ impl Backend for SyntheticBackend {
             Some("changed") => Ok(Completion {
                 succeeded: true,
                 messages: Vec::new(),
+                failed_steps: Vec::new(),
+                new_configuration: self.environment(target).new_configuration.clone(),
             }),
             Some(state) => Err(failure(state)),
             None => Err(BackendFailure::Unsupported),

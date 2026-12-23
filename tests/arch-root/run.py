@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import lifecycle
+import updates
 from lifecycle import expect, heading
 from arch_root import Refused, disposable, enter, fingerprint, installed_digest, load, prepare, writes
 
@@ -289,7 +290,7 @@ def main():
         heading("Adapter tests with the real pacman")
         with disposable(root, work) as copy:
             enter(copy, "/opt/native-tests", "--include-ignored", capture_output=False)
-        for step in (queries, side_effects, drift, *lifecycle.STEPS):
+        for step in (queries, side_effects, drift, *lifecycle.STEPS, *updates.STEPS):
             with disposable(root, work) as copy:
                 step(copy)
         if args.measure:

@@ -17,14 +17,21 @@ pub struct Completion {
     pub succeeded: bool,
     /// Its own warnings and errors, for people.
     pub messages: Vec<String>,
+    /// The errors of scripts, hooks and other steps, although it may have reported success.
+    #[serde(default)]
+    pub failed_steps: Vec<String>,
+    /// Configuration files that it put beside the existing ones. Somebody has to compare them.
+    #[serde(default)]
+    pub new_configuration: Vec<String>,
 }
 
 /// What is known about how a transaction ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Ending {
-    /// Scud heard the native package manager report success, so everything had run by then.
-    Reported,
+    /// Scud heard the native package manager report success, so everything had run by then. That
+    /// includes the steps that `failed`.
+    Reported { failed: Vec<String> },
     /// Only the native log says that every package was changed. It names the `hooks` that were
     /// started after that, and not whether they finished.
     Logged { hooks: Vec<String> },
@@ -117,7 +124,11 @@ impl Outcome {
             .collect();
         if problems.is_empty() {
             problems.extend(match ending {
-                Ending::Reported => None,
+                Ending::Reported { failed } if failed.is_empty() => None,
+                Ending::Reported { failed } => Some(format!(
+                    "every package is as planned, but a script, a hook or another step failed: {}",
+                    failed.join(", ")
+                )),
                 Ending::Logged { hooks } => Some(format!(
                     "every package is as planned, but nobody saw the package manager end, so its \
                      last hooks may not have finished{}",
@@ -134,19 +145,40 @@ impl Outcome {
                 ),
             });
         }
+        let state = if problems.is_empty() {
+            OutcomeState::Succeeded
+        } else if changes.is_empty() {
+            problems.extend(lists_note(plan));
+            OutcomeState::NotApplied
+        } else {
+            OutcomeState::NeedsRepair
+        };
         Self {
-            state: if problems.is_empty() {
-                OutcomeState::Succeeded
-            } else if changes.is_empty() {
-                OutcomeState::NotApplied
-            } else {
-                OutcomeState::NeedsRepair
-            },
+            state,
             observed_at,
             changes,
             problems,
         }
     }
+
+    /// The backend vouches that it was stopped before it changed any package.
+    pub fn not_applied(plan: &Plan, observed_at: Timestamp) -> Self {
+        Self {
+            state: OutcomeState::NotApplied,
+            observed_at,
+            changes: Vec::new(),
+            problems: lists_note(plan).into_iter().collect(),
+        }
+    }
+}
+
+/// The native package manager replaces its lists before it asks about the packages.
+fn lists_note(plan: &Plan) -> Option<String> {
+    plan.proposal.synchronizes.then(|| {
+        "the native package lists may be the new ones already, so nothing can be installed until \
+         the update has been made"
+            .to_owned()
+    })
 }
 
 /// The packages that the plan leads to.

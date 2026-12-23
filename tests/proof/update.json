@@ -1,0 +1,7 @@
+{
+  "packageSnapshot": "https://archive.archlinux.org/repos/2026/12/20",
+  "packageLists": {
+    "core": "fff705c28c8983be0441f3d954911d54ea06c27242624ab1a83147c4c812b66b",
+    "extra": "0230440123641fa9c0f6ca7a3552b5fb8b701d0f6285a79a8475faa593f1c02c"
+  }
+}

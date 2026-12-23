@@ -93,14 +93,18 @@ class Lab:
 
     def publish(self):
         """Makes the repository's list and puts it in place, as a completed `pacman -Sy` would."""
-        self.sh(f"cd /{REPOSITORY}; repo-add -q lab.db.tar.gz *.pkg.tar.zst;"
-                "cp lab.db.tar.gz /var/lib/pacman/sync/lab.db")
+        # pacman gives a list the date of the server in whole seconds.
+        self.sh(f"cd /{REPOSITORY}; repo-add -q lab.db.tar.gz *.pkg.tar.zst; touch -d @$(date +%s) lab.db.tar.gz;"
+                "cp -p lab.db.tar.gz /var/lib/pacman/sync/lab.db")
 
     def pacman(self, *arguments):
         return enter(self.root, "pacman", "--noconfirm", *arguments)
 
     def scud(self, *arguments, user=(), **options):
+        """Runs Scud and returns its JSON result, with the exit code and the first diagnostic's code."""
         done = enter(self.root, *user, "/opt/scud", *arguments, "--json", check=False, **options)
+        if done.stderr:
+            print("".join(f"     {line}\n" for line in done.stderr.splitlines()), end="", flush=True)
         result = json.loads(done.stdout)
         result["exit"] = done.returncode
         result["code"] = next((d["code"] for d in result["diagnostics"]), None)
