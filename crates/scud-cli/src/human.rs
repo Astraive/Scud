@@ -5,9 +5,11 @@ use std::fmt::Display;
 use scud_core::{
     Action, ActionCause, CatalogDetail, ChangeCause, Decision, Diagnostic, EffectiveSettings,
     Envelope, Freshness, InstalledPackage, Inventory, Owner, PackageCandidate, PackageIndex,
-    Payload, Placement, Plan, Proposal, Receipt, Routing, Scope, Setting, Severity, SourceReport,
-    SourceReview, SourceSwitch, Status, Trust,
+    Payload, Placement, Plan, Proposal, Receipt, Removal, Requester, Routing, Scope, Setting,
+    Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
 };
+
+use crate::{exports, intents};
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
 /// from a backend can neither drive the terminal nor reorder a line.
@@ -147,23 +149,43 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             lines
         }
         Some(Payload::Routing { routing }) => routing_lines(routing),
-        Some(Payload::Plan { plan, routing }) => {
+        Some(Payload::Retention { retention }) => intents::retention_lines(retention),
+        Some(Payload::Release { release }) => intents::release_lines(release),
+        Some(Payload::Export { change }) => exports::lines(change),
+        Some(Payload::Exports { exports }) => exports::inspected_lines(exports),
+        Some(Payload::Handler { handler }) => exports::handler_lines(handler),
+        Some(Payload::Plan {
+            plan,
+            routing,
+            requester,
+            removal,
+        }) => {
             let mut lines = plan_lines(plan);
+            lines.extend(
+                removal
+                    .iter()
+                    .flat_map(|removal| intents::removal_lines(removal)),
+            );
             lines.extend(routing.iter().flat_map(|routing| routing_lines(routing)));
             lines.push("Preview only. Nothing was changed.".to_owned());
             if plan.is_applicable() {
                 let package = plan.package.as_ref();
                 let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
                 lines.push(format!(
-                    "To apply exactly this plan: scud {}{package}{} --plan {}",
+                    "To apply exactly this plan: scud {}{package}{}{} --plan {}",
                     plan.change,
+                    requester_option(requester.as_ref()),
                     environment_option(plan),
                     plan.id
                 ));
             }
             lines
         }
-        Some(Payload::Receipt { receipt }) => receipt_lines(receipt),
+        Some(Payload::Receipt { receipt, exports }) => {
+            let mut lines = receipt_lines(receipt);
+            lines.extend(exports.iter().flat_map(exports::lines));
+            lines
+        }
         Some(Payload::History { operations }) if operations.is_empty() => {
             vec!["No operations.".to_owned()]
         }
@@ -452,12 +474,21 @@ fn environment_option(plan: &Plan) -> String {
 }
 
 /// The whole plan and the question whether to apply it.
-pub fn question(plan: &Plan) -> String {
+pub fn question(plan: &Plan, removal: Option<&Removal>) -> String {
     let lines: String = plan_lines(plan)
-        .iter()
-        .map(|line| plain(line) + "\n")
+        .into_iter()
+        .chain(removal.into_iter().flat_map(intents::removal_lines))
+        .map(|line| plain(&line) + "\n")
         .collect();
     lines + "Apply this plan? [y/N] "
+}
+
+/// Without it, a copied command would ask for somebody else.
+fn requester_option(requester: Option<&Requester>) -> String {
+    match requester {
+        None | Some(Requester::Manual) => String::new(),
+        Some(requester) => format!(" --for {requester}"),
+    }
 }
 
 fn plan_lines(plan: &Plan) -> Vec<String> {
@@ -702,6 +733,14 @@ fn inventory_lines(inventory: &Inventory, place: &str, authority: &str) -> Vec<S
             state(&change.after)
         ))
     }));
+    for intent in &inventory.intents {
+        if let Some(since) = &intent.missing_since {
+            lines.push(format!(
+                "Missing since {since}: {} asked for `{}`, last seen as {}",
+                intent.requester, intent.requested, intent.instance
+            ));
+        }
+    }
     lines
 }
 

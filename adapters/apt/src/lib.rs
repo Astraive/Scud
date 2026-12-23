@@ -4,18 +4,23 @@
 //!
 //! `docs/decisions/scud-root-005.md` says how a change is planned and applied.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
-    EnvironmentRecord, EnvironmentState, EnvironmentView, Evidence, InstalledPackage, Lookup,
-    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
-    RootGeneration, SourceId, Target, TargetIdentity, Userland, UserlandRepository,
+    EntryPoints, EnvironmentRecord, EnvironmentState, EnvironmentView, Evidence, InstalledPackage,
+    Lookup, PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan,
+    Proposal, RootGeneration, SourceId, Target, TargetIdentity, Userland, UserlandRepository,
 };
 use scud_runtime::{Runtime, Session};
 use scud_store::EnvironmentRegistry;
 
 mod change;
+mod entries;
 mod index;
 mod query;
 mod root;
@@ -206,6 +211,8 @@ impl Backend for AptBackend<'_> {
             Capability::Verify,
             Capability::Apply,
             Capability::Reconcile,
+            Capability::Dependents,
+            Capability::EntryPoints,
         ]))
     }
 
@@ -241,6 +248,36 @@ impl Backend for AptBackend<'_> {
     fn inventory(&self, target: &Target, progress: Progress) -> Result<Vec<InstalledPackage>> {
         self.open(target.identity(), true, progress)?
             .inventory(progress)
+    }
+
+    fn dependents(
+        &self,
+        target: &Target,
+        progress: Progress,
+    ) -> Result<BTreeMap<String, Vec<String>>> {
+        self.open(target.identity(), true, progress)?
+            .dependents(progress)
+    }
+
+    fn entry_points(
+        &self,
+        target: &Target,
+        package: &InstalledPackage,
+        progress: Progress,
+    ) -> Result<EntryPoints> {
+        self.open(target.identity(), false, progress)?
+            .entries(package, progress)
+    }
+
+    fn read_entry(
+        &self,
+        target: &Target,
+        path: &str,
+        limit: u32,
+        progress: Progress,
+    ) -> Result<Vec<u8>> {
+        self.open(target.identity(), false, progress)?
+            .read(path, limit, progress)
     }
 
     fn search(

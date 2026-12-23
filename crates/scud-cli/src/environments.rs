@@ -16,7 +16,7 @@ use scud_runtime::{
 };
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
-use crate::{Arguments, Context, VERSION};
+use crate::{Arguments, Context, VERSION, exports};
 
 /// Where the environments of other distributions live and what may be in them.
 #[derive(Clone)]
@@ -404,6 +404,7 @@ fn execute(
                 return Ok(Done::new(Some(target), payload));
             }
             let removed = environments.remove(&target, progress)?;
+            exports::forget(&target.environment_id, context, progress);
             Ok(Done::changed(
                 removed.environment,
                 removed.transitions,

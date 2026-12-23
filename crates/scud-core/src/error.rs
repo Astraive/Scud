@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
-    EnvironmentId, HostPart, IdentifierError, Operation, Origin, PackageName, PackageSelector,
-    Scope, SelectorError, SettingsError, SourceFailure, SourceId, SourceProblem, Status,
-    TargetIdentity,
+    EnvironmentId, ExportError, HostPart, IdentifierError, Operation, Origin, PackageName,
+    PackageSelector, Requester, RequesterError, Scope, SelectorError, SettingsError, SourceFailure,
+    SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -157,6 +157,16 @@ pub enum Cause {
     },
     #[error(transparent)]
     Environment(#[from] EnvironmentError),
+    #[error(transparent)]
+    Export(#[from] ExportError),
+    #[error("`{requester}` never asked for `{package}` in {environment}")]
+    NoSuchIntent {
+        requester: Requester,
+        package: PackageName,
+        environment: EnvironmentId,
+    },
+    #[error("{0}")]
+    Requester(#[from] RequesterError),
 }
 
 fn components(changed: &[Component]) -> String {
@@ -302,6 +312,16 @@ impl Cause {
             Self::MissingCapability { .. } => (
                 "missing-capability",
                 Domain::Capability,
+                Rejected,
+                Retry::Never,
+            ),
+            Self::Export(error) => error.classify(),
+            Self::NoSuchIntent { .. } => {
+                ("intent-unknown", Domain::Request, Rejected, Retry::Never)
+            }
+            Self::Requester(_) => (
+                "invalid-identifier",
+                Domain::Request,
                 Rejected,
                 Retry::Never,
             ),

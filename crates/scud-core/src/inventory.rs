@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Generation, InstalledPackage, Timestamp};
+use crate::{Generation, InstalledPackage, Intent, Timestamp};
 
 /// The installed packages of one environment, as `scud list` reports them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +12,10 @@ pub struct Inventory {
     pub current: bool,
     #[serde(flatten)]
     pub observation: Observation,
+    /// Who asked for packages of this environment through Scud. One whose package is gone says
+    /// since when.
+    #[serde(default)]
+    pub intents: Vec<Intent>,
 }
 
 /// What a backend reported in one complete read. It describes the environment and grants nothing.
