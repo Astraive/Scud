@@ -154,19 +154,21 @@ impl DnfBackend<'_> {
         proposal
             .blockers
             .extend(unapproved.map(|problem| blocker(BlockerCode::UnapprovedSource, problem)));
-        proposal
-            .blockers
-            .extend(indexes.iter().filter_map(|index| match &index.problem {
-                Some(problem) => Some(blocker(BlockerCode::PackageLists, problem.clone())),
-                None if index.digest.is_none() => Some(blocker(
-                    BlockerCode::PackageLists,
+        if proposal.blockers.is_empty() {
+            let lists = indexes.iter().filter_map(|index| {
+                let missing = || {
+                    let repository = &index.repository;
                     format!(
-                        "there is no package list of `{}`; `scud sources refresh` gets it",
-                        index.repository
-                    ),
-                )),
-                None => None,
-            }));
+                        "there is no package list of `{repository}`; `scud sources refresh` gets it"
+                    )
+                };
+                let problem = index.problem.clone();
+                problem.or_else(|| index.digest.is_none().then(missing))
+            });
+            proposal
+                .blockers
+                .extend(lists.map(|problem| blocker(BlockerCode::PackageLists, problem)));
+        }
         if proposal.blockers.is_empty() {
             match change {
                 PackageChange::Install(wanted) => {

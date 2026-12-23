@@ -79,7 +79,7 @@ fn configured(dump: &str) -> (Vec<Repository>, Vec<String>) {
                 problems.push(format!("the repository {id} has {key}={}", get(key)));
             }
         }
-        for key in ["baseurl", "mirrorlist"] {
+        for key in ["baseurl", "mirrorlist", "sslcacert"] {
             if !get(key).is_empty() {
                 problems.push(format!("the repository {id} has a {key}: {}", get(key)));
             }
