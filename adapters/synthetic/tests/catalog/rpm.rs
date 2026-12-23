@@ -20,6 +20,18 @@ fn package(name: &str, epoch: u32, version: &str, arch: &str) -> String {
     )
 }
 
+/// openSUSE names its files by SHA-512, in the list of files and in the list of packages.
+fn sha512(contents: &[u8]) -> String {
+    let mut child = Command::new("sha512sum")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(contents).unwrap();
+    let output = child.wait_with_output().unwrap();
+    String::from_utf8(output.stdout).unwrap()[..128].to_owned()
+}
+
 fn publish(mirror: &Path, key: &Key, cpe: &str, packages: &[String]) {
     let data = mirror.join("repodata");
     fs::create_dir_all(&data).unwrap();
@@ -42,6 +54,11 @@ fn publish(mirror: &Path, key: &Key, cpe: &str, packages: &[String]) {
         Digest::of_file(&list).unwrap(),
         fs::metadata(&list).unwrap().len()
     );
+    sign(mirror, key, &index);
+}
+
+fn sign(mirror: &Path, key: &Key, index: &str) {
+    let data = mirror.join("repodata");
     let index_file = data.join("repomd.xml");
     fs::write(&index_file, index).unwrap();
     let signature = data.join("repomd.xml.asc");
@@ -211,4 +228,48 @@ fn an_rpm_list_counts_only_with_a_signature_and_its_own_distribution() {
         assert_eq!(refresh().as_deref(), Some(code));
         assert_eq!(shell.found("search fedora-43:jq").len(), 1, "{code}");
     }
+}
+
+#[test]
+fn a_list_can_use_sha512_and_nothing_weaker() {
+    let (shell, key) = (Shell::new(), Key::new());
+    let mirror = shell.mirror("leap");
+    let strong = sha512(b"the package");
+    let sha256 = Digest::of("jq 0 1.7.1 x86_64").to_string();
+    let named = |kind: &str, digest: &str| {
+        package("jq", 0, "1.7.1-2", "x86_64")
+            .replace("\"sha256\"", &format!("{kind:?}"))
+            .replace(&sha256, digest)
+    };
+    publish(&mirror, &key, CPE, &[named("sha512", &strong)]);
+    let data = mirror.join("repodata");
+    let index = fs::read_to_string(data.join("repomd.xml")).unwrap();
+    let list = fs::read(data.join("primary.xml.gz")).unwrap();
+    let indexed = |kind: &str, digest: &str| {
+        index
+            .replace("\"sha256\"", &format!("{kind:?}"))
+            .replace(Digest::of(&list).as_str(), digest)
+    };
+    shell.configure(&[table("leap", &mirror, &key)]);
+    shell.approve("leap");
+    let refresh = || {
+        let result = shell.json("sources refresh --source leap");
+        codes(&result).first().map(|code| (*code).to_owned())
+    };
+    sign(&mirror, &key, &indexed("sha512", &sha512(&list)));
+    assert_eq!(refresh(), None);
+    let detail = shell.json("info leap:jq")["payload"]["package"].clone();
+    // It has no SHA-256, so there is none. The record still has the other one.
+    assert_eq!(detail["artifactSha256"], Value::Null);
+    assert!(detail["raw"]["text"].as_str().unwrap().contains(&strong));
+
+    for index in [
+        indexed("sha512", &sha512(b"another list")),
+        indexed("sha", &"0".repeat(40)),
+    ] {
+        sign(&mirror, &key, &index);
+        assert_eq!(refresh().as_deref(), Some("source-metadata-incomplete"));
+    }
+    publish(&mirror, &key, CPE, &[named("sha", &"0".repeat(40))]);
+    assert_eq!(refresh().as_deref(), Some("source-metadata-incomplete"));
 }

@@ -3,11 +3,11 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use roxmltree::{Document, Node};
-use scud_core::{Digest, Ecosystem, SourceDescriptor, SourceFailure, SourceProblem, Timestamp};
+use scud_core::{Ecosystem, SourceDescriptor, SourceFailure, SourceProblem, Timestamp};
 
 use crate::{
-    NamedFile, failure,
-    record::{Record, damaged},
+    failure,
+    record::{Checksum, NamedFile, Record, damaged, may_mention},
 };
 
 /// The part of a verified `repomd.xml` that Scud needs.
@@ -49,16 +49,13 @@ impl Index {
             let seconds: f64 = value("timestamp")?.parse().ok()?;
             let published_at =
                 UNIX_EPOCH.checked_add(Duration::try_from_secs_f64(seconds).ok()?)?;
-            let checksum = primary.child("checksum")?;
-            let sha256 = checksum
-                .text()
-                .filter(|_| checksum.attribute("type") == Some("sha256"))?;
+            let checksum = primary.checksum()?;
             let path = primary.child("location")?.attribute("href")?;
             Some(Self {
                 published_at: published_at.into(),
                 primary: NamedFile {
                     path: path.to_owned(),
-                    sha256: Digest::try_from(sha256.to_owned()).ok()?,
+                    checksum,
                     size: value("size")?.parse().ok()?,
                 },
             })
@@ -82,13 +79,21 @@ impl Index {
     }
 }
 
-/// Every package of a `primary` list for this architecture. The list can have others too.
-pub fn records(text: &str, arch: &str) -> impl Iterator<Item = Result<Record, SourceFailure>> {
+/// The packages of a `primary` list for this architecture, all of them unless it is `about` one
+/// name. The list can have other architectures too.
+pub fn records(
+    text: &str,
+    arch: &str,
+    about: Option<&str>,
+) -> impl Iterator<Item = Result<Record, SourceFailure>> {
     const END: &str = "</package>";
     text.split("<package ").skip(1).filter_map(move |rest| {
         let Some(length) = rest.find(END).map(|at| at + END.len()) else {
             return Some(Err(damaged()));
         };
+        if !may_mention(&rest[..length], about) {
+            return None;
+        }
         let raw = format!("<package {}", &rest[..length]);
         match record(&raw, arch) {
             Some(Some(record)) => Some(record.checked(Ecosystem::Rpm)),
@@ -121,10 +126,6 @@ fn record(raw: &str, arch: &str) -> Option<Option<Record>> {
         part("ver")?,
         part("rel")?
     );
-    let checksum = package.child("checksum")?;
-    let sha256 = checksum
-        .text()
-        .filter(|_| checksum.attribute("type") == Some("sha256"))?;
     let format = package.child("format");
     let size = |name| {
         let bytes: u64 = package.child("size")?.attribute(name)?.parse().ok()?;
@@ -140,7 +141,7 @@ fn record(raw: &str, arch: &str) -> Option<Option<Record>> {
         name: value("name")?,
         version,
         arch: found,
-        sha256: Digest::try_from(sha256.to_owned()).ok()?,
+        checksum: package.checksum()?,
         description: value("summary"),
         provides: provides.join(" "),
         url: value("url"),
@@ -158,6 +159,8 @@ fn record(raw: &str, arch: &str) -> Option<Option<Record>> {
 trait Named<'a> {
     fn has_tag_name_of(&self, name: &str) -> bool;
     fn child(&self, name: &str) -> Option<Node<'a, 'a>>;
+    /// The digest in its `checksum` element.
+    fn checksum(&self) -> Option<Checksum>;
 }
 
 impl<'a> Named<'a> for Node<'a, 'a> {
@@ -167,5 +170,10 @@ impl<'a> Named<'a> for Node<'a, 'a> {
 
     fn child(&self, name: &str) -> Option<Node<'a, 'a>> {
         self.children().find(|node| node.has_tag_name_of(name))
+    }
+
+    fn checksum(&self) -> Option<Checksum> {
+        let node = self.child("checksum")?;
+        Checksum::read(node.attribute("type")?, node.text()?)
     }
 }
