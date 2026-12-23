@@ -173,12 +173,13 @@ fn covers(approved: &Repository, used: &Repository) -> bool {
 }
 
 fn unapproved(repository: &Repository) -> String {
-    format!(
-        "it uses {} {} signed by {}, which is not approved",
-        repository.uri,
-        repository.suites.join(" "),
-        repository.signed_by
-    )
+    let key = match repository.signed_by.as_str() {
+        "" => "without a key".to_owned(),
+        path => format!("signed by {path}"),
+    };
+    let words = [repository.uri.clone(), repository.suites.join(" "), key];
+    let words: Vec<_> = words.into_iter().filter(|word| !word.is_empty()).collect();
+    format!("it uses {}, which is not approved", words.join(" "))
 }
 
 #[cfg(test)]
