@@ -1,13 +1,17 @@
 //! What the adapter makes of replies, with stand-ins for pacman's programs. `native.rs` asks the
 //! real ones.
 
-use std::{fs, path::Path, time::SystemTime};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
-    Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause, ChangeRequest,
-    Component, EffectiveSettings, Ending, Error, Evidence, InstallReason, InstalledPackage,
-    LayerSettings, Plan, Retry, Router, SignatureVerdict,
+    ActionCause, Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause,
+    ChangeRequest, Completion, Component, EffectiveSettings, Ending, Error, Evidence,
+    InstallReason, InstalledPackage, LayerSettings, Plan, Retry, Router, SignatureVerdict,
 };
 use tempfile::TempDir;
 
@@ -74,7 +78,7 @@ fn with_programs<T>(
     let programs = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(programs);
-    let backend = PacmanBackend::new(programs, replies.join("pacman.conf"));
+    let backend = PacmanBackend::new(programs, replies.join("pacman.conf"), replies.join("lists"));
     let backends: [&dyn Backend; 1] = [&backend];
     let settings = EffectiveSettings::resolve(vec![LayerSettings::invocation(None, None)]);
     ask(&Router::new(&backends, &settings))
@@ -271,7 +275,11 @@ fn installation() -> Replies {
 
 impl Replies {
     fn plan(&self, change: ChangeRequest) -> Result<Plan, Error> {
-        self.ask(|router| router.prepare(change, &"jq".parse().unwrap(), &mut |_| {}))
+        self.ask(|router| {
+            let jq = "jq".parse().unwrap();
+            let package = (change != ChangeRequest::Update).then_some(&jq);
+            router.prepare(change, package, &mut |_| {})
+        })
     }
 
     fn blockers(&self, change: ChangeRequest) -> Vec<(BlockerCode, String)> {
@@ -281,8 +289,13 @@ impl Replies {
         blockers.map(|found| (found.code, found.message)).collect()
     }
 
-    /// Applies a plan with a complete approval and evidence.
     fn apply(&self, plan: Plan) -> Result<(), Error> {
+        self.complete(plan)
+            .map(|completion| assert!(completion.succeeded))
+    }
+
+    /// Applies a plan with a complete approval and evidence.
+    fn complete(&self, plan: Plan) -> Result<Completion, Error> {
         let approval = Approval {
             plan: plan.id.clone(),
             actor_uid: 0,
@@ -303,7 +316,6 @@ impl Replies {
             .collect();
         let plan = AuthorizedPlan::new(plan, &approval, &evidence).unwrap();
         self.ask(|router| router.apply(&plan, "test-operation", &mut |_| {}))
-            .map(|completion| assert!(completion.succeeded))
     }
 
     /// What pacman was told, one line for each question.
@@ -417,7 +429,7 @@ fn a_system_behind_its_package_lists_blocks_the_plan() {
         panic!("one blocker");
     };
     assert_eq!(*code, BlockerCode::PartialUpgrade);
-    assert!(message.contains("pacman -Syu"), "{message}");
+    assert!(message.contains("scud update"), "{message}");
 }
 
 #[test]
@@ -565,7 +577,7 @@ fn an_installed_dependency_keeps_its_reason_and_says_so() {
     let plan = replies.ask(|router| {
         router.prepare(
             ChangeRequest::Install,
-            &"jq".parse().unwrap(),
+            Some(&"jq".parse().unwrap()),
             &mut |text| {
                 told.push(text.to_owned());
             },
@@ -626,6 +638,190 @@ fn a_transaction_that_ended_badly_has_no_success() {
         let error = replies.apply(plan).unwrap_err();
         assert_eq!(error.cause.code(), expected);
     }
+}
+
+/// Replies for an update of `glibc` that brings a new dependency and replaces `old`.
+fn update() -> Replies {
+    let replies = installation();
+    fs::create_dir_all(replies.directory.path().join("local/old-1-1")).unwrap();
+    fs::create_dir_all(replies.directory.path().join("mirror")).unwrap();
+    replies.set(
+        "-Qi.out",
+        &format!(
+            "{}\n{}",
+            JQ.replace("jq", "glibc").replace("1.8.1-1", "2.42-1"),
+            JQ.replace("jq", "old").replace("1.8.1-1", "1-1")
+        ),
+    );
+    replies.set(
+        "configuration",
+        "[options]\n[core]\nServer = https://mirror\n[extra]\n",
+    );
+    replies.set("mirror/core.db", "a newer list");
+    replies.set("mirror/extra.db", "");
+    replies.set(
+        "-Su.out",
+        "Packages (4) zlib-1-1  glibc-2.43-1  old-1-1 [removal]  new-1-1\n\n",
+    );
+    let questions = format!(":: Replace old with extra/new? [Y/n]\n{PROCEED}\n");
+    replies.set("-Su.ask", &questions);
+    let digest = "a".repeat(64);
+    let files: String = [
+        ("core", "zlib", "1-1"),
+        ("core", "glibc", "2.43-1"),
+        ("extra", "new", "1-1"),
+    ]
+    .map(|(repository, name, version)| {
+        format!("{repository}\t{name}\t{version}\tx86_64\t{name}.pkg\t{digest}\t1\n")
+    })
+    .concat();
+    replies.set("-Sup.out", &files);
+    replies.set("-Syyu.ask", &questions);
+    replies.copy("-Su.out", "-Syyu.out");
+    replies.refresh().unwrap();
+    replies
+}
+
+impl Replies {
+    fn copy(&self, from: &str, to: &str) {
+        let path = |name: &str| self.directory.path().join(name);
+        fs::copy(path(from), path(to)).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.directory.path().join(name)).unwrap()
+    }
+
+    fn refresh(&self) -> Result<usize, Error> {
+        self.ask(|router| router.refresh(&mut |_| {}))
+            .map(|answer| answer.value.len())
+    }
+}
+
+#[test]
+fn an_update_is_the_whole_answer_of_pacman_with_the_fetched_lists() {
+    let replies = update();
+    let plan = replies.plan(ChangeRequest::Update).unwrap();
+    let actions: Vec<_> = plan
+        .proposal
+        .actions
+        .iter()
+        .map(|action| (action.name.as_str(), action.cause.clone(), action.reason))
+        .collect();
+    let replaced = ActionCause::ReplacedBy { name: "new".into() };
+    assert_eq!(
+        actions,
+        [
+            ("zlib", ActionCause::Dependency, InstallReason::Dependency),
+            ("glibc", ActionCause::Update, InstallReason::Explicit),
+            // It gets the reason of the package that it replaces.
+            ("new", ActionCause::Update, InstallReason::Explicit),
+            ("old", replaced, InstallReason::Explicit),
+        ]
+    );
+    assert!(plan.is_applicable() && plan.proposal.synchronizes);
+    assert_eq!(plan.package, None);
+    // Neither the fetch nor the plan touched pacman's own list.
+    assert_eq!(replies.read("sync/core.db"), "");
+
+    // The mirror has something else by now.
+    replies.set("mirror/core.db", "an even newer list");
+    replies.apply(plan).unwrap();
+    assert_eq!(replies.answers(), "y\nnone\ny\ny\n");
+    assert_eq!(replies.read("sync/core.db"), "a newer list");
+    let queries = replies.read("queries");
+    let real = queries.lines().find(|line| line.ends_with(" -Syyu"));
+    let real = real.unwrap();
+    assert!(
+        real.contains("scud-test-operation-") && !real.contains("--dbpath"),
+        "{real}"
+    );
+}
+
+#[test]
+fn an_update_with_other_lists_or_packages_than_planned_gets_no_yes() {
+    type Edit = fn(&Replies);
+    let cases: [(Edit, Component); 3] = [
+        (|r| r.set("-Syyu.moves", ""), Component::PackageLists),
+        (
+            |r| r.set("-Syyu.out", "Packages (1) glibc-2.43-1\n"),
+            Component::Proposal,
+        ),
+        (
+            |r| r.set("-Syyu.ask", ":: Replace glibc with extra/musl? [Y/n]\n"),
+            Component::Proposal,
+        ),
+    ];
+    for (change, expected) in cases {
+        let replies = update();
+        let plan = replies.plan(ChangeRequest::Update).unwrap();
+        change(&replies);
+        let before = replies.answers();
+        let error = replies.apply(plan).unwrap_err();
+        assert!(
+            matches!(&*error.cause, Cause::StalePlan(found) if *found == [expected]),
+            "{error}"
+        );
+        assert!(replies.answers()[before.len()..].ends_with("none\n"));
+    }
+}
+
+#[test]
+fn an_update_needs_a_complete_set_of_lists_that_is_not_older_than_pacmans() {
+    let blocker = |replies: &Replies| {
+        let blockers = replies.blockers(ChangeRequest::Update);
+        assert_eq!(blockers[0].0, BlockerCode::PackageLists);
+        assert!(blockers[0].1.contains("scud sources refresh"));
+        blockers[0].1.clone()
+    };
+    let replies = installation();
+    assert!(blocker(&replies).contains("no fetched package list of core and"));
+
+    let replies = update();
+    let native = fs::File::options()
+        .write(true)
+        .open(replies.directory.path().join("sync/extra.db"));
+    let later = SystemTime::now() + Duration::from_secs(60);
+    native.unwrap().set_modified(later).unwrap();
+    assert!(blocker(&replies).contains("extra is newer than the fetched one"));
+    assert_eq!(replies.answers(), "");
+}
+
+#[test]
+fn a_failed_fetch_keeps_the_lists_of_the_last_one() {
+    let replies = update();
+    let plan = replies.plan(ChangeRequest::Update).unwrap();
+    replies.set("mirror/core.db", "an even newer list");
+    replies.set("-Sy.code", "1");
+    let error = replies.refresh().unwrap_err();
+    assert_eq!(error.cause.code(), "backend-unavailable");
+    assert_eq!(replies.plan(ChangeRequest::Update).unwrap().id, plan.id);
+
+    replies.set("-Sy.code", "0");
+    assert_eq!(replies.refresh().unwrap(), 2);
+    assert_ne!(replies.plan(ChangeRequest::Update).unwrap().id, plan.id);
+    // Only the link and one set of lists are left.
+    let left = fs::read_dir(replies.directory.path().join("lists")).unwrap();
+    assert_eq!(left.count(), 2);
+}
+
+#[test]
+fn a_failed_hook_and_an_open_decision_are_reported() {
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    replies.set(
+        "-S.err",
+        "warning: /etc/jq.conf installed as /etc/jq.conf.pacnew\n\
+         warning: something installed as usual\n\
+         error: command failed to execute correctly\n",
+    );
+    let completion = replies.complete(plan).unwrap();
+    assert!(completion.succeeded);
+    assert_eq!(completion.new_configuration, ["/etc/jq.conf.pacnew"]);
+    assert_eq!(
+        completion.failed_steps,
+        ["error: command failed to execute correctly"]
+    );
 }
 
 #[test]

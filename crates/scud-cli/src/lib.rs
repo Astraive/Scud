@@ -88,6 +88,17 @@ enum Command {
         #[command(flatten)]
         options: ChangeOptions,
     },
+    /// Show what updating every package would do, and do it once you agree. It uses the package
+    /// lists that `scud sources refresh` fetched.
+    Update {
+        #[command(flatten)]
+        options: ChangeOptions,
+    },
+    /// Look after the sources of packages.
+    Sources {
+        #[command(subcommand)]
+        command: SourcesCommand,
+    },
     /// Show the recorded operations.
     History {
         /// Show only this one.
@@ -97,6 +108,12 @@ enum Command {
     Reconcile,
     /// Show the settings in effect and where each one comes from.
     Settings,
+}
+
+#[derive(Subcommand)]
+enum SourcesCommand {
+    /// Fetch the current package lists for `scud update`. The native lists stay as they are.
+    Refresh,
 }
 
 fn exit_code_help() -> String {
@@ -284,7 +301,7 @@ fn execute(
         }
         Command::Install { package, options } => change::run(
             ChangeRequest::Install,
-            &selector(package, Operation::Install)?,
+            Some(&selector(package, Operation::Install)?),
             options,
             arguments.json,
             &Router::new(context.backends, &settings(Operation::Install)?),
@@ -293,10 +310,26 @@ fn execute(
         ),
         Command::Remove { package, options } => change::run(
             ChangeRequest::Remove,
-            &selector(package, Operation::Remove)?,
+            Some(&selector(package, Operation::Remove)?),
             options,
             arguments.json,
             &Router::new(context.backends, &settings(Operation::Remove)?),
+            context,
+            progress,
+        ),
+        Command::Update { options } => change::run(
+            ChangeRequest::Update,
+            None,
+            options,
+            arguments.json,
+            &Router::new(context.backends, &settings(Operation::Update)?),
+            context,
+            progress,
+        ),
+        Command::Sources {
+            command: SourcesCommand::Refresh,
+        } => change::refresh(
+            &Router::new(context.backends, &settings(Operation::Refresh)?),
             context,
             progress,
         ),

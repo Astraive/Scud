@@ -58,6 +58,10 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             lines.push(index_line(indexes));
             lines
         }
+        Some(Payload::Refresh { indexes }) => vec![format!(
+            "Fetched package lists{place}: {}. The native ones were not changed.",
+            list_ages(indexes)
+        )],
         Some(Payload::Inventory(inventory)) => {
             let authority = envelope
                 .target
@@ -70,9 +74,11 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             let mut lines = plan_lines(plan);
             lines.push("Preview only. Nothing was changed.".to_owned());
             if plan.is_applicable() {
+                let package = plan.package.as_ref();
+                let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
                 lines.push(format!(
-                    "To apply exactly this plan: scud {} '{}' --plan {}",
-                    plan.change, plan.package, plan.id
+                    "To apply exactly this plan: scud {}{package} --plan {}",
+                    plan.change, plan.id
                 ));
             }
             lines
@@ -107,8 +113,8 @@ fn clip(line: &str, width: Option<usize>) -> String {
     }
 }
 
-/// Says how old the package lists are that were looked through.
-fn index_line(indexes: &[PackageIndex]) -> String {
+/// `core of 2026-12-15T05:00:00Z, extra is missing`
+fn list_ages(indexes: &[PackageIndex]) -> String {
     let lists: Vec<_> = indexes
         .iter()
         .map(|index| match &index.published_at {
@@ -116,12 +122,17 @@ fn index_line(indexes: &[PackageIndex]) -> String {
             None => format!("{} is missing", index.repository),
         })
         .collect();
-    if lists.is_empty() {
+    lists.join(", ")
+}
+
+/// Says how old the package lists are that were looked through.
+fn index_line(indexes: &[PackageIndex]) -> String {
+    if indexes.is_empty() {
         "No package list was looked through.".to_owned()
     } else {
         format!(
             "Package lists: {}. Nothing was refreshed.",
-            lists.join(", ")
+            list_ages(indexes)
         )
     }
 }
@@ -161,18 +172,29 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         impact,
         leftovers,
         requires_root,
+        synchronizes,
+        remarks,
         ..
     } = &plan.proposal;
     let mut lines = vec![format!(
-        "{} {} in {}, planned by {}:",
-        plan.change, plan.package, plan.target.environment_id, plan.target.backend
+        "{} in {}, planned by {}:",
+        change(plan),
+        plan.target.environment_id,
+        plan.target.backend
     )];
     lines.extend(
         actions
             .iter()
             .map(|action| format!("  {}", action_line(action))),
     );
-    if actions.is_empty() {
+    if *synchronizes {
+        let names = plan.proposal.inputs.package_lists.keys();
+        let names: Vec<_> = names.map(String::as_str).collect();
+        lines.push(format!(
+            "  replace the native package lists: {}",
+            names.join(", ")
+        ));
+    } else if actions.is_empty() {
         lines.push("  no complete set of changes".to_owned());
     }
     lines.extend(trust.iter().map(|source| {
@@ -240,6 +262,11 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         }
     }
     lines.extend(
+        remarks
+            .iter()
+            .map(|text| format!("{}: {text}", plan.target.backend)),
+    );
+    lines.extend(
         blockers
             .iter()
             .map(|blocker| format!("Blocked: {}", blocker.message)),
@@ -249,6 +276,15 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
     }
     lines.push(format!("Plan: {}", plan.id));
     lines
+}
+
+/// `install jq`, or only `update`
+fn change(plan: &Plan) -> String {
+    let package = plan.package.as_ref();
+    package.map_or_else(
+        || plan.change.to_string(),
+        |package| format!("{} {package}", plan.change),
+    )
 }
 
 fn action_line(action: &Action) -> String {
@@ -263,6 +299,7 @@ fn action_line(action: &Action) -> String {
     let cause = match &action.cause {
         ActionCause::Requested => "requested".to_owned(),
         ActionCause::Dependency => "dependency".to_owned(),
+        ActionCause::Update => "update".to_owned(),
         ActionCause::ReplacedBy { name } => format!("replaced by {name}"),
     };
     format!(
@@ -277,9 +314,8 @@ fn action_line(action: &Action) -> String {
 fn receipt_lines(receipt: &Receipt) -> Vec<String> {
     let plan = &receipt.plan;
     let mut lines = vec![format!(
-        "{} {} in {}: {}",
-        plan.change,
-        plan.package,
+        "{} in {}: {}",
+        change(plan),
         plan.target.environment_id,
         receipt
             .outcome
@@ -308,6 +344,8 @@ fn receipt_lines(receipt: &Receipt) -> Vec<String> {
     if let Some(completion) = &receipt.completion {
         let messages = completion.messages.iter();
         lines.extend(messages.map(|text| format!("  {}: {text}", plan.target.backend)));
+        let files = completion.new_configuration.iter();
+        lines.extend(files.map(|file| format!("  compare and merge: {file}")));
     }
     lines.push(match &receipt.operation_id {
         Some(id) => format!("  operation {id}, started at {}", receipt.started_at),
