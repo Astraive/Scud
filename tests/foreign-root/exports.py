@@ -79,6 +79,7 @@ def check_exports(lab, native):
     host = Host(lab, native)
     commands(host)
     streams(host)
+    idle(host)
     names(host)
     pending(host)
     desktop(host)
@@ -143,6 +144,21 @@ def streams(host):
     expect(code != 0 and took < 12 and states == {"stopped"}, f"SIGINT ends it with {code}, and its root is stopped again")
 
 
+def idle(host):
+    heading("Programs that need the same idle root at once")
+    wrong = []
+    for turn in range(20):
+        said = host.run(f"""for one in 1 2 3 4 5; do
+            {{ {JQ} -n $one < /dev/null 2>&1 || echo "code $?"; }} > /tmp/scud-$one & done; wait
+            cat /tmp/scud-[12345]""")[1]
+        states = {one["state"] for one in host.lab.scud("list")["payload"]["observed"]}
+        if said.split() != ["1", "2", "3", "4", "5"] or states != {"stopped"}:
+            wrong.append((turn, said, sorted(states)))
+    print(f"     {wrong}")
+    expect(wrong == [], "20 times five programs start in a root that was stopped, and it is stopped again")
+    host.lab.text("rm /tmp/scud-[12345]")
+
+
 def names(host):
     heading("Names that are not free")
     shadow, _ = host.export("jq --env work --as jq")
@@ -168,12 +184,12 @@ def same_name(host):
     """Processes that make the same export, or take it back, at the same time."""
     wrong = []
     for turn in range(20):
-        effects = host.run("""for one in 1 2 3; do
+        said = host.run("""for one in 1 2 3; do
             scud export jq --env work --as same --json < /dev/null > /tmp/scud-$one & done; wait
-            jq -s -c '[.[].payload.change.effect] | sort' /tmp/scud-1 /tmp/scud-2 /tmp/scud-3""")[1]
+            jq -s -c '[.[] | [.payload.change.effect, .diagnostics[0].message]] | sort' /tmp/scud-[123]""")[1]
         [export] = host.exports("same")
-        if json.loads(effects) != ["created", "unchanged", "unchanged"] or export["findings"]:
-            wrong.append((turn, effects, export["findings"]))
+        if [effect for effect, _ in json.loads(said)] != ["created", "unchanged", "unchanged"] or export["findings"]:
+            wrong.append((turn, said, export["findings"]))
         host.run("""scud unexport same --json < /dev/null > /dev/null
             scud export jq --env work --as same --json < /dev/null > /dev/null &
             while kill -0 $! 2> /dev/null; do scud unexport same --json < /dev/null > /dev/null && break; done; wait""")
