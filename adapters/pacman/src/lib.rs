@@ -12,10 +12,10 @@ use std::{
 };
 
 use scud_core::{
-    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, EnvironmentRecord,
-    Evidence, InstallReason, InstalledPackage, Lookup, Owner, PackageCandidate, PackageChange,
-    PackageDetail, PackageIndex, PackageName, PackageRequest, Plan, Proposal, Relation,
-    RepositoryName, SourceId, Target,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
+    EnvironmentRecord, Evidence, InstallReason, InstalledPackage, Lookup, Owner, PackageCandidate,
+    PackageChange, PackageDetail, PackageIndex, PackageName, PackageRequest, Plan, Proposal,
+    Relation, RepositoryName, SourceId, Target,
 };
 
 mod change;
@@ -410,8 +410,8 @@ impl Backend for PacmanBackend {
         self.stage(plan, progress)
     }
 
-    fn finished(&self, _target: &Target, operation_id: &str) -> Result<bool, BackendFailure> {
-        self.log_has_completion(operation_id)
+    fn ending(&self, _target: &Target, operation_id: &str) -> Result<Ending, BackendFailure> {
+        self.logged_ending(operation_id)
     }
 
     fn apply(

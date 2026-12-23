@@ -19,6 +19,19 @@ pub struct Completion {
     pub messages: Vec<String>,
 }
 
+/// What is known about how a transaction ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Ending {
+    /// Scud heard the native package manager report success, so everything had run by then.
+    Reported,
+    /// Only the native log says that every package was changed. It names the `hooks` that were
+    /// started after that, and not whether they finished.
+    Logged { hooks: Vec<String> },
+    /// Nothing says that it reached its end.
+    Missing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OutcomeState {
@@ -75,13 +88,13 @@ pub struct Receipt {
 
 impl Outcome {
     /// Compares what is installed now with the packages before the operation and with the plan.
-    /// A report of success never replaces an effect that is missing. Without one (`finished`),
-    /// the effects are not enough: scripts that belong to them may not have run.
+    /// A report of success never replaces an effect that is missing. Without one the effects are
+    /// not enough either: scripts and hooks that belong to them may not have run.
     pub fn observe(
         plan: &Plan,
         baseline: &[InstalledPackage],
         current: &[InstalledPackage],
-        finished: bool,
+        ending: &Ending,
         observed_at: Timestamp,
     ) -> Self {
         let changes = differences(baseline, current);
@@ -102,12 +115,24 @@ impl Outcome {
                 )
             })
             .collect();
-        if problems.is_empty() && !finished {
-            problems.push(
-                "every package is as planned, but the transaction did not end properly, so scripts \
-                 and hooks may not have run"
-                    .to_owned(),
-            );
+        if problems.is_empty() {
+            problems.extend(match ending {
+                Ending::Reported => None,
+                Ending::Logged { hooks } => Some(format!(
+                    "every package is as planned, but nobody saw the package manager end, so its \
+                     last hooks may not have finished{}",
+                    if hooks.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", hooks.join(", "))
+                    }
+                )),
+                Ending::Missing => Some(
+                    "every package is as planned, but the transaction did not end properly, so \
+                     scripts and hooks may not have run"
+                        .to_owned(),
+                ),
+            });
         }
         Self {
             state: if problems.is_empty() {

@@ -3,8 +3,9 @@ use std::{collections::BTreeSet, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AuthorizedPlan, BackendId, Completion, Component, EnvironmentRecord, Evidence, PackageChange,
-    PackageName, Plan, Proposal, RepositoryName, SourceId, Target, Timestamp, VersionConstraint,
+    AuthorizedPlan, BackendId, Completion, Component, Ending, EnvironmentRecord, Evidence,
+    PackageChange, PackageName, Plan, Proposal, RepositoryName, SourceId, Target, Timestamp,
+    VersionConstraint,
 };
 
 /// What Scud was asked to do, as it appears in results.
@@ -249,9 +250,9 @@ pub trait Backend {
         Err(BackendFailure::Unsupported)
     }
 
-    /// Whether the native log says that the transaction of an operation ran to its end. Asked when
-    /// Scud itself was interrupted and never heard the result.
-    fn finished(&self, _target: &Target, _operation_id: &str) -> Result<bool, BackendFailure> {
+    /// What the native log says about the end of an operation. Asked when Scud itself was
+    /// interrupted and never heard the result, so the answer is never [`Ending::Reported`].
+    fn ending(&self, _target: &Target, _operation_id: &str) -> Result<Ending, BackendFailure> {
         Err(BackendFailure::Unsupported)
     }
 

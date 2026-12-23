@@ -11,7 +11,7 @@ use std::{
 };
 
 use scud_core::{
-    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Digest,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Digest, Ending,
     EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate, PackageChange,
     PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Relation, StateCode, Target,
     TargetIdentity, VersionConstraint,
@@ -51,9 +51,8 @@ struct Environment {
     evidence: Vec<Evidence>,
     /// The native state that an apply reports: `changed` means success.
     apply: Option<String>,
-    /// Whether the native log says that an interrupted operation ran to its end.
-    #[serde(default)]
-    finished: bool,
+    /// What the native log says about the end of an interrupted operation. Nothing by default.
+    ending: Option<Ending>,
     /// What is installed once an apply has started, whatever it reports.
     installed_after: Option<Vec<InstalledPackage>>,
     /// Makes every lookup answer with this native state once an apply has started.
@@ -295,9 +294,10 @@ impl Backend for SyntheticBackend {
         Ok(self.environment(target).evidence.clone())
     }
 
-    fn finished(&self, target: &Target, _operation_id: &str) -> Result<bool, BackendFailure> {
+    fn ending(&self, target: &Target, _operation_id: &str) -> Result<Ending, BackendFailure> {
         self.record(Capability::Reconcile, target, CallResult::Answered);
-        Ok(self.environment(target).finished)
+        let ending = self.environment(target).ending.clone();
+        Ok(ending.unwrap_or(Ending::Missing))
     }
 
     fn apply(

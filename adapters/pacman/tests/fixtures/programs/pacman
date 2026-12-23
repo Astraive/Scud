@@ -11,7 +11,7 @@ for query in "$@"; do
 done
 echo "$*" >>"$replies/queries"
 # In another locale pacman translates its replies.
-[ "$LC_ALL${LANGUAGE-}${HOME-}" = C ] || exit 9
+[ "$LC_ALL${LANGUAGE-}${HOME-}" = C.UTF-8 ] || exit 9
 # Another program finishes a transaction while this query runs.
 [ ! -e "$replies/$query.installs" ] || mkdir "$replies/local/$(cat "$replies/$query.installs")"
 [ ! -e "$replies/$query.err" ] || cat "$replies/$query.err" >&2
@@ -24,5 +24,7 @@ if [ -e "$replies/$query.ask" ]; then
     echo "$answer" >>"$replies/answers"
     rm -f "$replies/db.lck"
     [ "$answer" = y ] || exit 1
+    # The transaction starts and fails.
+    [ ! -e "$replies/$query.fails" ] || { cat "$replies/$query.fails" >&2; exit 1; }
 fi
 exit "$(cat "$replies/$query.code" 2>/dev/null || echo 0)"

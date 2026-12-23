@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::reconcile;
 
-/// The format that this version writes. It reads every earlier one.
+/// The format that this version writes. It reads every earlier one. Format 2 has gained values
+/// since it was introduced. That is possible only until a release has written it.
 pub const FORMAT: u32 = 2;
 
 /// One stored inventory.

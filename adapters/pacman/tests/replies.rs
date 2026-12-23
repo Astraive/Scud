@@ -6,8 +6,8 @@ use std::{fs, path::Path, time::SystemTime};
 use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
     Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause, ChangeRequest,
-    Component, EffectiveSettings, Error, Evidence, InstallReason, InstalledPackage, LayerSettings,
-    Plan, Retry, Router, SignatureVerdict,
+    Component, EffectiveSettings, Ending, Error, Evidence, InstallReason, InstalledPackage,
+    LayerSettings, Plan, Retry, Router, SignatureVerdict,
 };
 use tempfile::TempDir;
 
@@ -523,23 +523,87 @@ fn pacman_is_told_to_go_on_only_with_the_authorized_transaction() {
 }
 
 #[test]
+fn after_the_yes_no_failure_claims_that_nothing_changed() {
+    // A script of an installed package called pacman, and then another package failed.
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    replies.set(
+        "-S.fails",
+        "error: failed to init transaction (unable to lock database)\n\
+         error: failed to commit transaction (failed to retrieve some files)\n",
+    );
+    let error = replies.apply(plan.clone()).unwrap_err();
+    assert_eq!(state(&error), "pacman-error");
+    // It was asked once and not a second time under the same approval.
+    assert_eq!(replies.answers(), "none\ny\n");
+
+    // Before the yes, only pacman's own line means that its lock is held.
+    let replies = installation();
+    fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
+    replies.set("-S.code", "1");
+    replies.set(
+        "-S.err",
+        "error: something else (unable to lock database)\n",
+    );
+    let error = replies.apply(plan).unwrap_err();
+    assert_eq!(error.cause.code(), "stale-plan");
+}
+
+#[test]
+fn an_installed_dependency_keeps_its_reason_and_says_so() {
+    let replies = installation();
+    replies.set("-S.out", " there is nothing to do\n");
+    fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
+    replies.set(
+        "-Qi.out",
+        &JQ.replace(
+            "Explicitly installed",
+            "Installed as a dependency for another package",
+        ),
+    );
+    let mut told = Vec::new();
+    let plan = replies.ask(|router| {
+        router.prepare(
+            ChangeRequest::Install,
+            &"jq".parse().unwrap(),
+            &mut |text| {
+                told.push(text.to_owned());
+            },
+        )
+    });
+    assert!(plan.unwrap().proposal.nothing_to_do);
+    assert!(told[0].starts_with("jq is installed as a dependency and stays one."));
+}
+
+#[test]
 fn the_end_of_an_operation_is_found_in_the_log() {
     let replies = installation();
     let plan = replies.plan(ChangeRequest::Install).unwrap();
-    let finished = |id: &str| replies.ask(|router| router.finished(&plan, id)).unwrap();
+    let ending = |id: &str| replies.ask(|router| router.ending(&plan, id)).unwrap();
     replies.set(
         "pacman.log",
         "[time] [PACMAN] Running 'pacman --config /tmp/scud-A-1-x/pacman.conf -S -- core/jq'\n\
          [time] [ALPM] transaction started\n\
          [time] [PACMAN] Running 'pacman --config /tmp/scud-A-11-y/pacman.conf -S -- core/jq'\n\
          [time] [ALPM] transaction started\n\
-         [time] [ALPM] transaction completed\n",
+         [time] [ALPM] running 'before.hook'...\n\
+         [time] [ALPM] transaction completed\n\
+         [time] [ALPM] running '90-mkinitcpio-install.hook'...\n\
+         [time] [ALPM-SCRIPTLET] ==> Building image\n\
+         [time] [ALPM] running 'zz last.hook'...\n",
     );
     // The completion belongs to the next one.
-    assert!(!finished("A-1"));
-    assert!(finished("A-11"));
+    assert_eq!(ending("A-1"), Ending::Missing);
+    // pacman logs that a hook starts, and nothing when it has ended.
+    let hooks = ["90-mkinitcpio-install.hook", "zz last.hook"].map(str::to_owned);
+    assert_eq!(
+        ending("A-11"),
+        Ending::Logged {
+            hooks: hooks.into()
+        }
+    );
     // pacman was never started for it.
-    assert!(!finished("A-2"));
+    assert_eq!(ending("A-2"), Ending::Missing);
 }
 
 #[test]

@@ -28,6 +28,8 @@ struct Shell {
     actor: u32,
     /// What the user answers when asked. Without one nobody can be asked.
     answer: Option<bool>,
+    /// How long that takes.
+    thinks_for: Duration,
     asked: RefCell<String>,
 }
 
@@ -46,6 +48,7 @@ impl Shell {
             width: None,
             actor: 0,
             answer: None,
+            thinks_for: Duration::ZERO,
             asked: RefCell::default(),
         }
     }
@@ -68,6 +71,7 @@ impl Shell {
         let mut stdout = Vec::new();
         let ask = |question: &str| {
             question.clone_into(&mut self.asked.borrow_mut());
+            thread::sleep(self.thinks_for);
             self.answer.unwrap()
         };
         let context = Context {
