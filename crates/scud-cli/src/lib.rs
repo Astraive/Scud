@@ -446,8 +446,11 @@ fn execute(
             progress,
         ),
         Command::Remove { package, options } => change::run(
-            ChangeRequest::Remove,
-            Some(&selector(package, Operation::Remove)?),
+            &change::Request {
+                change: ChangeRequest::Remove,
+                package: Some(&selector(package, Operation::Remove)?),
+                chosen: None,
+            },
             options,
             arguments.json,
             &Router::new(context.backends, &settings(Operation::Remove)?),
@@ -455,8 +458,11 @@ fn execute(
             progress,
         ),
         Command::Update { options } => change::run(
-            ChangeRequest::Update,
-            None,
+            &change::Request {
+                change: ChangeRequest::Update,
+                package: None,
+                chosen: None,
+            },
             options,
             arguments.json,
             &Router::new(context.backends, &settings(Operation::Update)?),

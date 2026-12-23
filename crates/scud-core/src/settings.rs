@@ -514,6 +514,21 @@ impl EffectiveSettings {
         }
     }
 
+    /// The same settings for a request that belongs to one environment.
+    #[must_use]
+    pub fn within(mut self, environment: EnvironmentId) -> Self {
+        self.environment = Some(Setting {
+            value: environment,
+            origin: Origin {
+                layer: Layer::Invocation,
+                file: None,
+                field: "the chosen package".to_owned(),
+            },
+            overridden: Vec::new(),
+        });
+        self
+    }
+
     /// The setting that excludes `source`, if one does.
     pub fn exclusion(&self, source: &SourceId) -> Option<&Origin> {
         let limits = self.sources.as_ref().map_or(&[][..], |all| &all.limits);
