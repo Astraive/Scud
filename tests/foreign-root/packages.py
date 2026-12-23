@@ -219,6 +219,15 @@ def lifecycle(work):
            "the changed configuration stays; nothing is purged")
     expect("nano" not in work.installed() and lab.user("scud exec work -- nano --version").returncode == 127,
            "that does not count as installed")
+    # `hello` belongs to one architecture. The version that it replaces fitted all of them.
+    work.inside("""set -e; mkdir -p /root/hello/DEBIAN; cd /root
+        printf 'Package: hello\\nVersion: 1.0\\nArchitecture: all\\nMaintainer: x\\nDescription: x\\n' > hello/DEBIAN/control
+        dpkg-deb --build hello > /dev/null; dpkg -i hello.deb > /dev/null""")
+    receipt = work.change("install hello")
+    expect([action["beforeVersionRaw"] for action in receipt["plan"]["actions"]] == ["1.0"],
+           "a package that gets another architecture is replaced like any other")
+    work.change("remove hello")
+
     listed = work.scud("list")["payload"]["packages"]
     expect(all(package["cause"] != "external" for package in work.scud("list")["payload"]["changes"]) and listed,
            "Scud's own changes are not called external")
