@@ -13,7 +13,7 @@
       "enum": [
         "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "reconcile",
         "environment-doctor", "environment-list", "environment-inspect", "environment-create", "environment-rebuild",
-        "environment-rename", "environment-remove", null
+        "environment-rename", "environment-remove", "environment-enter", "exec", null
       ]
     },
     "status": {
@@ -374,8 +374,12 @@
     "environmentListPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["environments", "storage"],
+      "required": ["environments", "storage", "observed"],
       "properties": {
+        "observed": {
+          "description": "The current root of each of the user's own environments, as the runtime reported it now.",
+          "$ref": "#/$defs/observedRoots"
+        },
         "environments": { "type": "array", "items": { "$ref": "#/$defs/environment" } },
         "storage": {
           "type": "array",
@@ -399,8 +403,34 @@
     "environmentPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["environment"],
-      "properties": { "environment": { "$ref": "#/$defs/environment" } }
+      "required": ["environment", "observed"],
+      "properties": {
+        "environment": { "$ref": "#/$defs/environment" },
+        "observed": {
+          "description": "Every root that should exist. Empty for an environment of somebody else.",
+          "$ref": "#/$defs/observedRoots"
+        }
+      }
+    },
+    "observedRoots": {
+      "description": "Looking at a root never starts it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["environmentId", "generation", "root", "state", "processes"],
+        "properties": {
+          "environmentId": { "$ref": "#/$defs/id" },
+          "generation": { "type": "integer", "minimum": 1 },
+          "root": { "type": "string" },
+          "state": { "enum": ["missing", "stopped", "running", "paused", "unknown"] },
+          "processes": {
+            "description": "The programs in the root, without the one that keeps it alive. Null when unknown.",
+            "type": ["array", "null"],
+            "items": { "type": "string" }
+          }
+        }
+      }
     },
     "environmentPreviewPayload": {
       "description": "Nothing was changed yet.",

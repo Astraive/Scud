@@ -16,9 +16,9 @@ use std::{
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
 use scud_core::{
-    Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope, Error,
-    Inventory, Layer, LayerSettings, Observation, Operation, PackageSelector, Payload, Retry,
-    Router, Scope, SelectorError, Severity, Status, Timestamp,
+    Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope,
+    EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation,
+    PackageSelector, Payload, Retry, Router, Scope, SelectorError, Severity, Status, Timestamp,
 };
 use scud_runtime::{ApprovedImages, Runtime};
 use scud_store::{InventoryStore, StoreError, reconcile};
@@ -84,6 +84,9 @@ enum Command {
         #[command(subcommand)]
         command: environments::Command,
     },
+    /// Run a program in an environment. Its output, errors and exit code are its own. Scud's own
+    /// refusals end with 125, or 127 when the root has no such program.
+    Exec(environments::ExecArguments),
     /// Show what installing a package would do, and do it once you agree.
     Install {
         /// `[source:][repository/]name[version]`.
@@ -189,6 +192,12 @@ pub fn main(
                 uid: rustix::process::geteuid().as_raw(),
                 user_records: xdg("XDG_DATA_HOME", ".local/share")?.join("environments"),
                 system_records: "/var/lib/scud/environments".into(),
+                input_is_terminal: io::stdin().is_terminal(),
+                output_is_terminal: io::stdout().is_terminal(),
+                terminal_type: env::var("TERM").ok().filter(|name| {
+                    let plain = |c: char| c.is_ascii_alphanumeric() || "-+._".contains(c);
+                    !name.is_empty() && name.chars().all(plain)
+                }),
             })
         }),
     };
@@ -198,9 +207,26 @@ pub fn main(
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     ) {
-        Ok(status) => status.exit_code().into(),
+        Ok(end) => end.exit_code().into(),
         // The result could not be delivered, so the caller must not read this as an outcome.
         Err(_) => Status::Unknown.exit_code().into(),
+    }
+}
+
+/// How a command line ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Status(Status),
+    /// The exit code of a program that Scud was asked to run, or of its refusal to do so.
+    Program(u8),
+}
+
+impl End {
+    fn exit_code(self) -> u8 {
+        match self {
+            Self::Status(status) => status.exit_code(),
+            Self::Program(code) => code,
+        }
     }
 }
 
@@ -236,7 +262,7 @@ pub fn run(
     context: &Context,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
-) -> io::Result<Status> {
+) -> io::Result<End> {
     let arguments: Vec<_> = arguments.into_iter().collect();
     let parsed = match Arguments::try_parse_from(&arguments) {
         Ok(parsed) => parsed,
@@ -248,29 +274,76 @@ pub fn run(
         {
             write!(stdout, "{error}")?;
             stdout.flush()?;
-            return Ok(Status::Success);
+            return Ok(End::Status(Status::Success));
         }
         // Parsing failed, so look for the flag itself to answer in the requested format.
         Err(error) if arguments.iter().any(|argument| argument == "--json") => {
             let text = error.to_string();
             let summary = text.lines().next().unwrap_or_default();
             let cause = Cause::Arguments(summary.trim_start_matches("error: ").to_owned());
-            return write_json(&Envelope::failure(&Error::new(cause, None)), stdout);
+            return write_json(&Envelope::failure(&Error::new(cause, None)), stdout)
+                .map(End::Status);
         }
         Err(error) => {
             let _ = write!(stderr, "{error}");
-            return Ok(Status::Rejected);
+            return Ok(End::Status(Status::Rejected));
         }
     };
 
+    if let Some(result) = start(&parsed, context) {
+        // Standard output belongs to the program. Scud only writes there if it never started one.
+        let error = match result {
+            Ok(code) => return Ok(End::Program(code)),
+            Err(error) => error,
+        };
+        let is_unknown = |cause: &Cause| {
+            matches!(
+                cause,
+                Cause::Environment(EnvironmentError::CommandNotFound(_))
+            )
+        };
+        let code = if is_unknown(&error.cause) { 127 } else { 125 };
+        write_result(&Envelope::failure(&error), &parsed, context, stdout, stderr)?;
+        return Ok(End::Program(code));
+    }
     let envelope = execute(&parsed, context, &mut |message| {
         let _ = writeln!(stderr, "{}", human::plain(message));
     })
     .unwrap_or_else(|error| Envelope::failure(&error));
-    if parsed.json {
-        return write_json(&envelope, stdout);
+    write_result(&envelope, &parsed, context, stdout, stderr).map(End::Status)
+}
+
+/// Runs the commands that hand this process's streams to a program of an environment.
+fn start(arguments: &Arguments, context: &Context) -> Option<Result<u8, Error>> {
+    let settings = |operation| {
+        effective_settings(arguments, context).map_err(|cause| Error::new(cause, Some(operation)))
+    };
+    match &arguments.command {
+        Command::Exec(asked) => Some(
+            settings(Operation::Exec)
+                .and_then(|settings| environments::exec(asked, &settings, arguments, context)),
+        ),
+        Command::Environments {
+            command: environments::Command::Enter { target },
+        } => Some(
+            settings(Operation::EnvironmentEnter)
+                .and_then(|settings| environments::enter(target, &settings, arguments, context)),
+        ),
+        _ => None,
     }
-    stdout.write_all(human::render(&envelope, context.width).as_bytes())?;
+}
+
+fn write_result(
+    envelope: &Envelope,
+    arguments: &Arguments,
+    context: &Context,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> io::Result<Status> {
+    if arguments.json {
+        return write_json(envelope, stdout);
+    }
+    stdout.write_all(human::render(envelope, context.width).as_bytes())?;
     stdout.flush()?;
     for diagnostic in &envelope.diagnostics {
         let _ = writeln!(stderr, "{}", human::diagnostic(diagnostic));
@@ -366,6 +439,7 @@ fn execute(
             context,
             progress,
         ),
+        Command::Exec(_) => unreachable!("it was started before"),
         Command::Settings => {
             let operation = Operation::Settings;
             Ok(Envelope::success(

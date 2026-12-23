@@ -6,11 +6,20 @@
 //! from inside, and only then becomes the one that its name stands for.
 
 mod environments;
+mod exec;
 mod guest;
 mod image;
+mod session;
+
+use environments::random_digits;
 
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
+pub use exec::Job;
 pub use image::{ApprovedImage, ApprovedImages};
+
+pub use session::Session;
+
+use std::process::Child;
 
 use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
 
@@ -27,8 +36,52 @@ pub struct Container<'a> {
     pub home: Option<&'a str>,
 }
 
+/// A program inside a started root. It runs as root there, which is the user outside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program<'a> {
+    pub arguments: Vec<&'a str>,
+    pub directory: &'a str,
+    /// What it gets besides the image's own variables. Nothing of the caller's environment is
+    /// passed on by itself.
+    pub variables: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> Program<'a> {
+    /// A program whose answer Scud reads.
+    pub fn new(arguments: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            arguments: arguments.into_iter().collect(),
+            directory: "/",
+            variables: vec![("LC_ALL", "C")],
+        }
+    }
+
+    pub fn with(mut self, name: &'a str, value: &'a str) -> Self {
+        self.variables.push((name, value));
+        self
+    }
+}
+
+/// How a program ended, and what it printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Which of the caller's streams a program gets. It always has the output and error streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Streams {
+    /// It reads nothing.
+    Output,
+    InputAndOutput,
+    /// The runtime allocates a terminal inside and connects it to the caller's.
+    Terminal,
+}
+
 /// What holds roots. It never asks for more privileges than the user has.
-pub trait Runtime {
+pub trait Runtime: Sync {
     fn backend(&self) -> BackendId;
 
     /// What this user can do on this machine right now. It creates no image, container or volume.
@@ -46,8 +99,36 @@ pub trait Runtime {
 
     fn stop(&self, name: &str) -> Result<()>;
 
-    /// Runs a program inside a started container and returns what it printed.
-    fn run(&self, name: &str, command: &[&str]) -> Result<String>;
+    /// Runs a program inside a started container to its end. An error means that the runtime
+    /// could not start it.
+    fn execute(&self, name: &str, program: &Program) -> Result<Finished>;
+
+    /// Like [`execute`](Self::execute), for a question that has to succeed. Returns what the
+    /// program printed.
+    fn run(&self, name: &str, command: &[&str]) -> Result<String> {
+        let finished = self.execute(name, &Program::new(command.iter().copied()))?;
+        if finished.code == 0 {
+            return Ok(finished.stdout);
+        }
+        let last = finished
+            .stderr
+            .lines()
+            .rfind(|line| !line.trim().is_empty());
+        Err(EnvironmentError::Runtime(format!(
+            "`{}` ended with {}: {}",
+            command.join(" "),
+            finished.code,
+            last.unwrap_or("it gave no reason")
+        )))
+    }
+
+    /// Starts a program inside a started container and connects it to the streams of this process.
+    /// The returned process ends with the program's own exit code.
+    fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child>;
+
+    /// The names of the programs that run in a started container, without the one that only keeps
+    /// it alive. Programs that ended and that nobody waited for do not count.
+    fn processes(&self, name: &str) -> Result<Vec<String>>;
 
     /// The runtime's own word for the container's state, or `absent`.
     fn state(&self, name: &str) -> Result<String>;

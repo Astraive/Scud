@@ -17,7 +17,8 @@ mod store;
 
 pub use drift::reconcile;
 pub use environments::{
-    Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot, Staging, resolve,
+    Allocation, EnvironmentRegistry, Lease, NewRoot, Place, RootLock, Snapshot, Staging, Unused,
+    resolve,
 };
 pub use journal::{Entry, Journal, JournalWriter};
 pub use store::{InventoryStore, Recorder, StoreError};
