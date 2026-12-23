@@ -162,6 +162,12 @@ impl<'a> Exports<'a> {
                 _ => ExportEffect::Created,
             };
             record(all, &export);
+            if let Some(before) = &before {
+                // What the package or Scud's own place has changed since.
+                let mut old = before.clone();
+                old.files.retain(|file| !export.files.contains(file));
+                self.delete_files(all, &old)?;
+            }
             Ok::<_, Problem>((effect, export, contents, before))
         })?;
         let (effect, export, contents, before) = claimed;
@@ -207,13 +213,13 @@ impl<'a> Exports<'a> {
     /// The export and the files that it needs, if its name is free.
     fn plan(&self, all: &[Export], draft: &Draft) -> Result<(Export, Vec<Contents>)> {
         let named = |known: &&Export| {
-            known.kind == draft.kind
-                && known.name == draft.name
-                // One that waits has no claim to the name.
-                && known.state != ExportState::Pending
+            // One that waits has no claim to the name.
+            known.name == draft.name && known.state != ExportState::Pending
         };
         let existing = all.iter().find(named);
-        if let Some(existing) = existing.filter(|one| !one.provider.is_same(&draft.provider)) {
+        let is_other =
+            |one: &&Export| one.kind != draft.kind || !one.provider.is_same(&draft.provider);
+        if let Some(existing) = existing.filter(is_other) {
             return Err(ExportError::NameTaken {
                 name: draft.name.clone(),
                 provider: Box::new(existing.provider.clone()),
@@ -245,11 +251,17 @@ impl<'a> Exports<'a> {
         };
         for file in &contents {
             let own = file.managed();
-            let is_known = all.iter().flat_map(|known| &known.files).any(|k| *k == own);
+            let is_known = |file: &ManagedFile| all.iter().any(|known| known.files.contains(file));
+            // The file of this export as Scud wrote it before, which `create` replaces.
+            let is_before = |found: &Digest| {
+                let mut files = existing.iter().flat_map(|known| &known.files);
+                files.any(|known| known.path == own.path && known.sha256 == *found)
+            };
             match digest(&file.path) {
                 Ok(None) => {}
                 // Two entries can share an icon.
-                Ok(Some(found)) if is_known && found == own.sha256 => {}
+                Ok(Some(found)) if found == own.sha256 && is_known(&own) => {}
+                Ok(Some(found)) if is_before(&found) => {}
                 _ => return Err(ExportError::Occupied(file.path.clone()).into()),
             }
         }
