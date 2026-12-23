@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CatalogDetail, CatalogEntry, Cause, Domain, EffectiveSettings, EnvironmentPayload, Error,
-    Inventory, Operation, PackageIndex, PendingPlan, Plan, Receipt, Retry, Routing, SourceReport,
+    ExportChange, HandlerChange, InspectedExport, Inventory, Operation, PackageIndex, PendingPlan,
+    Plan, Receipt, Release, Removal, Requester, Retention, Retry, Routing, SourceReport,
     SourceReview, SourceSwitch, Status, TargetIdentity,
 };
 
@@ -83,6 +84,10 @@ pub enum Payload {
         /// How the package was chosen. `None` when there was nothing to choose from: no source is
         /// configured, or the request is not an installation.
         routing: Option<Box<Routing>>,
+        /// Whoever asks for the change. `None` for an update.
+        requester: Option<Requester>,
+        /// What else ends with a removal, and what stays. `None` for any other change.
+        removal: Option<Box<Removal>>,
     },
     /// An installation that waits for an environment. Nothing was solved or created.
     PendingPlan {
@@ -95,6 +100,26 @@ pub enum Payload {
     },
     Receipt {
         receipt: Box<Receipt>,
+        /// What became of the exports that start a program of the changed packages.
+        exports: Vec<ExportChange>,
+    },
+    /// Why a package stays.
+    Retention {
+        retention: Box<Retention>,
+    },
+    /// A request that was taken back.
+    Release {
+        release: Box<Release>,
+    },
+    Export {
+        change: Box<ExportChange>,
+    },
+    Exports {
+        exports: Vec<InspectedExport>,
+    },
+    /// Which program opens a type of file.
+    Handler {
+        handler: Box<HandlerChange>,
     },
     /// The recorded operations, oldest first.
     History {

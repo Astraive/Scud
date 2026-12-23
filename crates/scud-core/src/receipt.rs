@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Approval, Effect, Evidence, InstallReason, InstalledPackage, Plan, Proposal, Timestamp,
+    Approval, Effect, Evidence, InstallReason, InstalledPackage, Plan, Proposal, Requester,
+    Timestamp,
     inventory::{Difference, differences},
 };
 
@@ -83,6 +84,9 @@ pub struct Outcome {
 pub struct Receipt {
     /// `None` when nothing had to change and the user may not write system records.
     pub operation_id: Option<String>,
+    /// Whoever asked for the package. `None` for an update, and in older records.
+    #[serde(default)]
+    pub requester: Option<Requester>,
     pub plan: Plan,
     /// `None` when nothing had to change, so nobody was asked.
     pub approval: Option<Approval>,

@@ -152,6 +152,8 @@ pub enum BlockerCode {
     UnapprovedSource,
     /// Somebody told the native package manager to keep a package as it is.
     Held,
+    /// Somebody else asked for the package through Scud.
+    StillRequested,
     /// A package is only partly installed, or an earlier change of the environment was not
     /// finished.
     Incomplete,
@@ -402,6 +404,14 @@ impl Plan {
             ),
         );
         PlanId::new(inputs, &Digest::of_value(&approved))
+    }
+
+    /// The same plan with more reasons against it. They are part of what is approved.
+    #[must_use]
+    pub fn blocked_by(mut self, blockers: Vec<Blocker>) -> Self {
+        self.proposal.blockers.extend(blockers);
+        self.id = self.fingerprint();
+        self
     }
 
     /// Whether anything stands in the way of applying it.
