@@ -160,6 +160,15 @@ impl Environments<'_> {
         self.settle(progress)?;
         let lock = self.registry.claim(target)?;
         let id = lock.environment();
+        for root in &self.registry.read()?.retirement(id)?.roots {
+            // Somebody may have started it with the runtime itself.
+            if self.runtime.state(root)? == "running" {
+                return Err(EnvironmentError::NotReady {
+                    environment: id.clone(),
+                    state: EnvironmentState::Running,
+                });
+            }
+        }
         let started = self.registry.begin_removal(&lock)?;
         let retirement = self.registry.read()?.retirement(id)?;
         for root in &retirement.roots {
