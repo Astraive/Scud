@@ -16,6 +16,13 @@ pub enum Operation {
     Search,
     Info,
     Apply,
+    EnvironmentDoctor,
+    EnvironmentList,
+    EnvironmentInspect,
+    EnvironmentCreate,
+    EnvironmentRebuild,
+    EnvironmentRename,
+    EnvironmentRemove,
 }
 
 /// Something a backend may support in one environment. None implies another: a backend that can

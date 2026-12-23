@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Domain, EffectiveSettings, Error, Inventory, Operation, PackageCandidate, PackageDetail,
-    PackageIndex, Retry, Status, TargetIdentity,
+    Domain, EffectiveSettings, EnvironmentPayload, Error, Inventory, Operation, PackageCandidate,
+    PackageDetail, PackageIndex, Retry, Status, TargetIdentity,
 };
 
 /// The version of `schemas/result-envelope.schema.json` that [`Envelope`] follows.
@@ -55,6 +55,7 @@ pub enum Payload {
     },
     Inventory(Box<Inventory>),
     Settings(Box<EffectiveSettings>),
+    Environment(Box<EnvironmentPayload>),
 }
 
 impl Envelope {
