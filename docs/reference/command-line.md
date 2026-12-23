@@ -181,7 +181,7 @@ An environment is a root of another distribution in a container of the user. Scu
 - Standard input, output and errors are the program's own. Scud writes nothing into them.
 - The exit code is the program's own. If Scud could not start it, the code is 127 when there is no such program and 125 for every other reason, and the message names the reason. With `--json`, that message is a result on standard output. After the program has started there is none.
 - The program gets a terminal only with `--tty`. Without it, and if your input is a terminal, it reads nothing and cannot wait for you.
-- An interruption with `SIGINT`, `SIGTERM` or `SIGHUP` goes to the program and everything that it started. What is still there after 5 seconds gets `SIGTERM`, and after 5 more `SIGKILL`. Other programs in the same environment go on.
+- An interruption with `SIGINT`, `SIGTERM` or `SIGHUP` goes to the program and everything that it started. What is still there after 5 seconds gets `SIGTERM`, and after 5 more `SIGKILL`. Other programs in the same environment go on. Scud returns in any case, and says on standard error if a program may have [escaped this](../decisions/scud-root-004.md#interruptions).
 - If Scud itself is killed, the program goes on and keeps the root running. The next `scud exec` stops the root once it is not needed.
 
 ### Packages in an environment
@@ -191,7 +191,7 @@ An environment is a root of another distribution in a container of the user. Scu
 - They need no root. The records are in `$XDG_DATA_HOME/scud/operations`, and `scud history` and `scud reconcile` include them.
 - A new environment has no package lists. `scud sources refresh --env <environment>` gets them, in the environment itself.
 - A repository is a suite, such as `noble-updates/jq`.
-- A plan is blocked if a repository is not one of the approved ones, a package list is not the one that its signed release names, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
+- A plan is blocked if a repository is not one of the approved ones or APT is configured to look elsewhere, a package list is not the one that its signed release names, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
 - A removal keeps configuration files and dependencies, and says which.
 - `scud update` never removes a package. It says what it leaves alone.
 - After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a`, or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
