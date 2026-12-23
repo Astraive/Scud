@@ -97,6 +97,17 @@ impl Lab {
             podman(&["volume", "rm", volume]);
         }
     }
+
+    /// Fails unless nothing of the one environment is left in Podman.
+    fn assert_gone(&self) {
+        let view = self.only();
+        assert_eq!(view.state, EnvironmentState::Failed);
+        assert_eq!(view.environment.current, None);
+        let id = view.environment.environment_id.as_str();
+        let label = format!("label=io.github.astraive.scud.owner={id}");
+        assert_eq!(podman(&["ps", "--all", "--quiet", "--filter", &label]), "");
+        assert_eq!(podman(&["volume", "ls", "--quiet", "--filter", &label]), "");
+    }
 }
 
 #[test]
@@ -219,6 +230,25 @@ fn the_same_request_twice_makes_one_container() {
         1
     );
     lab.remove(&view);
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn debian_with_apt_does_not_pass_for_ubuntu() {
+    let lab = Lab::new(list(
+        "SCUD_TEST_IMPOSTOR",
+        include_str!("fixtures/impostor.json"),
+    ));
+    let refused = lab.create();
+    println!("{refused:?}");
+    let Err(EnvironmentError::GuestMismatch(differences)) = refused else {
+        panic!("it passed")
+    };
+    assert!(
+        differences[0].contains("`debian` instead of `ubuntu`"),
+        "{differences:?}"
+    );
+    lab.assert_gone();
 }
 
 #[test]
