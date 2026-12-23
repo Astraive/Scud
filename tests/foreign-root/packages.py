@@ -26,7 +26,11 @@ class Packages:
         return result
 
     def plan(self, arguments):
-        return self.scud(f"{arguments} --dry-run")["payload"]["plan"]
+        result = self.scud(f"{arguments} --dry-run")
+        if result["payload"] is None:
+            print(json.dumps(result, indent=2))
+        expect(result["payload"] is not None, f"`{arguments}` has a plan")
+        return result["payload"]["plan"]
 
     def blocked(self, arguments):
         result = self.scud(f"{arguments} --dry-run")
