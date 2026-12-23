@@ -157,10 +157,34 @@ def names(host):
         expect(json.loads(text) == [["rejected", "export-name-taken"], ["success", None]]
                and host.origin(name) == winner, f"two claims at once: {winner} has {name}, and it starts there")
         host.scud(f"unexport {name}")
+    same_name(host)
     installed = [{one["name"] for one in host.scud(f"list --env {name}")["payload"]["packages"]}
                  for name in ("work", "play")]
     expect(all("jq" in packages for packages in installed), "both roots still have their package")
     host.lab.text("rm /tmp/scud-work /tmp/scud-play")
+
+
+def same_name(host):
+    """Processes that make the same export, or take it back, at the same time."""
+    wrong = []
+    for turn in range(20):
+        effects = host.run("""for one in 1 2 3; do
+            scud export jq --env work --as same --json < /dev/null > /tmp/scud-$one & done; wait
+            jq -s -c '[.[].payload.change.effect] | sort' /tmp/scud-1 /tmp/scud-2 /tmp/scud-3""")[1]
+        [export] = host.exports("same")
+        if json.loads(effects) != ["created", "unchanged", "unchanged"] or export["findings"]:
+            wrong.append((turn, effects, export["findings"]))
+        host.run("""scud unexport same --json < /dev/null > /dev/null
+            scud export jq --env work --as same --json < /dev/null > /dev/null &
+            while kill -0 $! 2> /dev/null; do scud unexport same --json < /dev/null > /dev/null && break; done; wait""")
+        is_file = host.run("test -e ~/.local/bin/same")[0] == 0
+        known = [one for one in host.exports() if one["name"] == "same"]
+        if is_file != bool(known) or any(one["findings"] for one in known):
+            wrong.append((turn, is_file, known))
+        host.scud("unexport same")
+    print(f"     {wrong}")
+    expect(wrong == [], "20 times three equal exports at once are one, and its file never stays without its record")
+    host.lab.text("rm /tmp/scud-1 /tmp/scud-2 /tmp/scud-3")
 
 
 def pending(host):
@@ -196,6 +220,7 @@ def desktop(host):
     text = host.lab.text(f"cat {export['files'][0]['path']}")
     expect(editor["status"] == "success" and "-- %F" in text and "\nIcon=application-x-executable\n" in text,
            "an editor takes files, and has the theme's icon because its own is no PNG")
+    taken_ids(host)
     if host.run("command -v desktop-file-validate")[0] == 0:
         paths = " ".join(one["files"][0]["path"] for one in (*made.values(), export))
         code, output, errors = host.run(f"desktop-file-validate {paths}")
@@ -211,6 +236,27 @@ def desktop(host):
     expect(retired["keptFiles"] == [other], "an entry that somebody changed is reported and stays")
     host.lab.text(f"rm {other}")
     host.scud(f"unexport {export['name']}")
+
+
+def taken_ids(host):
+    """The entries of the system keep their IDs."""
+    host.lab.text("""mkdir -p /tmp/scud-share/applications/kde
+        touch /tmp/scud-share/applications/office-calc.desktop /tmp/scud-share/applications/kde/chess.desktop""")
+    cases = [("office-calc", "XDG_DATA_DIRS=/usr/share:/tmp/scud-share"), ("kde-chess", "XDG_DATA_DIRS=/tmp/scud-share")]
+    if host.native:
+        # Without the variable, the directories of the specification count.
+        own = "/usr/local/share/applications/own-tool.desktop"
+        host.lab.operator(f"sudo mkdir -p /usr/local/share/applications && sudo touch {own}")
+        cases.append(("own-tool", "env -u XDG_DATA_DIRS"))
+    for name, variable in cases:
+        line = f"{variable} scud export htop --desktop --env work --as {name} --override --json < /dev/null"
+        result = json.loads(host.run(line)[1])
+        expect([one["code"] for one in result["diagnostics"]] == ["export-would-shadow"],
+               f"{name} belongs to an entry of the system: {result['diagnostics'][0]['message']}")
+        expect(host.run(f"test ! -e ~/.local/share/applications/{name}.desktop")[0] == 0, "and nothing was written")
+    host.lab.text("rm -r /tmp/scud-share")
+    if host.native:
+        host.lab.operator(f"sudo rm {own}")
 
 
 def opened(host, export):
@@ -235,9 +281,15 @@ def opened(host, export):
     host.scud(f"exports {export['name']} --default-for text/plain --yes")
     expect(export["name"] in host.run(default)[1], "with a yes it is the default")
     host.scud(f"exports {export['name']}")
-    # Retiring it brings the choice of before back.
+    # Another entry, and this one again. Retiring them brings the choice of before back.
+    host.export("htop --desktop --env work --as scud-second")
+    for name in ("scud-second", export["name"]):
+        host.scud(f"exports {name} --default-for text/plain --yes")
+        expect(name in host.run(default)[1], f"{name} is the default now")
     host.scud(f"unexport {export['name']}")
-    expect(host.run(default)[1] == before, "and without the entry the choice of before is back")
+    expect("scud-second" in host.run(default)[1], "without the entry the choice of before is back")
+    host.scud("unexport scud-second")
+    expect(host.run(default)[1] == before, "and without both the user's own one")
     host.export("micro --desktop --env work")
     host.lab.text("rm ~/.config/mimeapps.list ~/.local/share/applications/own.desktop ~/.local/bin/xdg-terminal-exec "
                   "/tmp/scud-opened '/tmp/a  b.txt'")
@@ -305,7 +357,19 @@ def removal(host):
     expect(code == 125 and gone in reason, "a copy of its file starts nothing, although two other jq are there")
     host.lab.text("rm /tmp/scud-old")
     expect(host.origin(JQ) == "work" and host.run("jq --version")[0] == 0, "those two still work")
-    host.change("remove jq --env work")
+    host.export("jq --env work --as jq-linked")
+    host.lab.text("ln -sf /etc/os-release ~/.local/bin/jq-linked")
+    [linked] = host.exports("jq-linked")
+    [finding] = linked["findings"]
+    expect((finding["code"], finding["repair"]) == ("unreadable-file", "scud unexport jq-linked"),
+           "a file that somebody replaced with a link is reported")
+    removed = host.change("remove jq --env work")["payload"]["exports"]
+    gone = {one["export"]["name"]: one for one in removed}
+    kept = [path.rsplit("/", 1)[1] for path in gone["jq-linked"]["keptFiles"]]
+    expect((set(gone), kept) == ({JQ, "jq-linked"}, ["jq-linked"]), "both exports go with the package")
+    expect(host.run(f"test ! -e ~/.local/bin/{JQ} && test -L ~/.local/bin/jq-linked")[0] == 0,
+           "the untouched file is gone, and the link stays")
+    host.lab.text("rm ~/.local/bin/jq-linked")
     expect(host.inside("work", "cat /home/keep") == "mine", "the user's file in /home is still there")
     host.scud("unexport greet-2")
     host.lab.text("rm ~/.local/bin/greet")
