@@ -150,8 +150,10 @@ def after_power_cut(guest, plan, baseline):
     [found] = guest.scud("reconcile")["payload"]["operations"]
     expect(found["outcome"]["state"] == "not-applied" and guest.packages() == baseline,
            "a look at the packages shows that nothing had changed")
-    expect(guest.scud(f"install jq --plan {fresh}")["exit"] == 0 and "jq" in guest.packages(),
-           "then the installation works")
+    done = guest.scud(f"install jq --plan {fresh}")
+    # A mirror that does not answer and a file that the power cut damaged look the same without this.
+    print(json.dumps(done["diagnostics"], indent=2))
+    expect(done["exit"] == 0 and "jq" in guest.packages(), "then the installation works")
 
 
 def system_update(guest):
