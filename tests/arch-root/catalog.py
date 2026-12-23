@@ -15,6 +15,7 @@ from lifecycle import Lab, expect, heading
 
 UBUNTU = "http://archive.ubuntu.com/ubuntu"
 LEAP = "https://download.opensuse.org/distribution/leap/15.6/repo/oss"
+TUMBLEWEED = "https://download.opensuse.org/tumbleweed/repo/oss"
 # Ubuntu Archive Automatic Signing Key (2018), and the openSUSE Project Signing Keys.
 UBUNTU_KEY = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
 OPENSUSE_KEYS = {"AD485664E901B867051AB15F35A2F86E29B700A4", "22C07BA534178CD02EFE22AAB88B2FD43DBDC284"}
@@ -56,7 +57,9 @@ def keyrings(root):
     keys.mkdir(parents=True)
     ubuntu = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg").read_bytes()
     (keys / "ubuntu.gpg").write_bytes(ubuntu)
-    armored = download(f"{LEAP}/repodata/repomd.xml.key")
+    # The copy beside the list of Leap 15.6 has expired, and Scud refuses that. This one is kept up to date.
+    armored = download(f"{TUMBLEWEED}/repodata/repomd.xml.key")
+    print(subprocess.run(["gpg", "--show-keys"], input=armored, capture_output=True, check=True).stdout.decode())
     (keys / "opensuse.gpg").write_bytes(subprocess.run(["gpg", "--dearmor"], input=armored, capture_output=True, check=True).stdout)
 
 
