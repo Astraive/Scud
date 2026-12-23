@@ -1,0 +1,10 @@
+sum() { sha256sum | cut -d ' ' -f 1; }
+for ref in docker.io/library/debian:trixie docker.io/library/debian:13.2 docker.io/library/debian:trixie-20261207 docker.io/library/debian:trixie-20261221 docker.io/kalilinux/kali-rolling:latest docker.io/kalilinux/kali-last-release:latest docker.io/library/fedora:43 docker.io/library/fedora:44 registry.fedoraproject.org/fedora:43 registry.fedoraproject.org/fedora:44 quay.io/fedora/fedora:43 quay.io/fedora/fedora:44; do
+  echo "== $ref"; skopeo inspect --raw docker://$ref > raw || continue
+  echo "sha256:$(sum < raw)"; jq -c '.mediaType, (.manifests[]? | [.platform.architecture,.platform.os,.digest])' raw
+done
+for repo in docker.io/library/debian docker.io/kalilinux/kali-rolling docker.io/library/fedora quay.io/fedora/fedora; do echo "== tags $repo"; skopeo list-tags docker://$repo | jq -r '.Tags[]' | grep -E 'trixie|^13|^4[2-6]|^20|amd64|latest' | tail -40 | tr '\n' ' '; echo; done
+for ref in docker.io/library/debian:trixie docker.io/kalilinux/kali-rolling:latest; do
+  echo "######## $ref"
+  podman run --rm $ref sh -c 'cat /etc/os-release; env; dpkg --print-architecture; apt-get --version | head -1; dpkg --version | head -1; ls -laR /etc/apt; head -50 /etc/apt/sources.list /etc/apt/sources.list.d/*; cat /etc/apt/apt.conf.d/*; apt-config dump | grep -i "sandbox\|insecure\|unauth\|Valid\|Dir::Etc\|Update"; ls /usr/share/keyrings; which perl gpgv sqv setpriv; dpkg -l | wc -l; ls -l /usr/bin/sleep /usr/bin/sh; dpkg-query -W -f "\${db:Status-Status}\n" | sort | uniq -c; ls /usr/lib/apt/; apt-get update 2>&1 | tail -4; apt-get indextargets --format "\$(CREATED_BY)|\$(REPO_URI)|\$(RELEASE)|\$(COMPONENT)|\$(METAKEY)|\$(FILENAME)" | head; ls /var/lib/apt/lists; for f in /var/lib/apt/lists/*InRelease; do sed "/SHA256:/q" $f | head -20; for k in /usr/share/keyrings/*; do echo $k; gpgv --keyring $k $f 2>&1 | grep Good; done; done; apt-get -s install jq; apt-get -s install --with-new-pkgs hello 2>&1 | tail -3; apt-cache madison jq; apt-cache show jq | head -40'
+done
