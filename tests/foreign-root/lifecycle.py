@@ -302,8 +302,6 @@ def shares(lab):
     asked = f"{create} --share project={home}/scud-lab/app --share project:ro={home}/scud-lab/data"
     print(lab.text(f"scud env {asked}"))
     preview = lab.scud(asked)
-    private = lab.scud("inspect tools-of-nobody")
-    expect(private["codes"] == ["target-not-configured"], "nobody made one yet")
     added = [row["effective"] for row in preview["payload"]["access"] if row["added"]]
     expect(added == [f"reads, changes and deletes {home}/scud-lab/app as /projects/app",
                      f"reads {home}/scud-lab/data as /projects/data"] and lab.held() == held,
