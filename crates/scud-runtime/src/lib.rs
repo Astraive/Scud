@@ -9,15 +9,17 @@ mod environments;
 mod exec;
 mod guest;
 mod image;
+mod roots;
 mod session;
 
 use environments::random_digits;
 
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
 pub use exec::{Ended, Job};
-pub use guest::repositories;
+pub use guest::{PackageManager, dnf};
 pub use image::{ApprovedImage, ApprovedImages};
 
+pub use roots::{Changed, Progress, Root, Roots, malformed, unknown};
 pub use session::Session;
 
 use std::process::Child;

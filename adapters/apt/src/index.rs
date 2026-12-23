@@ -24,15 +24,29 @@ const TARGETS: [&str; 4] = [
 ];
 
 /// For each pair of an `InRelease` file and a keyring: the digest of the file, the keys whose
-/// signatures `gpgv` accepted, when it was published, and the digests that the signed part names.
-const RELEASES: &str = r#"while test $# -gt 0; do
+/// signatures were accepted, when it was published, what it calls itself, and the digests that the
+/// signed part names. A root has either `gpgv` or `sqv`, whichever its APT uses. Everything after
+/// the digest is missing when no signature is accepted.
+const RELEASES: &str = r#"field() { printf '%s\n' "$signed" | sed -n "s/^$1: //p" | head -n 1; }
+while test $# -gt 0; do
     printf '\036'
     sha256sum < "$1" | cut -d ' ' -f 1
-    if signed=$(gpgv --keyring "$2" --output - "$1" 2> /dev/null); then
-        gpgv --status-fd 1 --keyring "$2" --output /dev/null "$1" 2> /dev/null |
-            sed -n 's/^\[GNUPG:\] VALIDSIG \([0-9A-F]*\) .*/\1/p' | tr '\n' ' '
-        echo
-        date -u -d "$(printf '%s\n' "$signed" | sed -n 's/^Date: //p')" +%s
+    signed=
+    if command -v gpgv > /dev/null; then
+        signed=$(gpgv --keyring "$2" --output - "$1" 2> /dev/null) || signed=
+        keys=$(gpgv --status-fd 1 --keyring "$2" --output /dev/null "$1" 2> /dev/null |
+            sed -n 's/^\[GNUPG:\] VALIDSIG \([0-9A-F]*\) .*/\1/p')
+    else
+        # It only writes to a file that is not there yet.
+        directory=$(mktemp -d) || exit
+        keys=$(sqv --keyring "$2" --cleartext --output "$directory/signed" "$1" 2> /dev/null) &&
+            signed=$(cat "$directory/signed")
+        rm -r "$directory"
+    fi
+    if test -n "$signed"; then
+        echo $keys
+        date -u -d "$(field Date)" +%s
+        for name in Label Version Suite Codename; do echo "$(field $name)"; done
         printf '%s\n' "$signed" | sed -n '/^SHA256:/,/^[^ ]/s/^ //p'
     fi
     shift 2
@@ -47,6 +61,8 @@ done"#;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub suite: String,
+    /// How APT names it when it says where a package comes from: `Debian:13.8/stable`.
+    pub described: String,
     pub digest: Digest,
     pub published_at: Option<scud_core::Timestamp>,
     pub signed_by: Vec<String>,
@@ -89,6 +105,7 @@ impl Index {
     /// Checks the lists of the repositories that the root uses. Every one of them is approved, but
     /// APT itself has to say that it has no lists of others.
     pub fn read(root: &Root, used: &[Repository], progress: Progress) -> Result<Self> {
+        let approved = &root.record.repositories;
         let done = root.execute(TARGETS, progress)?;
         if done.code != 0 {
             return Err(malformed());
@@ -145,7 +162,8 @@ impl Index {
             let lists = listed.iter().zip(&digests);
             let own = lists.filter(|(list, _)| list.is_of(repository, suite));
             let lists: Vec<_> = own.map(|(list, digest)| (list.key, *digest)).collect();
-            let (release, problems) = check(repository, suite, text, &lists)?;
+            let snapshot = approved.iter().find_map(|one| one.snapshots.get(suite));
+            let (release, problems) = check(repository, suite, snapshot, text, &lists)?;
             index.problems.extend(problems);
             if index.releases.insert(suite.clone(), release).is_some() {
                 index
@@ -161,6 +179,15 @@ impl Index {
         releases
             .map(|release| (release.suite.clone(), release.digest.clone()))
             .collect()
+    }
+
+    /// The one release that APT means. `None` when there is none or more than one.
+    pub fn release(&self, described: &str) -> Option<&Release> {
+        let mut releases = self.releases.values();
+        let found = releases.find(|release| release.described == described)?;
+        releases
+            .all(|release| release.described != described)
+            .then_some(found)
     }
 
     pub fn trust(&self, suite: &str) -> Option<SourceTrust> {
@@ -214,6 +241,7 @@ fn unapproved(listed: &[Listed], used: &[Repository]) -> Vec<String> {
 fn check(
     repository: &Repository,
     suite: &str,
+    snapshot: Option<&Digest>,
     text: &str,
     lists: &[(&str, &str)],
 ) -> Result<(Release, Vec<String>)> {
@@ -221,6 +249,7 @@ fn check(
     let digest = lines.next().ok_or_else(malformed)?;
     let mut release = Release {
         suite: suite.to_owned(),
+        described: String::new(),
         digest: digest.to_owned().try_into().map_err(|_| malformed())?,
         published_at: None,
         signed_by: Vec::new(),
@@ -236,6 +265,30 @@ fn check(
     let seconds = lines.next().and_then(|line| line.parse().ok());
     release.published_at =
         seconds.map(|seconds| (UNIX_EPOCH + Duration::from_secs(seconds)).into());
+    let mut problems = Vec::new();
+    let mut field = || lines.next().ok_or_else(malformed);
+    let (label, version, archive, codename) = (field()?, field()?, field()?, field()?);
+    release.described = [(label, ":"), (version, "/"), (archive, "")]
+        .into_iter()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, end)| format!("{name}{end}"))
+        .collect();
+    // One key signs many releases, so the signature does not say that it is this one. Ubuntu's
+    // `noble-updates` has the code name `noble` too.
+    let is_another = archive != suite && repository.suites.iter().any(|one| one == archive);
+    if is_another || ![archive, codename].contains(&suite) {
+        problems.push(format!(
+            "the release in the place of `{suite}` is `{archive}` with the code name `{codename}`"
+        ));
+    }
+    if let Some(snapshot) = snapshot.filter(|snapshot| **snapshot != release.digest) {
+        let published = release.published_at.as_ref();
+        problems.push(format!(
+            "`{suite}` is now the release of {}. This version of Scud was approved with the one \
+             whose InRelease has the digest {snapshot}, so it installs nothing from it",
+            published.map_or_else(|| "an unknown day".to_owned(), ToString::to_string),
+        ));
+    }
     let named: BTreeMap<_, _> = lines
         .filter_map(
             |line| match line.split_whitespace().collect::<Vec<_>>()[..] {
@@ -244,7 +297,6 @@ fn check(
             },
         )
         .collect();
-    let mut problems = Vec::new();
     for (key, digest) in lists {
         if named
             .get(key)
@@ -278,14 +330,15 @@ mod tests {
     fn repository() -> Repository {
         Repository {
             uri: "http://archive.ubuntu.com/ubuntu/".to_owned(),
-            suites: vec!["noble".to_owned()],
+            suites: vec!["noble".to_owned(), "noble-updates".to_owned()],
             components: vec!["main".to_owned(), "universe".to_owned()],
             signed_by: "/usr/share/keyrings/ubuntu-archive-keyring.gpg".to_owned(),
+            snapshots: BTreeMap::new(),
         }
     }
 
     fn found(text: &str, lists: &[(&str, &str)]) -> (Release, Vec<String>) {
-        check(&repository(), "noble", text, lists).unwrap()
+        check(&repository(), "noble", None, text, lists).unwrap()
     }
 
     #[test]
@@ -294,11 +347,13 @@ mod tests {
         let universe = "universe/binary-amd64/Packages";
         let signed = format!(
             "{DIGEST}\nF6ECB3762474EDA9D21B7022871920D1991BC93C \n1714057833\n\
+             Ubuntu\n24.04\nnoble\nnoble\n\
              1111 10 {main}\n2222 20 {universe}\n3333 5 main/binary-arm64/Packages\n"
         );
         let (release, problems) = found(&signed, &[(main, "1111"), (universe, "2222")]);
         assert_eq!(problems, Vec::<String>::new());
         assert_eq!(release.signed_by.len(), 1);
+        assert_eq!(release.described, "Ubuntu:24.04/noble");
         assert_eq!(
             release.published_at.unwrap().to_string(),
             "2024-04-25T15:10:33Z"
@@ -311,6 +366,46 @@ mod tests {
         // Without an accepted signature there is nothing after the digest.
         let (release, problems) = found(&format!("{DIGEST}\n"), &[(main, "1111")]);
         assert!(release.signed_by.is_empty() && problems[0].contains("no signature"));
+    }
+
+    #[test]
+    fn a_signed_release_has_to_be_the_one_of_its_suite() {
+        let about = |names: &str, suite: &str, snapshot: Option<&str>| {
+            let text = format!("{DIGEST}\nAB\n1714057833\n{names}\n");
+            let snapshot = snapshot.map(|text| text.to_owned().try_into().unwrap());
+            let mut repository = repository();
+            repository.components.clear();
+            repository
+                .suites
+                .extend(["trixie", "kali-last-snapshot"].map(str::to_owned));
+            check(&repository, suite, snapshot.as_ref(), &text, &[]).unwrap()
+        };
+        let debian = "Debian\n13.8\nstable\ntrixie";
+        let kali = "\n\nkali-last-snapshot\nkali-last-snapshot";
+        assert_eq!(
+            about(debian, "trixie", None).0.described,
+            "Debian:13.8/stable"
+        );
+        for (names, suite, fits) in [
+            (debian, "trixie", true),
+            ("Debian\n12.9\noldstable\nbookworm", "trixie", false),
+            ("Ubuntu\n24.04\nnoble-updates\nnoble", "noble-updates", true),
+            ("Ubuntu\n24.04\nnoble-updates\nnoble", "noble", false),
+            (kali, "kali-last-snapshot", true),
+        ] {
+            assert_eq!(about(names, suite, None).1.is_empty(), fits, "{suite}");
+        }
+        // The same name can lead to another snapshot one day.
+        let (release, problems) = about(kali, "kali-last-snapshot", Some(DIGEST));
+        assert_eq!(
+            (release.described.as_str(), problems),
+            ("kali-last-snapshot", Vec::new())
+        );
+        let later = about(kali, "kali-last-snapshot", Some(&"b".repeat(64))).1;
+        assert!(
+            later[0].contains("2024-04-25") && later[0].contains("bbbb"),
+            "{later:?}"
+        );
     }
 
     #[test]

@@ -10,6 +10,8 @@ FAILING = "#!/bin/sh\\necho 'the test wants this to fail' >&2; exit 1\\n"
 
 
 class Packages:
+    name = "work"
+
     def __init__(self, lab):
         self.lab = lab
         lab.scud(CREATE.format("work"))
@@ -17,7 +19,7 @@ class Packages:
         self.root = self.environment["generations"][0]["root"]
 
     def scud(self, arguments):
-        done = self.lab.user(f"scud {arguments} --env work --json")
+        done = self.lab.user(f"scud {arguments} --env {self.name} --json")
         result = json.loads(done.stdout)
         result["codes"] = [diagnostic["code"] for diagnostic in result["diagnostics"]]
         result["progress"] = done.stderr
@@ -55,6 +57,8 @@ class Packages:
         done = self.lab.user(f"podman start {self.root} > /dev/null && podman exec {self.root} sh -c "
                              f"{shlex.quote(script)}; code=$?; podman stop --time 0 {self.root} > /dev/null; exit $code")
         if check:
+            if done.returncode:
+                print(done.stderr)
             expect(done.returncode == 0, f"in the root: {script[:90]}")
         return done.stdout.strip()
 
@@ -63,7 +67,7 @@ class Packages:
         return {line.split()[0]: line.split()[1:] for line in text.splitlines()}
 
     def state(self):
-        return self.lab.environment("work")["state"]
+        return self.lab.environment(self.name)["state"]
 
 
 def lists(work):
@@ -105,9 +109,9 @@ def lists(work):
 def hidden(work):
     """A repository without any signature that calls itself Ubuntu, in a place where only APT's options lead."""
     work.inside("""set -e
-        mkdir -p /root/evil/DEBIAN /root/repository/dists/noble/main/binary-amd64 /etc/apt/other.d
+        mkdir -p /root/evil/DEBIAN /srv/repository/dists/noble/main/binary-amd64 /etc/apt/other.d
         printf 'Package: scudevil\\nVersion: 1\\nArchitecture: amd64\\nMaintainer: x\\nDescription: x\\n' > /root/evil/DEBIAN/control
-        cd /root/repository && dpkg-deb --build /root/evil scudevil_1_amd64.deb > /dev/null
+        cd /srv/repository && dpkg-deb --build /root/evil scudevil_1_amd64.deb > /dev/null
         { cat /root/evil/DEBIAN/control; echo Filename: scudevil_1_amd64.deb
           echo Size: $(stat -c %s scudevil_1_amd64.deb)
           echo SHA256: $(sha256sum < scudevil_1_amd64.deb | cut -d ' ' -f 1); } > dists/noble/main/binary-amd64/Packages
@@ -115,18 +119,18 @@ def hidden(work):
           printf 'Architectures: amd64\\nComponents: main\\nDate: %s\\nSHA256:\\n' "$(date -Ru)"
           echo " $(sha256sum < main/binary-amd64/Packages | cut -d ' ' -f 1) $(stat -c %s main/binary-amd64/Packages) main/binary-amd64/Packages"; } > Release
         cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/other.d/
-        echo 'deb [trusted=yes] file:/root/repository noble main' > /etc/apt/other.d/other.list""")
+        echo 'deb [trusted=yes] file:/srv/repository noble main' > /etc/apt/other.d/other.list""")
     options = "/etc/apt/apt.conf.d/99-other"
     for option, fits in (('Dir::Etc::sourceparts "/etc/apt/other.d";', "sourceparts"),
                          ('Dir::Etc::sourcelist "/etc/apt/other.d/other.list";', "sourcelist"),
-                         ('APT::Sources::With { "/root/repository/dists/noble/main/binary-amd64/Packages"; };', "With")):
+                         ('APT::Sources::With { "/srv/repository/dists/noble/main/binary-amd64/Packages"; };', "With")):
         work.inside(f"echo {shlex.quote(option)} > {options} && apt-get update -qq")
         expect("scudevil" in work.inside("apt-get -s install scudevil"), f"APT itself would install it with {option}")
         refused = work.scud("info scudevil")
         expect(refused["codes"] == ["verification-failed"] and fits in refused["progress"],
                f"Scud does not look there: {refused['progress'].splitlines()[-1]}")
         expect(work.blocked("update") == {"unapproved-source"}, "and changes nothing")
-    work.inside(f"rm -r {options} /etc/apt/other.d /root/evil /root/repository && apt-get update -qq")
+    work.inside(f"rm -r {options} /etc/apt/other.d /root/evil /srv/repository && apt-get update -qq")
 
 
 def solver(work):

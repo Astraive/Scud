@@ -35,8 +35,8 @@ pub struct Selected {
     pub name: String,
     pub before: Option<String>,
     pub after: String,
-    /// The first suite that has it.
-    pub suite: String,
+    /// The first release that has it, in APT's words.
+    pub origin: String,
     pub arch: String,
 }
 
@@ -142,6 +142,8 @@ fn parse(stdout: &str, stderr: &str, code: i32) -> Result<Simulation> {
             "Unable to correct problems",
             "pkgProblemResolver::Resolve generated breaks",
             "Unmet dependencies",
+            // APT 3.1 and later.
+            "Unable to satisfy dependencies",
         ]
         .iter()
         .any(|reason| stderr.contains(reason));
@@ -182,7 +184,7 @@ fn relations(lines: &[&str]) -> Vec<Unmet> {
 }
 
 /// `libjq1 [1.7-1] (1.7.1-3 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble [amd64])`, where the
-/// installed version is only there for an upgrade. More brackets with other packages can follow.
+/// installed version is only there for an upgrade. Kali only has the name of the suite there. More brackets with other packages can follow.
 fn selected(text: &str) -> Option<Selected> {
     let (name, rest) = text.split_once(' ')?;
     let (before, rest) = match rest.strip_prefix('[') {
@@ -195,13 +197,13 @@ fn selected(text: &str) -> Option<Selected> {
     let (inside, _) = rest.strip_prefix('(')?.split_once("])")?;
     let (origins, arch) = inside.rsplit_once(" [")?;
     let (after, origins) = origins.split_once(' ')?;
-    let (_, suite) = origins.split(", ").next()?.rsplit_once('/')?;
+    let origin = origins.split(", ").next()?;
     // A name with an architecture is not one of the root's own.
     (!name.contains(':')).then(|| Selected {
         name: name.to_owned(),
         before,
         after: after.to_owned(),
-        suite: suite.to_owned(),
+        origin: origin.to_owned(),
         arch: arch.to_owned(),
     })
 }
@@ -229,8 +231,11 @@ mod tests {
         let [first, second] = &found.selected[..] else {
             panic!("{found:?}")
         };
-        assert_eq!((first.suite.as_str(), &first.before), ("noble", &None));
-        assert_eq!(second.suite, "noble-updates");
+        assert_eq!(
+            (first.origin.as_str(), &first.before),
+            ("Ubuntu:24.04/noble", &None)
+        );
+        assert_eq!(second.origin, "Ubuntu:24.04/noble-updates");
         assert_eq!(second.before.as_deref(), Some("1.7.1-3build1"));
         for bad in [
             "Inst jq",

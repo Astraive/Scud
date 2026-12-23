@@ -265,7 +265,12 @@
           "uri": { "type": "string" },
           "suites": { "$ref": "#/$defs/names" },
           "components": { "$ref": "#/$defs/names" },
-          "signedBy": { "description": "A keyring inside the environment.", "type": "string" }
+          "signedBy": { "description": "A keyring inside the environment.", "type": "string" },
+          "snapshots": {
+            "description": "The only signed release of a suite that may be used. Absent when every new one may.",
+            "type": "object",
+            "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
         }
       }
     },
@@ -307,14 +312,17 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "distribution", "release", "packageArch", "aptVersion", "dpkgVersion", "repositories", "keyrings"
+                "distribution", "release", "packageArch", "tools", "repositories", "keyrings"
               ],
               "properties": {
                 "distribution": { "type": "string" },
                 "release": { "type": "string" },
                 "packageArch": { "type": "string" },
-                "aptVersion": { "type": "string" },
-                "dpkgVersion": { "type": "string" },
+                "tools": {
+                  "description": "The versions of the programs that keep its packages.",
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                },
                 "repositories": { "$ref": "#/$defs/repositories" },
                 "keyrings": {
                   "type": "array",

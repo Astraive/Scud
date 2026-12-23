@@ -690,13 +690,17 @@ fn root_lines(root: &RootGeneration) -> Vec<String> {
         ),
     ];
     if let Some(guest) = &root.guest {
+        let tools: Vec<_> = guest
+            .tools
+            .iter()
+            .map(|(name, version)| format!(", {name} {version}"))
+            .collect();
         lines.push(format!(
-            "    found inside: {} {} {}, apt {}, dpkg {}",
+            "    found inside: {} {} {}{}",
             guest.distribution,
             guest.release,
             guest.package_arch,
-            guest.apt_version,
-            guest.dpkg_version
+            tools.concat()
         ));
         lines.extend(guest.repositories.iter().map(|repository| {
             format!(

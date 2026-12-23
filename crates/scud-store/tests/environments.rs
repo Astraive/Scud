@@ -58,8 +58,9 @@ fn guest() -> GuestIdentity {
         distribution: "ubuntu".to_owned(),
         release: "24.04".to_owned(),
         package_arch: "amd64".to_owned(),
-        apt_version: "2.8.3".to_owned(),
-        dpkg_version: "1.22.6ubuntu6.5".to_owned(),
+        tools: [("apt", "2.8.3"), ("dpkg", "1.22.6ubuntu6.5")]
+            .map(|(name, version)| (name.to_owned(), version.to_owned()))
+            .into(),
         repositories: Vec::new(),
         keyrings: Vec::new(),
     }

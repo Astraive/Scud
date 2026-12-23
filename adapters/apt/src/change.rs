@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, BackendFailure, Blocker, BlockerCode,
-    Completion, Component, Digest, Effect, Ending, EnvironmentState, Evidence, Impact, Inputs,
-    InstallReason, InstalledPackage, Leftovers, PackageChange, Plan, Proposal, SignatureVerdict,
-    TargetIdentity,
+    Completion, Component, Digest, Effect, Ending, Evidence, Impact, Inputs, InstallReason,
+    InstalledPackage, Leftovers, PackageChange, Plan, Proposal, SignatureVerdict, TargetIdentity,
 };
 use scud_runtime::Finished;
 
@@ -14,7 +13,7 @@ use crate::{
     AptBackend,
     index::Index,
     query::Record,
-    root::{Progress, Root, failure, malformed, unknown},
+    root::{Progress, Root, installed, malformed, unknown},
     solve::{OPTIONS, Selected, Simulation},
 };
 
@@ -283,63 +282,45 @@ impl AptBackend<'_> {
     ) -> Result<Completion> {
         let plan = authorized.plan();
         let request = request(plan)?;
-        let own = self.of_runtime(target);
-        // No other Scud changes, replaces or removes the root until this is dropped.
-        let claimed = self.registry.claim(&own);
-        let lock = claimed.map_err(|error| failure(&error, progress))?;
-        let root = self.open(target, false, progress)?;
-        let before = root.inventory(progress)?;
-        if Digest::of_inventory(&before) != plan.proposal.inputs.installed {
-            return Err(BackendFailure::Stale(vec![Component::Installed]));
-        }
-        let advance = |state| {
-            let moved = self.registry.advance(&lock, state);
-            moved.map_err(|_| unknown("environment-record-unusable"))
+        let run = |root: &scud_runtime::Root, before: &[InstalledPackage], progress: Progress| {
+            let guard = GUARD.replace("@PLAN@", Digest::of(expected(plan, before)?).as_str());
+            let (mark, guard) = (
+                mark(operation_id),
+                format!("DPkg::Pre-Install-Pkgs::={guard}"),
+            );
+            let own = [
+                "/usr/bin/apt-get",
+                "-o",
+                &mark,
+                "-y",
+                // The files were downloaded and measured before.
+                "--no-download",
+                "--allow-downgrades",
+                // Keep a changed configuration file and put the new one beside it.
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                "-o",
+                "DPkg::Tools::Options::sed::Version=3",
+                "-o",
+                &guard,
+                // Scud reads this log, wherever the root's own configuration would put it.
+                "-o",
+                "Dir::Log=/var/log/apt",
+                "-o",
+                "Dir::Log::History=history.log",
+            ];
+            let words = own.into_iter().chain(OPTIONS);
+            root.execute(words.chain(request.iter().map(String::as_str)), progress)
         };
-        advance(EnvironmentState::Updating)?;
-        progress("Changing the packages of the environment");
-        let guard = GUARD.replace("@PLAN@", Digest::of(expected(plan, &before)?).as_str());
-        let (mark, guard) = (
-            mark(operation_id),
-            format!("DPkg::Pre-Install-Pkgs::={guard}"),
-        );
-        let own = [
-            "/usr/bin/apt-get",
-            "-o",
-            &mark,
-            "-y",
-            // The files were downloaded and measured before.
-            "--no-download",
-            "--allow-downgrades",
-            // Keep a changed configuration file and put the new one beside it.
-            "-o",
-            "Dpkg::Options::=--force-confdef",
-            "-o",
-            "Dpkg::Options::=--force-confold",
-            "-o",
-            "DPkg::Tools::Options::sed::Version=3",
-            "-o",
-            &guard,
-            // Scud reads this log, wherever the root's own configuration would put it.
-            "-o",
-            "Dir::Log=/var/log/apt",
-            "-o",
-            "Dir::Log::History=history.log",
-        ];
-        let words = own.into_iter().chain(OPTIONS);
-        let done = root.execute(words.chain(request.iter().map(String::as_str)), progress)?;
-        // From here on the root itself decides whether it is whole. While APT still works, which
-        // happens when only the connection to it ended, the record keeps saying `updating`.
-        let after = root.inventory(progress);
-        // `Busy` would promise that nothing was changed.
-        let after = after.map_err(|_| unknown("result-not-seen"))?;
-        advance(match is_complete(&after) {
-            true => EnvironmentState::Ready,
-            false => EnvironmentState::NeedsRepair,
-        })?;
+        let changed = self.roots.change(target, plan, progress, installed, run)?;
+        let (root, done) = (Root(changed.root), changed.done);
         // A script of a package can print anything. But APT opens an entry in its log right before
         // it starts dpkg, so without one no script has run.
-        if done.code != 0 && after == before && entry(&root.log(progress)?, operation_id).is_none()
+        if done.code != 0
+            && changed.after == changed.before
+            && entry(&root.log(progress)?, operation_id).is_none()
         {
             if done.stderr.contains(REFUSED) {
                 return Err(BackendFailure::Stale(vec![Component::Proposal]));
@@ -355,52 +336,6 @@ impl AptBackend<'_> {
             failed_steps: Vec::new(),
             new_configuration: new_configuration(&done.stdout),
         })
-    }
-
-    /// Roots that were being changed when their Scud ended, or that were left incomplete.
-    pub(crate) fn repaired(&self, progress: Progress) -> Result<()> {
-        let mut unfinished = Vec::new();
-        let interrupted = self.registry.interrupted();
-        for (lock, state) in interrupted.map_err(|error| failure(&error, progress))? {
-            if state == EnvironmentState::Updating {
-                unfinished.push(lock);
-            }
-        }
-        for view in self.views(progress)? {
-            if view.state == EnvironmentState::NeedsRepair {
-                match self.registry.claim(&view.identity()) {
-                    Ok(lock) => unfinished.push(lock),
-                    Err(error) => progress(&error.to_string()),
-                }
-            }
-        }
-        for lock in unfinished {
-            let views = self.views(progress)?;
-            let mut views = views.iter();
-            let view = views.find(|view| view.environment.environment_id == *lock.environment());
-            let Some(view) = view else { continue };
-            let root = self.open(&view.identity(), true, progress)?;
-            let name = view.name.as_ref().map_or_else(
-                || view.environment.environment_id.to_string(),
-                ToString::to_string,
-            );
-            let next = if is_complete(&root.inventory(progress)?) {
-                progress(&format!("{name} is complete and can be used again."));
-                EnvironmentState::Ready
-            } else {
-                progress(&format!(
-                    "{name} has packages that are only partly installed. Finish them in {}, or \
-                     rebuild the environment.",
-                    root.record.root
-                ));
-                EnvironmentState::NeedsRepair
-            };
-            if view.state != next {
-                let moved = self.registry.advance(&lock, next);
-                moved.map_err(|error| failure(&error, progress))?;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn logged_ending(
@@ -433,10 +368,6 @@ fn ending(log: &str, operation_id: &str) -> Ending {
     } else {
         Ending::Missing
     }
-}
-
-fn is_complete(packages: &[InstalledPackage]) -> bool {
-    packages.iter().all(|package| package.incomplete.is_none())
 }
 
 impl Simulation {
@@ -485,6 +416,10 @@ fn additions(
         if before.map(|before| &before.version_raw) != package.before.as_ref() {
             return Err(unknown("inconsistent-transaction"));
         }
+        // APT found the package in a list whose release Scud did not check.
+        let release = index
+            .release(&package.origin)
+            .ok_or_else(|| unknown("unchecked-release"))?;
         let file_name = file_name(package);
         let size: u64 = record.required("Size")?.parse().map_err(|_| malformed())?;
         if cached.contains(format!("{size} {file_name}").as_str()) {
@@ -511,7 +446,7 @@ fn additions(
             after_version_raw: Some(package.after.clone()),
             artifact: Some(Artifact {
                 source_id: root.record.distribution.clone(),
-                repository: package.suite.clone(),
+                repository: release.suite.clone(),
                 file_name,
                 sha256: record
                     .required("SHA256")?
@@ -533,14 +468,13 @@ fn additions(
             .push(blocker(BlockerCode::Conflict, message));
         proposal.actions.push(gone(before, ActionCause::Dependency));
     }
-    let suites: BTreeSet<_> = simulation.selected.iter().map(|one| &one.suite).collect();
-    for suite in suites {
-        // APT found the package in a list whose release Scud did not check.
-        let trust = index
-            .trust(suite)
-            .ok_or_else(|| unknown("unchecked-release"))?;
-        proposal.trust.push(trust);
-    }
+    let artifacts = proposal.actions.iter();
+    let suites: BTreeSet<_> = artifacts
+        .filter_map(|action| Some(action.artifact.as_ref()?.repository.clone()))
+        .collect();
+    proposal
+        .trust
+        .extend(suites.iter().filter_map(|suite| index.trust(suite)));
     proposal.impact.download_bytes = Some(download);
     Ok(())
 }
@@ -787,7 +721,7 @@ mod tests {
             name: "tzdata".to_owned(),
             before: None,
             after: "1:2026a-0ubuntu0.24.04".to_owned(),
-            suite: "noble".to_owned(),
+            origin: "Ubuntu:24.04/noble".to_owned(),
             arch: "all".to_owned(),
         };
         assert_eq!(
