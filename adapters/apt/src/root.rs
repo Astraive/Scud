@@ -59,6 +59,12 @@ pub fn installed(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<In
     inventory(packages, manual)
 }
 
+/// dpkg writes down that it begins with a package before it changes a file, so each one that it did
+/// not finish is in the list of packages.
+pub fn has_ended(_root: &scud_runtime::Root, _progress: Progress) -> Result<bool> {
+    Ok(true)
+}
+
 fn inventory(packages: &str, manual: &str) -> Result<Vec<InstalledPackage>> {
     let manual: BTreeSet<_> = manual.lines().collect();
     let found: Vec<_> = packages

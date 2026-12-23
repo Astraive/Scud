@@ -205,7 +205,8 @@ impl Backend for AptBackend<'_> {
     }
 
     fn settle(&self, progress: Progress) -> Result<()> {
-        self.roots.settle(progress, root::installed)
+        self.roots
+            .settle(progress, root::installed, root::has_ended)
     }
 
     fn apply(

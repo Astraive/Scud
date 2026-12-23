@@ -161,12 +161,16 @@ impl<'a> Roots<'a> {
 
     /// Lets `run` change the packages of a root, if they still are those of the plan. The record
     /// says that they change from before the start until the root itself was asked how it ended.
+    ///
+    /// `has_ended` says whether the package manager's last transaction ran to its end, well or
+    /// not. Not every one leaves a sign of that in its installed packages.
     pub fn change(
         &self,
         target: &TargetIdentity,
         plan: &Plan,
         progress: Progress,
         inventory: impl Fn(&Root, Progress) -> Result<Vec<InstalledPackage>>,
+        has_ended: impl Fn(&Root, Progress) -> Result<bool>,
         run: impl FnOnce(&Root, &[InstalledPackage], Progress) -> Result<Finished>,
     ) -> Result<Changed<'a>> {
         // No other Scud changes, replaces or removes the root until this is dropped.
@@ -187,10 +191,11 @@ impl<'a> Roots<'a> {
         // From here on the root itself decides whether it is whole. While the package manager
         // still works, which happens when only the connection to it ended, the record keeps saying
         // `updating`.
-        let after = inventory(&root, progress);
         // `Busy` would promise that nothing was changed.
-        let after = after.map_err(|_| unknown("result-not-seen"))?;
-        advance(match is_complete(&after) {
+        let not_seen = |_| unknown("result-not-seen");
+        let after = inventory(&root, progress).map_err(not_seen)?;
+        let has_ended = has_ended(&root, progress).map_err(not_seen)?;
+        advance(match has_ended && is_complete(&after) {
             true => EnvironmentState::Ready,
             false => EnvironmentState::NeedsRepair,
         })?;
@@ -208,6 +213,7 @@ impl<'a> Roots<'a> {
         &self,
         progress: Progress,
         inventory: impl Fn(&Root, Progress) -> Result<Vec<InstalledPackage>>,
+        has_ended: impl Fn(&Root, Progress) -> Result<bool>,
     ) -> Result<()> {
         let mut unfinished = Vec::new();
         for view in self.views(progress)? {
@@ -232,7 +238,15 @@ impl<'a> Roots<'a> {
                 || view.environment.environment_id.to_string(),
                 ToString::to_string,
             );
-            let next = if is_complete(&inventory(&root, progress)?) {
+            let packages = inventory(&root, progress)?;
+            let next = if !has_ended(&root, progress)? {
+                progress(&format!(
+                    "{name} had a change of its packages that stopped in the middle, and nothing \
+                     shows how far it came. Repeat it in {}, or rebuild the environment.",
+                    root.record.root
+                ));
+                EnvironmentState::NeedsRepair
+            } else if is_complete(&packages) {
                 progress(&format!("{name} is complete and can be used again."));
                 EnvironmentState::Ready
             } else {
@@ -312,7 +326,6 @@ impl<'a> Root<'a> {
                 ("DEBIAN_FRONTEND", "noninteractive"),
                 ("HOME", "/root"),
             ],
-            sees_all: false,
         };
         self.runtime
             .execute(self.session.root(), &program)
