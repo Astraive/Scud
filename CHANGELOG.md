@@ -5,8 +5,11 @@
 - Established the repository and published the initial design documentation.
 - Added the Rust workspace with a read-only `scud` command line, versioned settings and JSON results.
 - Added `scud search`, `scud info` and `scud list` for the native packages of an Arch system, read through pacman 7 without changing anything. `scud list` keeps a dated record and shows what changed outside Scud.
+- Added `scud env`, which checks whether a machine can hold environments of other distributions, and creates, rebuilds, renames and removes Ubuntu 24.04 environments in rootless Podman 4.9 or 6.2.
 - Added `scud install` and `scud remove` for native packages. They show pacman's exact plan, apply it only after an approval of that plan, and check the result. After an interruption they never claim a success that nobody saw. `scud history` and `scud reconcile` show and settle recorded operations.
 - Added `scud sources refresh` and `scud update`. An update is one plan for the whole system, from package lists that are kept apart from pacman's until pacman makes the update. A part of an update is always refused.
+- Added `scud exec` and `scud env enter`, which run programs in an environment with their own streams, exit code and signals. The root runs only as long as somebody uses it.
+- Added packages in environments: with `--env`, the package commands use the environment's own APT and dpkg, apply exactly the plan that was shown, and never touch the host's packages.
 - Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, and shows what is missing for a package that no environment can install yet.
 
 No software releases have shipped.

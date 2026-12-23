@@ -1,6 +1,6 @@
 # Scud command line
 
-This is the contract of the commands on `main`. Nothing here has been released. On a system with pacman 7, Scud reads and changes the native packages through [pacman's command line](../decisions/scud-nat-001.md). Anywhere else the package commands end with `target-not-configured`. **It has only been tested in disposable Arch systems.**
+This is the contract of the commands on `main`. Nothing here has been released. On a system with pacman 7, Scud reads and changes the native packages through [pacman's command line](../decisions/scud-nat-001.md). Anywhere else the package commands end with `target-not-configured`. **It has only been tested in disposable Arch systems.** `scud env` creates and removes [environments of other distributions](#environments-of-other-distributions) and touches no package of the host.
 
 ## Commands
 
@@ -18,12 +18,14 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud update` | What updating every package would do. It is done once you agree. |
 | `scud history [<operation>]` | The recorded operations. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
+| `scud exec <environment> -- <program>` | Runs a [program in an environment](#programs-in-an-environment). |
+| `scud env <command>` | [Environments of other distributions](#environments-of-other-distributions). |
 | `scud settings` | The settings in effect and where each one comes from. |
 | `scud --version` | The version and source revision. It needs no settings or package database. |
 
 | Option | Meaning |
 | --- | --- |
-| `--env <id>` | Use this environment. It takes an environment ID, never a path. |
+| `--env <environment>` | Use this environment, by its name or ID, never by a path. The settings file takes only an ID. |
 | `--scope <system\|user>` | Look for an environment in this scope. |
 | `--settings <path>` | Read this file instead of the user settings. The system settings still apply. |
 | `--json` | Print one JSON result on standard output. |
@@ -147,6 +149,51 @@ pacman logs the end of a transaction before it runs its last hooks, which for ex
 - If the record cannot be used, the current packages are listed all the same, with the warning `inventory-record-unusable`.
 - A file in an older format is upgraded when it is next written. The old contents stay in `native.json.format-1`; copy them back to undo the upgrade. Scud does not write to a file of a newer format.
 
+## Environments of other distributions
+
+An environment is a root of another distribution in a container of the user. Scud can create, look after and remove Ubuntu 24.04 roots in rootless Podman. It can also [run programs](#programs-in-an-environment) and [change packages](#packages-in-an-environment) in them. How this works: [the runtime](../decisions/scud-runtime-001.md), [the way to a root](../decisions/scud-root-003.md) and [the record](../decisions/scud-root-001.md).
+
+| Command | Result |
+| --- | --- |
+| `scud env doctor` | Whether this machine can hold environments, with everything that is missing. It changes no setting. With `--cycle` it also creates a container from an approved image, looks at it and removes it. |
+| `scud env create <name> --distro ubuntu --release 24.04` | A new environment from the approved image. |
+| `scud env list` | Every environment and what its root is doing, and with `--json` also its storage and who owns that. |
+| `scud env inspect <environment>` | One environment with all its generations. |
+| `scud env enter <environment>` | A shell in the environment. It needs a terminal. |
+| `scud env rebuild <environment>` | A new root from the approved image as the next generation. `/home` stays, and so does the old root until the environment is removed. |
+| `scud env rename <environment> <name>` | Another name. The ID stays. |
+| `scud env remove <environment>` | What a removal would take away. With `--yes` it is removed. A root that somebody uses, that runs or that is paused is not. |
+
+- An environment is named by its name or its ID, not with `--env`. `--scope` chooses between a name in user scope and the same one in system scope. Scud changes user scope only.
+- `--generation <number>` makes `rebuild`, `rename` and `remove` go on only if that is still the current generation.
+- `--request <id>` makes `create` and `rebuild` safe to repeat: the same ID never builds a second root. A repeated request ends with `unchanged`.
+- What Scud recorded and what the runtime says right now are two things. The state `ready` is recorded; `stopped`, `running`, `paused`, `missing` and `unknown` are what Podman says about the root. Looking never starts one.
+- `/home` is a Podman volume that Scud never removes together with a root. `scud env list` keeps showing it after a removal; `podman volume rm` deletes it.
+- A command that was killed leaves an environment that is `provisioning` and cannot be used. The next `create`, `rebuild` or `remove` cleans it up.
+- The record is `$XDG_DATA_HOME/scud/environments/registry.json` (`~/.local/share` by default).
+
+### Programs in an environment
+
+`scud exec work -- jq .name` runs `jq` in the environment `work`. The program gets its arguments exactly as they are, runs as root of the environment, which is you outside, and starts in `/home`. It gets none of your environment variables. If the root does not run, it is started, and stopped again when nobody needs it any more. [How that is decided](../decisions/scud-root-004.md).
+
+- Standard input, output and errors are the program's own. Scud writes nothing into them.
+- The exit code is the program's own. If Scud could not start it, the code is 127 when there is no such program and 125 for every other reason, and the message names the reason. With `--json`, that message is a result on standard output. After the program has started there is none.
+- The program gets a terminal only with `--tty`. Without it, and if your input is a terminal, it reads nothing and cannot wait for you.
+- An interruption with `SIGINT`, `SIGTERM` or `SIGHUP` goes to the program and everything that it started. What is still there after 5 seconds gets `SIGTERM`, and after 5 more `SIGKILL`. Other programs in the same environment go on.
+- If Scud itself is killed, the program goes on and keeps the root running. The next `scud exec` stops the root once it is not needed.
+
+### Packages in an environment
+
+`search`, `info`, `list`, `install`, `remove`, `update` and `sources refresh` do the same with `--env <environment>` as without it, but with the APT and dpkg of that environment. [How they work there](../decisions/scud-root-005.md).
+
+- They need no root. The records are in `$XDG_DATA_HOME/scud/operations`, and `scud history` and `scud reconcile` include them.
+- A new environment has no package lists. `scud sources refresh --env <environment>` gets them, in the environment itself.
+- A repository is a suite, such as `noble-updates/jq`.
+- A plan is blocked if a repository is not one of the approved ones, a package list is not the one that its signed release names, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
+- A removal keeps configuration files and dependencies, and says which.
+- `scud update` never removes a package. It says what it leaves alone.
+- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a`, or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
+
 ## Settings
 
 Scud reads `/etc/scud/settings.toml`, then `$XDG_CONFIG_HOME/scud/settings.toml` (`~/.config` by default). Flags come last. A missing file is fine. A file that is unreadable, has an unknown key or uses another schema version stops the command.
@@ -169,7 +216,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | Code | Meaning |
 | --- | --- |
 | `invalid-arguments` | Unknown command or flag, or a missing or wrong value. |
-| `invalid-identifier` | `--env` is not an environment ID. |
+| `invalid-identifier` | `--env` is neither a name nor an ID. |
 | `invalid-selector` | The package is malformed. |
 | `settings-unreadable` | A settings file cannot be read. |
 | `settings-invalid` | A settings file is malformed or has an unknown key. |
@@ -204,6 +251,23 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `package-not-found` | None of the package lists that were looked through has the package. A list that is `missing` was not. |
 | `package-ambiguous` | More than one package fits. The message names them. |
 | `missing-capability` | The backend cannot do this in that environment. |
+| `target-of-another-owner` | The environment belongs to another user or runtime. |
+| `stale-generation` | Another generation is the current one now. |
+| `environment-not-ready` | The state of the environment does not allow this. |
+| `root-missing` | The record has the root, but Podman does not. |
+| `terminal-required` | This needs a terminal for input and output. |
+| `command-not-found` | The root has no such program. |
+| `environment-name-taken` | The name belongs to another environment or would look like something else. |
+| `environment-busy` | Another Scud command works on the environment. |
+| `environment-record-unusable` | The record of environments cannot be read or written. |
+| `storage-already-owned` | The record gives one storage item to two environments. |
+| `request-already-used` | The request ID was used for something else, or that request failed. |
+| `image-not-approved` | There is no approved image for this distribution, release and architecture. |
+| `image-mismatch` | Podman has something else than the approved image. |
+| `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
+| `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
+| `cleanup-failed` | Warning: the unfinished root of another environment could not be removed yet. |
+| `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
 | `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
@@ -235,4 +299,4 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | 6 | `partial` | Some changes were made and some were not. Reconcile before retrying. |
 | 7 | `failed` | The backend was unavailable, failed or reported a state Scud does not know. |
 
-Any other code means that the outcome is not known.
+`scud exec` and `scud env enter` have the [exit code of the program](#programs-in-an-environment) instead. Any other code means that the outcome is not known. `scud env create` and `scud env rebuild` end with 3 when an earlier command had carried out the same request.

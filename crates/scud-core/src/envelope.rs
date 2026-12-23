@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CatalogDetail, CatalogEntry, Cause, Domain, EffectiveSettings, Error, Inventory, Operation,
-    PackageIndex, PendingPlan, Plan, Receipt, Retry, Routing, SourceReport, SourceReview,
-    SourceSwitch, Status, TargetIdentity,
+    CatalogDetail, CatalogEntry, Cause, Domain, EffectiveSettings, EnvironmentPayload, Error,
+    Inventory, Operation, PackageIndex, PendingPlan, Plan, Receipt, Retry, Routing, SourceReport,
+    SourceReview, SourceSwitch, Status, TargetIdentity,
 };
 
 /// The version of `schemas/result-envelope.schema.json` that [`Envelope`] follows.
@@ -76,6 +76,7 @@ pub enum Payload {
     },
     Inventory(Box<Inventory>),
     Settings(Box<EffectiveSettings>),
+    Environment(Box<EnvironmentPayload>),
     /// A preview. Nothing was changed.
     Plan {
         plan: Box<Plan>,

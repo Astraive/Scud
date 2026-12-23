@@ -15,20 +15,25 @@ use std::{
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
+use scud_adapter_apt::AptBackend;
 use scud_core::{
-    Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope, Error,
-    Inventory, Layer, LayerSettings, Observation, Operation, PackageSelector, Payload, Retry,
-    Router, Scope, SelectorError, Severity, Status, Timestamp,
+    Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope,
+    EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation, Owner,
+    PackageSelector, Payload, Retry, Router, Scope, SelectorError, Severity, Status, Timestamp,
 };
-use scud_store::{InventoryStore, StoreError, reconcile};
+use scud_runtime::{ApprovedImages, Runtime};
+use scud_store::{EnvironmentRegistry, InventoryStore, StoreError, reconcile};
 
 use catalog::SearchFilters;
 use change::ChangeOptions;
 
 mod catalog;
 mod change;
+mod environments;
 mod human;
 mod sources;
+
+pub use environments::Foreign;
 
 /// One package interface for native and foreign Linux packages.
 #[derive(Parser)]
@@ -37,8 +42,8 @@ struct Arguments {
     /// Print one JSON result on standard output.
     #[arg(long, global = true)]
     json: bool,
-    /// Use this environment.
-    #[arg(long = "env", value_name = "ID", global = true)]
+    /// Use this environment, by its name or ID.
+    #[arg(long = "env", value_name = "ENVIRONMENT", global = true)]
     environment: Option<String>,
     /// Look for an environment in this scope.
     #[arg(long, global = true)]
@@ -80,6 +85,15 @@ enum Command {
     },
     /// List the installed packages of one environment.
     List,
+    /// Create and look after the environments of other distributions.
+    #[command(name = "env")]
+    Environments {
+        #[command(subcommand)]
+        command: environments::Command,
+    },
+    /// Run a program in an environment. Its output, errors and exit code are its own. Scud's own
+    /// refusals end with 125, or 127 when the root has no such program.
+    Exec(environments::ExecArguments),
     /// Show what installing a package would do, and do it once you agree.
     Install {
         /// `[source:][repository/]name[version]`.
@@ -181,6 +195,8 @@ pub struct Context<'a> {
     pub ask: Option<&'a dyn Fn(&str) -> bool>,
     /// The width of the terminal, when standard output is one.
     pub width: Option<usize>,
+    /// What holds the environments of other distributions. Absent when nothing does.
+    pub foreign: Option<Foreign<'a>>,
 }
 
 /// Runs the process's own command line.
@@ -188,10 +204,37 @@ pub fn main(
     backends: &[&dyn Backend],
     system_settings: impl AsRef<Path>,
     operations: impl Into<PathBuf>,
+    runtime: Option<&dyn Runtime>,
 ) -> ExitCode {
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
+    let images = ApprovedImages::built_in();
+    let uid = rustix::process::geteuid().as_raw();
+    let foreign = runtime.and_then(|runtime| {
+        let data = xdg("XDG_DATA_HOME", ".local/share")?;
+        Some(Foreign {
+            runtime,
+            images: &images,
+            uid,
+            user_records: data.join("environments"),
+            system_records: "/var/lib/scud/environments".into(),
+            user_operations: data.join("operations"),
+            input_is_terminal: io::stdin().is_terminal(),
+            output_is_terminal: io::stdout().is_terminal(),
+            terminal_type: env::var("TERM").ok().filter(|name| {
+                let plain = |c: char| c.is_ascii_alphanumeric() || "-+._".contains(c);
+                !name.is_empty() && name.chars().all(plain)
+            }),
+        })
+    });
+    let apt = foreign.as_ref().map(|foreign| {
+        let owner = Owner::User { uid };
+        let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
+        AptBackend::new(foreign.runtime, registry)
+    });
+    let mut backends = backends.to_vec();
+    backends.extend(apt.as_ref().map(|apt| apt as &dyn Backend));
     let context = Context {
-        backends,
+        backends: &backends,
         system_settings: system_settings.as_ref(),
         user_settings: xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("settings.toml")),
         state: xdg("XDG_STATE_HOME", ".local/state"),
@@ -199,12 +242,13 @@ pub fn main(
         programs: "/usr/bin".into(),
         now: &SystemTime::now,
         operations: operations.into(),
-        actor_uid: rustix::process::geteuid().as_raw(),
+        actor_uid: uid,
         ask: interactive.then_some(&ask),
         width: tcgetwinsize(io::stdout())
             .ok()
             .map(|size| size.ws_col.into())
             .filter(|columns| *columns > 0),
+        foreign,
     };
     match run(
         env::args_os(),
@@ -212,9 +256,26 @@ pub fn main(
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
     ) {
-        Ok(status) => status.exit_code().into(),
+        Ok(end) => end.exit_code().into(),
         // The result could not be delivered, so the caller must not read this as an outcome.
         Err(_) => Status::Unknown.exit_code().into(),
+    }
+}
+
+/// How a command line ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Status(Status),
+    /// The exit code of a program that Scud was asked to run, or of its refusal to do so.
+    Program(u8),
+}
+
+impl End {
+    fn exit_code(self) -> u8 {
+        match self {
+            Self::Status(status) => status.exit_code(),
+            Self::Program(code) => code,
+        }
     }
 }
 
@@ -250,7 +311,7 @@ pub fn run(
     context: &Context,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
-) -> io::Result<Status> {
+) -> io::Result<End> {
     let arguments: Vec<_> = arguments.into_iter().collect();
     let parsed = match Arguments::try_parse_from(&arguments) {
         Ok(parsed) => parsed,
@@ -262,29 +323,76 @@ pub fn run(
         {
             write!(stdout, "{error}")?;
             stdout.flush()?;
-            return Ok(Status::Success);
+            return Ok(End::Status(Status::Success));
         }
         // Parsing failed, so look for the flag itself to answer in the requested format.
         Err(error) if arguments.iter().any(|argument| argument == "--json") => {
             let text = error.to_string();
             let summary = text.lines().next().unwrap_or_default();
             let cause = Cause::Arguments(summary.trim_start_matches("error: ").to_owned());
-            return write_json(&Envelope::failure(&Error::new(cause, None)), stdout);
+            return write_json(&Envelope::failure(&Error::new(cause, None)), stdout)
+                .map(End::Status);
         }
         Err(error) => {
             let _ = write!(stderr, "{error}");
-            return Ok(Status::Rejected);
+            return Ok(End::Status(Status::Rejected));
         }
     };
 
+    if let Some(result) = start(&parsed, context) {
+        // Standard output belongs to the program. Scud only writes there if it never started one.
+        let error = match result {
+            Ok(code) => return Ok(End::Program(code)),
+            Err(error) => error,
+        };
+        let is_unknown = |cause: &Cause| {
+            matches!(
+                cause,
+                Cause::Environment(EnvironmentError::CommandNotFound(_))
+            )
+        };
+        let code = if is_unknown(&error.cause) { 127 } else { 125 };
+        write_result(&Envelope::failure(&error), &parsed, context, stdout, stderr)?;
+        return Ok(End::Program(code));
+    }
     let envelope = execute(&parsed, context, &mut |message| {
         let _ = writeln!(stderr, "{}", human::plain(message));
     })
     .unwrap_or_else(|error| Envelope::failure(&error));
-    if parsed.json {
-        return write_json(&envelope, stdout);
+    write_result(&envelope, &parsed, context, stdout, stderr).map(End::Status)
+}
+
+/// Runs the commands that hand this process's streams to a program of an environment.
+fn start(arguments: &Arguments, context: &Context) -> Option<Result<u8, Error>> {
+    let settings = |operation| {
+        effective_settings(arguments, context).map_err(|cause| Error::new(cause, Some(operation)))
+    };
+    match &arguments.command {
+        Command::Exec(asked) => Some(
+            settings(Operation::Exec)
+                .and_then(|settings| environments::exec(asked, &settings, arguments, context)),
+        ),
+        Command::Environments {
+            command: environments::Command::Enter { target },
+        } => Some(
+            settings(Operation::EnvironmentEnter)
+                .and_then(|settings| environments::enter(target, &settings, arguments, context)),
+        ),
+        _ => None,
     }
-    stdout.write_all(human::render(&envelope, context.width).as_bytes())?;
+}
+
+fn write_result(
+    envelope: &Envelope,
+    arguments: &Arguments,
+    context: &Context,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> io::Result<Status> {
+    if arguments.json {
+        return write_json(envelope, stdout);
+    }
+    stdout.write_all(human::render(envelope, context.width).as_bytes())?;
     stdout.flush()?;
     for diagnostic in &envelope.diagnostics {
         let _ = writeln!(stderr, "{}", human::diagnostic(diagnostic));
@@ -325,6 +433,10 @@ fn execute(
             let settings = settings(operation)?;
             list(&Router::new(context.backends, &settings), context, progress)
         }
+        Command::Environments { command } => {
+            let operation = command.operation();
+            environments::run(command, &settings(operation)?, arguments, context, progress)
+        }
         Command::Install { package, options } => catalog::install(
             &selector(package, Operation::Install)?,
             options,
@@ -361,6 +473,7 @@ fn execute(
             context,
             progress,
         ),
+        Command::Exec(_) => unreachable!("it was started before"),
         Command::Settings => {
             let operation = Operation::Settings;
             Ok(Envelope::success(
@@ -417,13 +530,22 @@ fn list(
     };
     let now = Timestamp::from((context.now)());
     // Without the journal, a change that Scud made itself looks external.
-    let journal = change::journal(context).entries();
-    let unreadable = journal.as_ref().err().map(store_warning);
-    let operations: Vec<_> = journal
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| entry.receipt.outcome)
-        .collect();
+    let mut unreadable = Vec::new();
+    let mut operations = Vec::new();
+    for records in change::records(context) {
+        match records.journal.entries() {
+            Ok(entries) => operations.extend(
+                entries
+                    .into_iter()
+                    .map(|entry| entry.receipt)
+                    .filter(|receipt| {
+                        receipt.plan.target.environment_id == answer.target.environment_id
+                    })
+                    .filter_map(|receipt| receipt.outcome),
+            ),
+            Err(error) => unreadable.push(store_warning(&error)),
+        }
+    }
     let recorded = recorder.map(|recorder| {
         recorder.and_then(|lock| lock.record(answer.value.clone(), now.clone(), &operations))
     });
@@ -471,11 +593,11 @@ fn effective_settings(
         ScopeArgument::System => Scope::System,
         ScopeArgument::User => Scope::User,
     });
-    let environment = arguments
-        .environment
-        .as_deref()
-        .map(str::parse)
-        .transpose()?;
+    let named = |name: &String| environments::named(name, context.foreign.as_ref()?);
+    let environment = match &arguments.environment {
+        Some(given) => Some(named(given).map_or_else(|| given.parse(), Ok)?),
+        None => None,
+    };
     let mut layers = vec![LayerSettings::read(Layer::System, context.system_settings)?];
     if let Some(path) = &arguments.settings {
         layers.push(LayerSettings::read_required(Layer::User, path)?);

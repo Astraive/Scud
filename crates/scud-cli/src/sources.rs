@@ -7,9 +7,9 @@ use std::{
 
 use scud_catalog::{Catalog, Review};
 use scud_core::{
-    BlockedChanges, Cause, ChangeRequest, EffectiveSettings, Envelope, EnvironmentId, Error,
-    Operation, Payload, Router, SourceFailure, SourceId, SourceProblem, SourceReport, SourceReview,
-    SourceSwitch, Status, Trust,
+    BlockedChanges, Cause, ChangeRequest, Digest, EffectiveSettings, Envelope, EnvironmentId,
+    EnvironmentRecord, Error, Operation, Payload, Router, SourceFailure, SourceId, SourceProblem,
+    SourceReport, SourceReview, SourceSwitch, Status, Trust,
 };
 
 use crate::{Context, SourcesCommand, catalog::instance, change, human};
@@ -44,10 +44,35 @@ pub fn with_disabled(
     Ok(settings)
 }
 
+/// The IDs that an environment uses for another authority than a configured source with that ID.
+/// Both mean the same if the release, the repositories and the keyring are the same.
+fn taken(settings: &EffectiveSettings, environments: &[EnvironmentRecord]) -> BTreeSet<SourceId> {
+    let mut taken = BTreeSet::new();
+    for source in &settings.configured_sources {
+        let source = &source.descriptor;
+        let mut serving = environments
+            .iter()
+            .filter(|environment| environment.sources.contains(&source.id))
+            .peekable();
+        if serving.peek().is_none() {
+            continue;
+        }
+        let keyring = Digest::of_file(&source.keyring).ok();
+        let is_same = |environment: &EnvironmentRecord| {
+            let userland = environment.userland.as_ref().zip(keyring.as_ref());
+            userland.is_some_and(|(userland, keyring)| userland.has_authority(source, keyring))
+        };
+        if !serving.all(is_same) {
+            taken.insert(source.id.clone());
+        }
+    }
+    taken
+}
+
 /// `None` when the user has no directory for it, and no source is configured.
 pub fn catalog<'a>(
     settings: &'a EffectiveSettings,
-    native: &BTreeSet<SourceId>,
+    environments: &[EnvironmentRecord],
     directory: &'a Option<PathBuf>,
     context: &'a Context,
 ) -> Result<Option<Catalog<'a>>, Cause> {
@@ -59,7 +84,14 @@ pub fn catalog<'a>(
         };
     };
     let now = (context.now)();
-    Catalog::new(settings, native, directory, &context.programs, now).map(Some)
+    Catalog::new(
+        settings,
+        &taken(settings, environments),
+        directory,
+        &context.programs,
+        now,
+    )
+    .map(Some)
 }
 
 fn no_directory() -> Cause {
@@ -70,14 +102,25 @@ fn no_directory() -> Cause {
     })
 }
 
+/// The environments whose own package manager offers the packages of a source, whatever ID they
+/// have for it.
 pub fn environments_of(
     source: &SourceId,
-    environments: &[(EnvironmentId, BTreeSet<SourceId>)],
+    settings: &EffectiveSettings,
+    environments: &[EnvironmentRecord],
 ) -> Vec<EnvironmentId> {
-    let serving = environments
-        .iter()
-        .filter(|(_, sources)| sources.contains(source));
-    serving.map(|(id, _)| id.clone()).collect()
+    let mut configured = settings.configured_sources.iter();
+    let configured = configured.find(|configured| configured.descriptor.id == *source);
+    let serving = environments.iter().filter(|environment| {
+        environment.sources.contains(source)
+            || configured.is_some_and(|source| {
+                let userland = environment.userland.as_ref();
+                userland.is_some_and(|userland| userland.offers(&source.descriptor))
+            })
+    });
+    serving
+        .map(|environment| environment.environment_id.clone())
+        .collect()
 }
 
 /// A source whose metadata and trust belong to an environment's own package manager.
@@ -85,8 +128,15 @@ pub fn native_report(
     source: &SourceId,
     backend: &str,
     settings: &EffectiveSettings,
-    environments: &[(EnvironmentId, BTreeSet<SourceId>)],
+    environments: &[EnvironmentRecord],
 ) -> SourceReport {
+    let mut serving = environments
+        .iter()
+        .filter(|environment| environment.sources.contains(source))
+        .map(|environment| environment.userland.as_ref());
+    let userland = serving.next().flatten();
+    let is_one = serving.all(|other| other == userland);
+    let userland = userland.filter(|_| is_one);
     let trust = if settings.disabled_sources.contains_key(source) {
         Trust::Disabled
     } else if settings.exclusion(source).is_some() {
@@ -97,8 +147,8 @@ pub fn native_report(
     SourceReport {
         source_id: source.clone(),
         ecosystem: backend.to_owned(),
-        distribution: None,
-        release: None,
+        distribution: userland.map(|userland| userland.distribution.clone()),
+        release: userland.map(|userland| userland.release.clone()),
         trust,
         policy_revision: None,
         approval: None,
@@ -107,7 +157,7 @@ pub fn native_report(
         fetched_at: None,
         snapshot: None,
         last_attempt: None,
-        environments: environments_of(source, environments),
+        environments: environments_of(source, settings, environments),
     }
 }
 
@@ -123,9 +173,8 @@ pub fn run(
     let router = Router::new(context.backends, settings);
     let environments = router.environments();
     let native: BTreeMap<SourceId, String> = router.native_sources();
-    let ids: BTreeSet<_> = native.keys().cloned().collect();
     let directory = directory(context);
-    let catalog = catalog(settings, &ids, &directory, context).map_err(refused)?;
+    let catalog = catalog(settings, &environments, &directory, context).map_err(refused)?;
     let parse = |text: &str| {
         let id: SourceId = text
             .parse()
@@ -146,7 +195,9 @@ pub fn run(
                 .collect();
             for id in catalog.iter().flat_map(Catalog::ids) {
                 let report = catalog.as_ref().and_then(|catalog| catalog.report(id));
-                sources.push(report.expect("it is one of its own").map_err(failed)?);
+                let mut report = report.expect("it is one of its own").map_err(failed)?;
+                report.environments = environments_of(id, settings, &environments);
+                sources.push(report);
             }
             let payload = Payload::Sources { sources };
             Ok(Envelope::success(operation, None, payload))
@@ -156,7 +207,14 @@ pub fn run(
                 .iter()
                 .map(|text| parse(text))
                 .collect::<Result<_, _>>()?;
-            refresh(&named, &ids, catalog.as_ref(), settings, context, progress)
+            refresh(
+                &named,
+                &environments,
+                catalog.as_ref(),
+                settings,
+                context,
+                progress,
+            )
         }
         SourcesCommand::Approve { source, policy } => {
             let id = parse(source)?;
@@ -185,27 +243,27 @@ pub fn run(
         }
         SourcesCommand::Disable { source, dry_run } => {
             let id = parse(source)?;
-            let directory = directory.ok_or_else(|| refused(no_directory()))?;
+            let directory = directory.as_ref().ok_or_else(|| refused(no_directory()))?;
             let mut change = SourceSwitch {
                 enabled: false,
                 applied: false,
-                blocked: blocked(&id, &environments),
-                dependants: dependants(&id, &environments, &router, operation),
+                blocked: blocked(&id, settings, &environments),
+                dependants: dependants(&id, settings, &environments, catalog.as_ref(), &router),
                 source_id: id.clone(),
             };
             let was_disabled = settings.disabled_sources.contains_key(&id);
             if !dry_run && !was_disabled {
-                switch(&directory, &id, false, context).map_err(failed)?;
+                switch(directory, &id, false, context).map_err(failed)?;
                 change.applied = true;
             }
             Ok(switched(operation, change, was_disabled))
         }
         SourcesCommand::Enable { source } => {
             let id = parse(source)?;
-            let directory = directory.ok_or_else(|| refused(no_directory()))?;
+            let directory = directory.as_ref().ok_or_else(|| refused(no_directory()))?;
             let was_disabled = settings.disabled_sources.contains_key(&id);
             if was_disabled {
-                switch(&directory, &id, true, context).map_err(failed)?;
+                switch(directory, &id, true, context).map_err(failed)?;
             }
             let change = SourceSwitch {
                 source_id: id,
@@ -245,27 +303,50 @@ fn switched(operation: Operation, change: SourceSwitch, was_so: bool) -> Envelop
 /// all of its sources: it would be a partial one otherwise.
 fn blocked(
     id: &SourceId,
-    environments: &[(EnvironmentId, BTreeSet<SourceId>)],
+    settings: &EffectiveSettings,
+    environments: &[EnvironmentRecord],
 ) -> Vec<BlockedChanges> {
-    environments_of(id, environments)
+    environments_of(id, settings, environments)
         .into_iter()
-        .map(|environment_id| BlockedChanges {
-            environment_id,
-            changes: vec![ChangeRequest::Install, ChangeRequest::Update],
+        .map(|environment_id| {
+            let own = environments.iter().any(|environment| {
+                environment.environment_id == environment_id && environment.sources.contains(id)
+            });
+            // An update goes by the environment's own source, which has another ID.
+            let changes = if own {
+                vec![ChangeRequest::Install, ChangeRequest::Update]
+            } else {
+                vec![ChangeRequest::Install]
+            };
+            BlockedChanges {
+                environment_id,
+                changes,
+            }
         })
         .collect()
 }
 
+/// The installed packages that the source has. `None` when that is not known.
 fn dependants(
     id: &SourceId,
-    environments: &[(EnvironmentId, BTreeSet<SourceId>)],
+    settings: &EffectiveSettings,
+    environments: &[EnvironmentRecord],
+    catalog: Option<&Catalog>,
     router: &Router,
-    operation: Operation,
 ) -> Option<Vec<scud_core::InstalledInstance>> {
     let mut found = Vec::new();
-    for environment in environments_of(id, environments) {
-        let packages = router.installed_in(&environment, Some(id), operation, &mut |_| {});
-        let packages = packages.ok()?;
+    for environment in environments.iter().filter(|environment| {
+        environments_of(id, settings, environments).contains(&environment.environment_id)
+    }) {
+        let own = Some(id).filter(|id| environment.sources.contains(*id));
+        let environment = environment.environment_id.clone();
+        let operation = Operation::SourceDisable;
+        let packages = router.installed_in(&environment, own, operation, &mut |_| {});
+        let mut packages = packages.ok()?;
+        if own.is_none() {
+            let names = catalog?.names(id)?;
+            packages.retain(|package| names.contains(&package.name));
+        }
         found.extend(
             packages
                 .iter()
@@ -338,7 +419,7 @@ fn approve(
 /// fails keeps what it had, and is reported beside those that worked.
 fn refresh(
     named: &BTreeSet<SourceId>,
-    native: &BTreeSet<SourceId>,
+    environments: &[EnvironmentRecord],
     catalog: Option<&Catalog>,
     settings: &EffectiveSettings,
     context: &Context,
@@ -351,7 +432,9 @@ fn refresh(
         .filter(|id| {
             // Nobody has to hear about a source that was switched off on purpose.
             let is_on = settings.exclusion(id).is_none();
-            named.contains(*id) || named.is_empty() && is_on
+            // A named environment is the whole request, as for a search.
+            let all = named.is_empty() && settings.environment.is_none();
+            named.contains(*id) || all && is_on
         })
         .cloned()
         .collect();
@@ -371,15 +454,32 @@ fn refresh(
             }
         }
     }
+    let router = Router::new(context.backends, settings);
+    let asked = router.target(operation);
+    let own = |id: &SourceId| {
+        let asked = asked.as_ref().ok();
+        let id_of = |environment: &&EnvironmentRecord| {
+            asked.is_some_and(|asked| asked.environment_id == environment.environment_id)
+        };
+        let found = environments.iter().find(id_of);
+        found.is_some_and(|environment| environment.sources.contains(id))
+    };
+    if let Some(other) = named.iter().find(|id| !configured.contains(id) && !own(id)) {
+        let message = format!(
+            "`{other}` belongs to another environment than this request; name it with `--env`"
+        );
+        return Err(Error::new(Cause::Arguments(message), Some(operation)));
+    }
     // pacman fetches several lists at once itself, so it does not run beside the others.
     let wants_native = if named.is_empty() {
-        configured.is_empty() || context.actor_uid == 0
+        let may = |target| change::may_refresh(target, context);
+        configured.is_empty() || asked.as_ref().is_ok_and(may)
     } else {
-        named.iter().any(|id| native.contains(id))
+        named.iter().any(own)
     };
     let (mut target, mut indexes) = (None, Vec::new());
     if wants_native {
-        match change::refresh(&Router::new(context.backends, settings), context, progress) {
+        match change::refresh(&router, context, progress) {
             Ok(answer) => {
                 worked = true;
                 target = Some(answer.target);

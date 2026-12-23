@@ -130,6 +130,7 @@ impl PacmanBackend {
                         }
                         _ => InstallReason::Unknown,
                     },
+                    incomplete: None,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -338,6 +339,7 @@ impl Backend for PacmanBackend {
             return Ok(Vec::new());
         }
         Ok(vec![EnvironmentRecord {
+            userland: None,
             environment_id: "native".parse().expect("a valid identifier"),
             name: "Native packages".to_owned(),
             owner: Owner::System,
