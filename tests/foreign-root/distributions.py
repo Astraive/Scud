@@ -203,7 +203,9 @@ def host_only(ubuntu, first, fedora):
                f"{refused['diagnostics'][0]['message']} The root was not even started.")
     # The name says nothing, but it needs a kernel.
     expect("host-only" in ubuntu.blocked("install linux-virtual"), "nor as a dependency")
-    expect(not first.plan("install kmod")["blockers"], "a utility with a similar name can go on")
+    # Fedora calls the library of this utility as it calls drivers.
+    for work, name in ((first, "kmod"), (fedora, "kmod"), (fedora, "kmod-devel")):
+        expect(not work.plan(f"install {name}")["blockers"], f"{work.name}: the utility {name} can go on")
 
 
 def check_distributions(lab):
