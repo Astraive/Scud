@@ -14,6 +14,7 @@ A source binds an ID to **one authority**: a distribution release, its repositor
 | A mirror is not part of the policy. It has to serve metadata of the same release, signed by the same keys, and not older than the set in use. | A mirror that moves is no new authority, and one that lags must not undo an update. |
 | Keys count for one source. Scud gives exactly that keyring to `gpgv`, and never reads or changes pacman's. | A key that signs for Ubuntu says nothing about Arch, and the other way round. |
 | Approvals and sets belong to one user, below `$XDG_DATA_HOME/scud/sources`. | What one user trusts does not bind root or anybody else. |
+| An approval allows fetching and showing metadata, and choosing from it. | Installing a package always needs the approval of its own plan. |
 
 Scud understands two kinds of metadata:
 
@@ -64,6 +65,7 @@ No environment can install such a package yet, so step 1 and 3 end in an **incom
 
 ## Limits
 
+- **No environment takes packages from a configured source yet.** When the first one does, both share the source ID, and rule one has to know that they mean the same authority.
 - **Fedora cannot be a source.** It signs its packages and not `repomd.xml`, and Scud does not replace that with HTTPS alone. openSUSE signs both.
 - Only lists compressed with gzip are read. Debian, Ubuntu and openSUSE Leap have them.
 - Security updates of Ubuntu and Debian are suites of their own (`noble-updates`, `noble-security`), so each is a source of its own.

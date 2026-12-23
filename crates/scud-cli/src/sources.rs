@@ -146,9 +146,7 @@ pub fn run(
                 .collect();
             for id in catalog.iter().flat_map(Catalog::ids) {
                 let report = catalog.as_ref().and_then(|catalog| catalog.report(id));
-                let mut report = report.expect("it is one of its own").map_err(failed)?;
-                report.environments = environments_of(id, &environments);
-                sources.push(report);
+                sources.push(report.expect("it is one of its own").map_err(failed)?);
             }
             let payload = Payload::Sources { sources };
             Ok(Envelope::success(operation, None, payload))
