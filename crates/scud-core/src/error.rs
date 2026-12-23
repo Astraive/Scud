@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
-    EnvironmentId, ExportError, HostPart, IdentifierError, Operation, Origin, PackageName,
+    EnvironmentId, ExportError, HostComponent, IdentifierError, Operation, Origin, PackageName,
     PackageSelector, Requester, RequesterError, Scope, SelectorError, SettingsError, SourceFailure,
     SourceId, SourceProblem, Status, TargetIdentity,
 };
@@ -77,14 +77,6 @@ pub enum Cause {
     #[error("{package} can only be installed in an environment of {userland}, and there is none")]
     EnvironmentRequired { package: String, userland: String },
     #[error(
-        "`{package}` belongs to the {part} of the machine, which an environment does not have; only \
-         the host's own package manager can install such a package"
-    )]
-    HostOnly {
-        package: PackageName,
-        part: HostPart,
-    },
-    #[error(
         "the package manager of `{environment}` would not install the file of `{package}` that its \
          source lists{}", .listed.as_ref().map_or_else(
             || ", because the list has no SHA-256 of it".to_owned(),
@@ -118,6 +110,13 @@ pub enum Cause {
     AmbiguousEnvironment(Vec<EnvironmentId>),
     #[error("none of the package lists that were looked through has `{0}`")]
     PackageNotFound(PackageSelector),
+    #[error(
+        "`{package}` is {component}; an environment cannot have it, so install it on the host, without `--env`"
+    )]
+    HostOnly {
+        package: String,
+        component: HostComponent,
+    },
     #[error("more than one package fits: {}; name one of them", .0.join(", "))]
     AmbiguousPackage(Vec<String>),
     #[error("backend `{backend}` does not support `{capability}` for this request")]
@@ -274,7 +273,6 @@ impl Cause {
                 Rejected,
                 Retry::Never,
             ),
-            Self::HostOnly { .. } => ("host-only-package", Domain::Target, Rejected, Retry::Never),
             Self::AnotherFile { .. } => (
                 "candidate-mismatch",
                 Domain::Backend,
@@ -306,6 +304,7 @@ impl Cause {
             Self::PackageNotFound(_) => {
                 ("package-not-found", Domain::Request, Rejected, Retry::Never)
             }
+            Self::HostOnly { .. } => ("host-only", Domain::Capability, Rejected, Retry::Never),
             Self::AmbiguousPackage(_) => {
                 ("package-ambiguous", Domain::Request, Rejected, Retry::Never)
             }

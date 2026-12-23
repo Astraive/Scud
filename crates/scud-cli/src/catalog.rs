@@ -8,11 +8,11 @@ use std::{
 use scud_catalog::{Catalog, Looked};
 use scud_core::{
     CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
-    EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness,
+    EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness, HostComponent,
     InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
     PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Relation,
     Requester, Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
-    VersionConstraint, cpu, host_part,
+    VersionConstraint, cpu,
 };
 
 use crate::{
@@ -676,7 +676,7 @@ impl Scope<'_> {
                 &mut installed,
             );
             // It would have to go into an environment.
-            let is_host_only = !is_native && host_part(&candidate(&record).name).is_some();
+            let is_host_only = !is_native && HostComponent::of(&candidate(&record).name).is_some();
             let wrong_cpu = placement.cpu_fits == Some(false);
             answers.found.push(Hit {
                 record,
