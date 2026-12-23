@@ -6,9 +6,9 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `f438cc48322969e27e127e123f0e351c721c2ece` |
-| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51286750277/job/158427584415) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
-| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51286750277/job/158427584031) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
+| Revision under test | `ac8181e412bae8d2cd2e68a330dc6ef825cd4671` |
+| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51330672449/job/158576781720) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
+| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51330672449/job/158576781293) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json) |
 | Root | Ubuntu 24.04 x86_64, image `sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a` from [images.json](../../crates/scud-runtime/images.json) |
 | Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
 
@@ -35,8 +35,10 @@
 | STREAM-001 | No text of Scud in the data. | The same comparison: the root had to be started for it, and the data and error streams had nothing else |
 | STREAM-002 | Only a request for a terminal gets one. | `tty` printed `/dev/pts/0` with `--tty`, and `not a tty` without it, also on a terminal |
 | STREAM-002 | Nothing hangs on a question. | `read` on a terminal, without `--tty`: the end of input at once |
-| STREAM-003 | An interrupted job and its use of the root end within the bound. | `SIGINT`: 5.3 seconds, because a shell starts its background job without it. `SIGTERM`: 0.2 seconds. A job that ignores both: 10.6 seconds. When only Scud got the signal: 10.5 seconds. |
-| STREAM-003 | Another job goes on. | `sleep 300` in the same root was there after each of the four |
+| STREAM-003 | An interrupted job and its use of the root end within the bound. | `SIGINT`: 5.6 seconds, because a shell starts its background job without it. `SIGTERM`: 0.3 seconds. A job that ignores both: 10.9 seconds, also when only Scud got the signal. |
+| STREAM-003 | The same for processes of another user of the root. | `setpriv --reuid 1000 sleep 201` as the job itself: 0.3 seconds. As the child of a shell: 0.3 seconds. With an empty environment, so that only its parent leads to it: 0.4 seconds. |
+| STREAM-003 | Scud returns whatever the job does. | `env --ignore-environment sleep 203`, which has neither the mark nor a parent with it: Scud returned after 10.2 seconds and said that something is left. The root went on running for it. |
+| STREAM-003 | Another job goes on. | `sleep 300` in the same root was there after each of the eight |
 
 ## Review record
 
