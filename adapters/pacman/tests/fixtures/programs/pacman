@@ -4,14 +4,27 @@ if [ "$1" = --version ]; then
     echo " .--.                  Pacman v7.1.0 - libalpm v16.0.1"
     exit 0
 fi
-replies=${2%/*}
-query=$5
+replies=$(dirname "$2")
+[ -e "$replies/-Qi.out" ] || replies=$(dirname "$(sed 's/^Include = //' "$2")")
+for query in "$@"; do
+    case $query in -[A-Z]*) break ;; esac
+done
 echo "$*" >>"$replies/queries"
 # In another locale pacman translates its replies.
-[ "$LC_ALL${LANGUAGE-}${HOME-}" = C ] || exit 9
+[ "$LC_ALL${LANGUAGE-}${HOME-}" = C.UTF-8 ] || exit 9
 # Another program finishes a transaction while this query runs.
 [ ! -e "$replies/$query.installs" ] || mkdir "$replies/local/$(cat "$replies/$query.installs")"
 [ ! -e "$replies/$query.err" ] || cat "$replies/$query.err" >&2
 [ ! -e "$replies/$query.out" ] || cat "$replies/$query.out"
 [ ! -e "$replies/$query.kill" ] || kill -9 $$
+if [ -e "$replies/$query.ask" ]; then
+    case $* in *--dbpath*) ;; *) [ -e "$replies/unlocked" ] || touch "$replies/db.lck" ;; esac
+    printf '%s ' "$(cat "$replies/$query.ask")" >&2
+    read -r answer || answer=none
+    echo "$answer" >>"$replies/answers"
+    rm -f "$replies/db.lck"
+    [ "$answer" = y ] || exit 1
+    # The transaction starts and fails.
+    [ ! -e "$replies/$query.fails" ] || { cat "$replies/$query.fails" >&2; exit 1; }
+fi
 exit "$(cat "$replies/$query.code" 2>/dev/null || echo 0)"

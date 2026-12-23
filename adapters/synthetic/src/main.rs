@@ -8,5 +8,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let fixture = fs::read_to_string(env::var("SCUD_SYNTHETIC_FIXTURE")?)?;
     let backend = SyntheticBackend::from_json(&fixture)?;
     let system_settings = PathBuf::from(env::var("SCUD_SYNTHETIC_SYSTEM_SETTINGS")?);
-    Ok(scud_cli::main(&[&backend], system_settings, None))
+    let operations = env::var("SCUD_SYNTHETIC_OPERATIONS").unwrap_or_default();
+    Ok(scud_cli::main(
+        &[&backend],
+        system_settings,
+        operations,
+        None,
+    ))
 }

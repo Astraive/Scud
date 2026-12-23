@@ -78,7 +78,7 @@ fn a_repeated_observation_keeps_its_rows_and_generation() {
     let first = store
         .lock(&target())
         .unwrap()
-        .record(base(), at(10))
+        .record(base(), at(10), &[])
         .unwrap();
     assert_eq!(first.generation, Some(Generation(1)));
     // Nothing came before it, so nothing is called a change.
@@ -89,7 +89,7 @@ fn a_repeated_observation_keeps_its_rows_and_generation() {
     let second = store
         .lock(&target())
         .unwrap()
-        .record(reordered, at(20))
+        .record(reordered, at(20), &[])
         .unwrap();
     assert_eq!(second.packages, first.packages);
     assert_eq!(second.generation, first.generation);
@@ -119,7 +119,7 @@ fn external_changes_keep_both_identities_and_get_no_request() {
     store
         .lock(&target())
         .unwrap()
-        .record(base(), at(10))
+        .record(base(), at(10), &[])
         .unwrap();
     let now = vec![
         package("jq", "1.8.1-1", InstallReason::Dependency),
@@ -129,7 +129,7 @@ fn external_changes_keep_both_identities_and_get_no_request() {
     let observation = store
         .lock(&target())
         .unwrap()
-        .record(now.clone(), at(20))
+        .record(now.clone(), at(20), &[])
         .unwrap();
     assert_eq!(observation.generation, Some(Generation(2)));
     let changes: Vec<_> = observation
@@ -161,7 +161,11 @@ fn external_changes_keep_both_identities_and_get_no_request() {
     }
 
     // Looking again neither repeats nor forgets the changes.
-    let again = store.lock(&target()).unwrap().record(now, at(30)).unwrap();
+    let again = store
+        .lock(&target())
+        .unwrap()
+        .record(now, at(30), &[])
+        .unwrap();
     assert_eq!(again.changes, observation.changes);
     assert_eq!(again.generation, observation.generation);
 }
@@ -177,7 +181,7 @@ fn a_reader_sees_a_whole_old_or_a_whole_new_inventory() {
     store
         .lock(&target())
         .unwrap()
-        .record(inventory("0"), at(1))
+        .record(inventory("0"), at(1), &[])
         .unwrap();
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -200,7 +204,7 @@ fn a_reader_sees_a_whole_old_or_a_whole_new_inventory() {
             store
                 .lock(&target())
                 .unwrap()
-                .record(inventory(&version.to_string()), at(1))
+                .record(inventory(&version.to_string()), at(1), &[])
                 .unwrap();
         }
         done.store(true, Ordering::Relaxed);
@@ -215,7 +219,7 @@ fn an_interrupted_write_leaves_the_old_inventory() {
         .store
         .lock(&target())
         .unwrap()
-        .record(base(), at(10))
+        .record(base(), at(10), &[])
         .unwrap();
     // What a crash in the middle of a write leaves behind.
     fs::write(lab.path("native.json.new"), "{\"format\":2,\"wri").unwrap();
@@ -224,7 +228,7 @@ fn an_interrupted_write_leaves_the_old_inventory() {
         .store
         .lock(&target())
         .unwrap()
-        .record(base(), at(20))
+        .record(base(), at(20), &[])
         .unwrap();
     assert_eq!(next.generation, Some(Generation(1)));
     assert!(!lab.path("native.json.new").exists());
@@ -255,7 +259,7 @@ fn an_upgrade_keeps_every_row_and_can_be_undone() {
         .store
         .lock(&target())
         .unwrap()
-        .record(expected.clone(), at(1_800_000_000))
+        .record(expected.clone(), at(1_800_000_000), &[])
         .unwrap();
     assert_eq!(rows(&written), expected);
     assert_eq!(written.changes, []);
@@ -276,7 +280,7 @@ fn an_upgrade_keeps_every_row_and_can_be_undone() {
     lab.store
         .lock(&target())
         .unwrap()
-        .record(base(), at(1_800_000_100))
+        .record(base(), at(1_800_000_100), &[])
         .unwrap();
     let later: serde_json::Value =
         serde_json::from_slice(&fs::read(lab.path("native.json")).unwrap()).unwrap();
@@ -291,7 +295,7 @@ fn an_upgrade_keeps_every_row_and_can_be_undone() {
         .store
         .lock(&target())
         .unwrap()
-        .record(expected, at(1_800_000_000))
+        .record(expected, at(1_800_000_000), &[])
         .unwrap();
     assert_eq!(again, written);
 }
@@ -315,7 +319,7 @@ fn a_file_that_scud_does_not_understand_is_not_written() {
             .store
             .lock(&target())
             .unwrap()
-            .record(base(), at(20))
+            .record(base(), at(20), &[])
             .unwrap_err();
         assert_eq!(
             matches!(error, StoreError::NewerFormat { found: 3, .. }),
@@ -338,7 +342,7 @@ fn a_package_that_is_reported_twice_is_refused() {
         .store
         .lock(&target())
         .unwrap()
-        .record(twice, at(10))
+        .record(twice, at(10), &[])
         .unwrap_err();
     assert!(matches!(error, StoreError::DuplicatePackage));
     assert_eq!(lab.store.last(&target()).unwrap(), None);
