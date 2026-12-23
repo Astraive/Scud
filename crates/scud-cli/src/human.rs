@@ -689,6 +689,13 @@ fn receipt_lines(receipt: &Receipt) -> Vec<String> {
         Some(id) => format!("  operation {id}, started at {}", receipt.started_at),
         None => "  not recorded".to_owned(),
     });
+    lines.extend(receipt.events.iter().map(|event| {
+        let (ordinal, state) = (event.ordinal, event.state);
+        format!(
+            "    {ordinal}. {state} at {}, by {}",
+            event.at, event.authority
+        )
+    }));
     lines
 }
 

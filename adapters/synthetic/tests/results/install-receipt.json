@@ -173,7 +173,79 @@
           }
         ],
         "problems": []
-      }
+      },
+      "events": [
+        {
+          "transactionId": "20261223T042640Z-1",
+          "requestId": "random",
+          "environmentId": "native",
+          "generation": 1,
+          "plan": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
+          "ordinal": 1,
+          "state": "planned",
+          "at": "2026-12-23T04:26:40Z",
+          "authority": {
+            "kind": "user",
+            "uid": 0
+          }
+        },
+        {
+          "transactionId": "20261223T042640Z-1",
+          "requestId": "random",
+          "environmentId": "native",
+          "generation": 1,
+          "plan": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
+          "ordinal": 2,
+          "state": "verified",
+          "at": "2026-12-23T04:26:40Z",
+          "authority": {
+            "kind": "backend",
+            "id": "synthetic"
+          }
+        },
+        {
+          "transactionId": "20261223T042640Z-1",
+          "requestId": "random",
+          "environmentId": "native",
+          "generation": 1,
+          "plan": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
+          "ordinal": 3,
+          "state": "applied",
+          "at": "2026-12-23T04:26:40Z",
+          "authority": {
+            "kind": "backend",
+            "id": "synthetic"
+          }
+        },
+        {
+          "transactionId": "20261223T042640Z-1",
+          "requestId": "random",
+          "environmentId": "native",
+          "generation": 1,
+          "plan": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
+          "ordinal": 4,
+          "state": "reconciled",
+          "at": "2026-12-23T04:26:40Z",
+          "authority": {
+            "kind": "scud",
+            "revision": "0.0.0"
+          }
+        },
+        {
+          "transactionId": "20261223T042640Z-1",
+          "requestId": "random",
+          "environmentId": "native",
+          "generation": 1,
+          "plan": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
+          "ordinal": 5,
+          "state": "finalized",
+          "at": "2026-12-23T04:26:40Z",
+          "authority": {
+            "kind": "scud",
+            "revision": "0.0.0"
+          }
+        }
+      ]
     },
     "exports": []
   },

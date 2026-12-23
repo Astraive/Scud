@@ -629,3 +629,38 @@ fn a_plain_and_a_qualified_name_leave_their_own_trace() {
     assert_eq!(codes(&unknown), ["target-not-configured"]);
     assert_eq!(shell.backend.check_read_only(), Ok(()));
 }
+
+/// One request in two roots. Each has a transaction of its own, which is complete without the
+/// other one.
+#[test]
+fn one_request_has_a_history_in_each_root() {
+    let key = Key::new();
+    let shell = with_guests(&key, &["work", "play"], &listed());
+    for name in ["work", "play"] {
+        let line = format!("install jq --env {name}");
+        let shown = shell.json(&format!("{line} --dry-run"));
+        let plan = shown["payload"]["plan"]["id"].as_str().unwrap().to_owned();
+        let done = shell.json(&format!("{line} --plan {plan} --request both"));
+        assert_eq!(done["status"], "success", "{done}");
+        // It is known by now, in this root and not in the other one.
+        let again = shell.json(&format!("{line} --request both"));
+        assert_eq!(again["status"], "unchanged");
+        assert_eq!(again["payload"]["receipt"], done["payload"]["receipt"]);
+    }
+    let history = shell.json("history");
+    let operations = history["payload"]["operations"].as_array().unwrap();
+    let mut environments = Vec::new();
+    for operation in operations {
+        for (place, event) in operation["events"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(event["requestId"], "both");
+            assert_eq!(event["ordinal"], place + 1);
+            assert_eq!(event["transactionId"], operation["operationId"]);
+            assert_eq!(
+                event["environmentId"],
+                operation["plan"]["target"]["environmentId"]
+            );
+        }
+        environments.push(operation["plan"]["target"]["environmentId"].clone());
+    }
+    assert_eq!(environments, ["work", "play"]);
+}

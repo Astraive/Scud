@@ -9,15 +9,15 @@ use std::{
 };
 
 use scud_core::{
-    ActionCause, Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause,
-    ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error,
-    ExportChange, InstalledPackage, Intent, NotAuthorized, Operation, Outcome, OutcomeState, Owner,
-    PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, Requester, Retry, Router,
-    Severity, Status, TargetIdentity, Timestamp,
+    ActionCause, Answer, Approval, ApprovalMethod, Authority, AuthorizedPlan, BackendFailure,
+    Cause, ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope,
+    Error, ExportChange, HistoryError, InstalledPackage, Intent, NotAuthorized, Operation, Outcome,
+    OutcomeState, Owner, PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, RequestId,
+    Requester, Retry, Router, Severity, Status, TargetIdentity, Timestamp, TransactionState,
 };
 use scud_store::{Entry, Journal, Ledger, StoreError};
 
-use crate::{Context, VERSION, exports, human, intents as requests};
+use crate::{Context, VERSION, environments, exports, human, intents as requests};
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
@@ -35,6 +35,9 @@ pub struct ChangeOptions {
     /// How long to wait for another package manager to finish.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
+    /// Repeating a command with the same ID shows what became of it and changes nothing again.
+    #[arg(long, value_name = "ID")]
+    request: Option<RequestId>,
 }
 
 impl ChangeOptions {
@@ -137,6 +140,35 @@ pub fn run(
     let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
     let mut until = deadline();
     let now = || Timestamp::from((context.now)());
+    // Before a plan is made: what was done already would look like something else now.
+    if let Some(id) = &options.request {
+        let target = match package {
+            Some(package) => router.target_of(package, operation)?,
+            None => router.target(operation)?,
+        };
+        let failed = |cause| Error {
+            target: Some(Box::new(target.clone())),
+            ..Error::new(cause, Some(operation))
+        };
+        let Records {
+            journal,
+            is_writable,
+            ..
+        } = records_of(&target, context);
+        // Whoever carries out the same request right now has it until the outcome is known.
+        let writer = is_writable.then(|| journal.lock(until)).transpose();
+        let _writer = writer.map_err(|error| failed(journal_cause(&error)))?;
+        if let Some(receipt) = earlier(&journal, id, &target, request).map_err(failed)? {
+            return Ok(repeated(operation, receipt));
+        }
+    }
+    let actor = Authority::User {
+        uid: context.actor_uid,
+    };
+    let request_id = || match &options.request {
+        Some(id) => Ok(id.clone()),
+        None => environments::request_id(None).map_err(|cause| Error::new(cause, Some(operation))),
+    };
     // The requests of others are a part of the plan, like everything else that stands in its way.
     let prepare = |progress: Progress| {
         let plan = router.prepare(change, package, progress)?;
@@ -173,8 +205,18 @@ pub fn run(
         }
         if !preview && is_writable {
             let writer = journal.lock(until).map_err(unusable)?;
+            if let Some(id) = &options.request
+                && let Some(receipt) =
+                    earlier(&journal, id, &plan_target, request).map_err(failed)?
+            {
+                return Ok(repeated(operation, receipt));
+            }
             let id = writer.new_id(&receipt.started_at);
             receipt.operation_id = Some(id.clone());
+            let begun = receipt.begin(request_id()?, now(), actor);
+            begun
+                .and_then(|()| receipt.advance(TransactionState::Finalized, now(), own()))
+                .map_err(|error| failed(Cause::Journal(error.to_string())))?;
             let entry = Entry {
                 receipt: receipt.clone(),
                 baseline: Vec::new(),
@@ -241,6 +283,11 @@ pub fn run(
 
     let journal = records_of(&plan_target, context).journal;
     let writer = journal.lock(until).map_err(unusable)?;
+    if let Some(id) = &options.request
+        && let Some(receipt) = earlier(&journal, id, &plan_target, request).map_err(failed)?
+    {
+        return Ok(repeated(operation, receipt));
+    }
     if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
         return Err(failed(Cause::Unresolved(open.0)));
     }
@@ -282,9 +329,19 @@ pub fn run(
             started_at,
             completion: None,
             outcome: None,
+            events: Vec::new(),
         },
         baseline,
     };
+    let broken = |error: HistoryError| failed(Cause::Journal(error.to_string()));
+    let backend = || Authority::Backend {
+        id: plan_target.backend.clone(),
+    };
+    let receipt = &mut entry.receipt;
+    receipt.begin(request_id()?, now(), actor).map_err(broken)?;
+    receipt
+        .advance(TransactionState::Verified, now(), backend())
+        .map_err(broken)?;
     // Without this record nothing starts. From here on an interruption leaves it unresolved.
     writer.write(&id, &entry).map_err(unusable)?;
     let applied = patiently(until, progress, |progress| {
@@ -306,11 +363,20 @@ pub fn run(
             new_configuration: Vec::new(),
         },
     });
+    let applied_at = now();
+    let receipt = &mut entry.receipt;
+    receipt
+        .advance(TransactionState::Applied, applied_at, backend())
+        .map_err(broken)?;
     writer.write(&id, &entry).map_err(unusable)?;
     let mut seen = None;
     if untouched {
         // The adapter vouches that the native package manager was stopped before any change.
         entry.receipt.outcome = Some(Outcome::not_applied(&entry.receipt.plan, now()));
+        let receipt = &mut entry.receipt;
+        receipt
+            .advance(TransactionState::Finalized, now(), backend())
+            .map_err(broken)?;
     } else {
         seen = router.observe(&entry.receipt.plan, progress).ok();
         let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
@@ -321,8 +387,10 @@ pub fn run(
             },
             ending => ending,
         };
-        let observed = seen.as_ref();
-        entry.receipt.outcome = observed.map(|packages| outcome(&entry, packages, &ending, now()));
+        if let Some(packages) = &seen {
+            let outcome = outcome(&entry, packages, &ending, now());
+            conclude(&mut entry.receipt, outcome).map_err(broken)?;
+        }
     }
     writer.write(&id, &entry).map_err(unusable)?;
     let packages = seen.unwrap_or_default();
@@ -385,12 +453,10 @@ pub fn reconcile(
                 Some(completion) => reported(completion),
                 None => router.ending(&entry.receipt.plan, &id)?,
             };
-            entry.receipt.outcome = Some(outcome(
-                &entry,
-                &packages,
-                &ending,
-                Timestamp::from((context.now)()),
-            ));
+            let now = Timestamp::from((context.now)());
+            let outcome = outcome(&entry, &packages, &ending, now);
+            conclude(&mut entry.receipt, outcome)
+                .map_err(|error| failed(Cause::Journal(error.to_string())))?;
             writer.write(&id, &entry).map_err(unusable)?;
             for change in settle(&entry.receipt, &packages, router, context, progress).0 {
                 exports::lines(&change)
@@ -468,6 +534,67 @@ fn unresolved(journal: &Journal) -> Result<Vec<(String, Entry)>, StoreError> {
         .collect())
 }
 
+fn own() -> Authority {
+    Authority::Scud {
+        revision: VERSION.to_owned(),
+    }
+}
+
+/// Records what a look at the packages showed.
+fn conclude(receipt: &mut Receipt, outcome: Outcome) -> Result<(), HistoryError> {
+    let at = outcome.observed_at.clone();
+    let end = match outcome.state {
+        OutcomeState::NeedsRepair => TransactionState::RepairRequired,
+        _ => TransactionState::Finalized,
+    };
+    receipt.outcome = Some(outcome);
+    receipt.advance(TransactionState::Reconciled, at.clone(), own())?;
+    receipt.advance(end, at, own())
+}
+
+/// The operation that carried out this request in this environment. A request that was about
+/// something else, or about a generation that is gone, is no answer.
+fn earlier(
+    journal: &Journal,
+    id: &RequestId,
+    target: &TargetIdentity,
+    asked: &Request,
+) -> Result<Option<Receipt>, Cause> {
+    let entries = journal.entries().map_err(|error| journal_cause(&error))?;
+    let mut receipts = entries.into_iter().map(|entry| entry.receipt);
+    let found = receipts.find(|receipt| {
+        receipt.request_id() == Some(id)
+            && receipt.plan.target.environment_id == target.environment_id
+    });
+    let Some(receipt) = found else {
+        return Ok(None);
+    };
+    let operation = receipt.operation_id.clone().unwrap_or_default();
+    let is_same = receipt.plan.change == asked.change
+        && receipt.plan.package == asked.package.map(ToString::to_string)
+        && receipt.requester.as_ref() == asked.requester
+        && receipt.plan.target.generation == target.generation;
+    if !is_same {
+        return Err(Cause::RequestReused {
+            request: id.clone(),
+            operation,
+        });
+    }
+    match receipt.outcome {
+        None => Err(Cause::Unresolved(operation)),
+        Some(_) => Ok(Some(receipt)),
+    }
+}
+
+/// The recorded outcome of a request that was carried out before.
+fn repeated(operation: Operation, receipt: Receipt) -> Envelope {
+    let mut envelope = finished(operation, receipt, Vec::new(), None);
+    if envelope.status == Status::Success {
+        envelope.status = Status::Unchanged;
+    }
+    envelope
+}
+
 fn reported(completion: &Completion) -> Ending {
     if completion.succeeded {
         Ending::Reported {
@@ -502,6 +629,7 @@ fn unchanged(plan: Plan, requester: Option<Requester>, now: Timestamp) -> Receip
             changes: Vec::new(),
             problems: Vec::new(),
         }),
+        events: Vec::new(),
     }
 }
 

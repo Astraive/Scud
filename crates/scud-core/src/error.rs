@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
     EnvironmentId, ExportError, HostComponent, IdentifierError, Misfit, Operation, Origin,
-    PackageName, PackageSelector, Requester, RequesterError, Scope, SelectorError, SettingsError,
-    SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
+    PackageName, PackageSelector, RequestId, Requester, RequesterError, Scope, SelectorError,
+    SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -151,6 +151,14 @@ pub enum Cause {
     },
     #[error("another Scud operation is running")]
     OperationRunning,
+    #[error(
+        "request `{request}` was operation {operation}, for something else or for an older \
+         generation of the environment; use a new request"
+    )]
+    RequestReused {
+        request: RequestId,
+        operation: String,
+    },
     #[error("there is no operation {0}")]
     UnknownOperation(String),
     /// Without its record an operation may not start.
@@ -372,6 +380,12 @@ impl Cause {
                 ("not-applied", Domain::Backend, Failed, Retry::Safe)
             }
             Self::OperationRunning => ("backend-busy", Domain::Store, Failed, Retry::Safe),
+            Self::RequestReused { .. } => (
+                "request-already-used",
+                Domain::Request,
+                Rejected,
+                Retry::Never,
+            ),
             Self::UnknownOperation(_) => {
                 ("unknown-operation", Domain::Request, Rejected, Retry::Never)
             }

@@ -1,6 +1,8 @@
 //! `scud install` and `scud remove` over the synthetic adapter: what is dispatched, what is
 //! recorded and what the user learns. The real pacman is in `tests/arch-root`.
 
+mod history;
+
 use std::{
     cell::RefCell,
     fs, thread,
@@ -133,8 +135,19 @@ fn an_unknown_effect_differs_from_none() {
 #[test]
 fn an_approved_plan_is_applied_once_and_its_result_is_observed() {
     let shell = shell(|_| {});
-    let result = shell.install();
+    let mut result = shell.install();
     assert_eq!(result["status"], "success", "{result}");
+    let receipt = result["payload"]["receipt"].clone();
+    // Two things are never the same again.
+    for event in result["payload"]["receipt"]["events"]
+        .as_array_mut()
+        .unwrap()
+    {
+        event["requestId"] = json!("random");
+        if event["authority"]["kind"] == "scud" {
+            event["authority"]["revision"] = json!("0.0.0");
+        }
+    }
     assert_eq!(result, recorded("install-receipt.json"));
     assert_eq!(
         shell.dispatched(),
@@ -151,7 +164,7 @@ fn an_approved_plan_is_applied_once_and_its_result_is_observed() {
             Capability::Inventory,
         ]
     );
-    assert_eq!(shell.history(), [result["payload"]["receipt"].clone()]);
+    assert_eq!(shell.history(), std::slice::from_ref(&receipt));
     let id = result["payload"]["receipt"]["operationId"]
         .as_str()
         .unwrap();
@@ -510,6 +523,9 @@ fn interrupted(ending: Value) -> Shell {
     let mut open: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     open["receipt"]["completion"] = Value::Null;
     open["receipt"]["outcome"] = Value::Null;
+    let events = open["receipt"]["events"].as_array_mut().unwrap();
+    events.truncate(2);
+    assert_eq!(events[1]["state"], "verified");
     fs::write(&record, open.to_string()).unwrap();
     shell.with(|e| {
         e["installed"] = e["installedAfter"].clone();
