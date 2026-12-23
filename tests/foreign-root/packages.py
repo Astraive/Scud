@@ -357,7 +357,8 @@ def reconcile(work):
     done = work.lab.user("scud reconcile --json")
     result = json.loads(done.stdout)
     print("     " + "\n     ".join(done.stderr.splitlines()))
-    return {**result, "codes": [diagnostic["code"] for diagnostic in result["diagnostics"]]}
+    codes = [diagnostic["code"] for diagnostic in result["diagnostics"]]
+    return {**result, "codes": codes, "progress": done.stderr}
 
 
 Packages.scud_reconcile = reconcile
