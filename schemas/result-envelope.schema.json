@@ -11,7 +11,8 @@
     "operation": {
       "description": "Null when the command line was too malformed to name one.",
       "enum": [
-        "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "reconcile", null
+        "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "reconcile", "sources",
+        "source-approve", "source-disable", "source-enable", null
       ]
     },
     "status": {
@@ -22,7 +23,7 @@
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/target" }]
     },
     "payload": {
-      "description": "Null when the operation failed, except for the last known inventory, the plan that counts now after a refused change, and the receipt of a change that was started."
+      "description": "Null when the operation failed, except for the last known inventory, the plan that counts now after a refused change, the receipt of a change that was started, the candidates of a request that chose none, the policy of a source that was not approved, and a refresh that only some sources completed."
     },
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
@@ -32,21 +33,21 @@
       {
         "properties": {
           "operation": { "const": "search" },
-          "target": { "$ref": "#/$defs/target" },
+          "target": { "$ref": "#/$defs/anyTarget" },
           "payload": { "$ref": "#/$defs/searchPayload" }
         }
       },
       {
         "properties": {
           "operation": { "const": "info" },
-          "target": { "$ref": "#/$defs/target" },
+          "target": { "$ref": "#/$defs/anyTarget" },
           "payload": { "$ref": "#/$defs/infoPayload" }
         }
       },
       {
         "properties": {
           "operation": { "const": "refresh" },
-          "target": { "$ref": "#/$defs/target" },
+          "target": { "$ref": "#/$defs/anyTarget" },
           "payload": { "$ref": "#/$defs/refreshPayload" }
         }
       },
@@ -76,6 +77,34 @@
       },
       {
         "properties": {
+          "operation": { "const": "install" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/pendingPlanPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "sources" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/sourcesPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "source-approve" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/sourceReviewPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "enum": ["source-disable", "source-enable"] },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/sourceSwitchPayload" }
+        }
+      },
+      {
+        "properties": {
           "operation": { "enum": ["history", "reconcile"] },
           "target": { "type": "null" },
           "payload": { "$ref": "#/$defs/historyPayload" }
@@ -94,7 +123,11 @@
           },
           { "$ref": "#/$defs/planPayload" },
           { "$ref": "#/$defs/receiptPayload" },
-          { "$ref": "#/$defs/historyPayload" }
+          { "$ref": "#/$defs/historyPayload" },
+          { "$ref": "#/$defs/pendingPlanPayload" },
+          { "$ref": "#/$defs/routingPayload" },
+          { "$ref": "#/$defs/sourceReviewPayload" },
+          { "$ref": "#/$defs/refreshPayload" }
         ]
       },
       "diagnostics": {
@@ -131,7 +164,7 @@
       "properties": {
         "severity": { "enum": ["warning", "error"] },
         "code": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
-        "domain": { "enum": ["request", "settings", "target", "policy", "capability", "backend", "store"] },
+        "domain": { "enum": ["request", "settings", "target", "policy", "capability", "backend", "source", "store"] },
         "retry": { "enum": ["never", "safe", "after-reconcile"] },
         "message": { "type": "string" }
       }
@@ -166,43 +199,367 @@
         }
       }
     },
+    "anyTarget": {
+      "description": "Null when only configured sources were asked, which belong to no environment.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/target" }]
+    },
     "searchPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["candidates", "indexes"],
+      "required": ["candidates", "total", "offset", "indexes", "sources"],
       "properties": {
-        "candidates": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/candidate", "unevaluatedProperties": false }
-        },
-        "indexes": { "$ref": "#/$defs/indexes" }
+        "candidates": { "type": "array", "items": { "$ref": "#/$defs/entry", "unevaluatedProperties": false } },
+        "total": { "description": "The number of matches, of which this is one part.", "type": "integer", "minimum": 0 },
+        "offset": { "description": "The matches before the first one shown.", "type": "integer", "minimum": 0 },
+        "indexes": { "$ref": "#/$defs/indexes" },
+        "sources": { "$ref": "#/$defs/sources" }
       }
     },
     "refreshPayload": {
-      "description": "The package lists that were fetched for an update. The native ones were not changed.",
+      "description": "The package lists that were fetched for an update, and the configured sources that were asked. The native lists were not changed.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["indexes"],
-      "properties": { "indexes": { "$ref": "#/$defs/indexes" } }
+      "required": ["indexes", "sources"],
+      "properties": { "indexes": { "$ref": "#/$defs/indexes" }, "sources": { "$ref": "#/$defs/sources" } }
     },
     "infoPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["package", "indexes"],
+      "required": ["package", "indexes", "sources"],
       "properties": {
-        "package": {
-          "description": "Null fields are unknown. Sizes are the backend's own, possibly rounded text.",
-          "$ref": "#/$defs/candidate",
-          "required": ["url", "licenses", "downloadSizeRaw", "installedSizeRaw"],
-          "properties": {
-            "url": { "type": ["string", "null"] },
-            "licenses": { "type": ["array", "null"], "items": { "type": "string" } },
-            "downloadSizeRaw": { "type": ["string", "null"] },
-            "installedSizeRaw": { "type": ["string", "null"] }
-          },
-          "unevaluatedProperties": false
+        "package": { "$ref": "#/$defs/detail", "unevaluatedProperties": false },
+        "indexes": { "$ref": "#/$defs/indexes" },
+        "sources": { "$ref": "#/$defs/sources" }
+      }
+    },
+    "entry": {
+      "description": "A candidate and its placement. Source, ecosystem, distribution, release, repository, name, version and architecture together identify it.",
+      "$ref": "#/$defs/candidate",
+      "required": [
+        "ecosystem", "distribution", "release", "applications", "cpu", "cpuFits", "artifactSha256", "environments",
+        "installed"
+      ],
+      "properties": {
+        "ecosystem": { "$ref": "#/$defs/id" },
+        "distribution": { "type": ["string", "null"] },
+        "release": { "type": ["string", "null"] },
+        "applications": {
+          "description": "The applications that the settings count it to. Such an ID names no package.",
+          "type": "array",
+          "items": { "type": "string" }
         },
-        "indexes": { "$ref": "#/$defs/indexes" }
+        "cpu": {
+          "description": "The CPU that arch stands for, in the kernel's spelling. Null when it fits every CPU or is not known.",
+          "type": ["string", "null"]
+        },
+        "cpuFits": {
+          "description": "Whether this machine has that CPU. It does not say that the package fits any environment.",
+          "type": ["boolean", "null"]
+        },
+        "artifactSha256": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }] },
+        "environments": {
+          "description": "The environments that take packages from its source.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/id" }
+        },
+        "installed": {
+          "description": "Where a package with its name is installed. Null when an environment did not say.",
+          "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/instance" } }]
+        }
+      }
+    },
+    "instance": {
+      "$ref": "#/$defs/installedPackage",
+      "required": ["environmentId"],
+      "properties": { "environmentId": { "$ref": "#/$defs/id" } },
+      "unevaluatedProperties": false
+    },
+    "detail": {
+      "description": "Null fields are unknown. Sizes are the package system's own, possibly rounded text.",
+      "$ref": "#/$defs/entry",
+      "required": ["url", "licenses", "downloadSizeRaw", "installedSizeRaw", "raw", "redistributable"],
+      "properties": {
+        "url": { "type": ["string", "null"] },
+        "licenses": {
+          "description": "What the package system displays. It permits nothing.",
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "downloadSizeRaw": { "type": ["string", "null"] },
+        "installedSizeRaw": { "type": ["string", "null"] },
+        "raw": {
+          "description": "The record that the other fields were read from.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["adapter", "format", "text"],
+              "properties": {
+                "adapter": { "$ref": "#/$defs/id" },
+                "format": { "description": "The format and its version.", "type": "string" },
+                "text": { "type": "string" }
+              }
+            }
+          ]
+        },
+        "redistributable": {
+          "description": "Always null: Scud has no verified source for the right to pass a package on.",
+          "type": "null"
+        }
+      }
+    },
+    "sources": {
+      "description": "Sources with what decides whether their candidates count.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sourceId", "ecosystem", "distribution", "release", "trust", "policyRevision", "approval", "replaced",
+          "freshness", "fetchedAt", "snapshot", "lastAttempt", "environments"
+        ],
+        "properties": {
+          "sourceId": { "$ref": "#/$defs/id" },
+          "ecosystem": { "$ref": "#/$defs/id" },
+          "distribution": { "type": ["string", "null"] },
+          "release": { "type": ["string", "null"] },
+          "trust": {
+            "description": "Native: the environment's own package manager decides. Changed: only an earlier policy was approved.",
+            "enum": ["native", "approved", "not-approved", "changed", "disabled", "excluded", "no-keys"]
+          },
+          "policyRevision": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }] },
+          "approval": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sourceApproval" }] },
+          "replaced": {
+            "description": "The last approval, if it was about another policy. It counts for nothing any more.",
+            "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sourceApproval" }]
+          },
+          "freshness": {
+            "description": "Null for a native source, whose lists have dates of their own. Retained: a later attempt failed. Expired: too old to show what there is now. Unavailable: nothing is known.",
+            "enum": ["fetched", "retained", "expired", "unavailable", null]
+          },
+          "fetchedAt": {
+            "description": "The last successful fetch. A failed attempt does not change it.",
+            "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }]
+          },
+          "snapshot": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/snapshot" }] },
+          "lastAttempt": {
+            "oneOf": [
+              { "type": "null" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["at", "failure"],
+                "properties": {
+                  "at": { "$ref": "#/$defs/time" },
+                  "failure": {
+                    "oneOf": [
+                      { "type": "null" },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["code", "message"],
+                        "properties": {
+                          "code": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
+                          "message": { "type": "string" }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "environments": { "type": "array", "items": { "$ref": "#/$defs/id" } }
+        }
+      }
+    },
+    "sourcePolicy": {
+      "description": "What an approval is about. A mirror is not part of it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sourceId", "ecosystem", "distribution", "release", "suite", "origin", "arch", "repositories", "keyringSha256"
+      ],
+      "properties": {
+        "sourceId": { "$ref": "#/$defs/id" },
+        "ecosystem": { "enum": ["apt", "rpm"] },
+        "distribution": { "type": "string" },
+        "release": { "type": "string" },
+        "suite": { "type": ["string", "null"] },
+        "origin": { "type": "string" },
+        "arch": { "type": "string" },
+        "repositories": { "type": "array", "items": { "type": "string" } },
+        "keyringSha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "sourceApproval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy", "actorUid", "approvedAt"],
+      "properties": {
+        "policy": { "$ref": "#/$defs/sourcePolicy" },
+        "actorUid": { "description": "The only user it counts for.", "type": "integer", "minimum": 0 },
+        "approvedAt": { "$ref": "#/$defs/time" }
+      }
+    },
+    "snapshot": {
+      "description": "One complete set of metadata that passed every check.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision", "policyRevision", "signedBy", "publishedAt", "validUntil", "mirror", "pages", "records", "repeated"
+      ],
+      "properties": {
+        "revision": { "description": "The SHA-256 of the signed file.", "$ref": "#/$defs/sha256" },
+        "policyRevision": { "description": "The policy that it was checked under.", "$ref": "#/$defs/sha256" },
+        "signedBy": { "description": "Fingerprints.", "type": "array", "items": { "type": "string" } },
+        "publishedAt": { "$ref": "#/$defs/time" },
+        "validUntil": {
+          "description": "Null when the metadata states no end.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }]
+        },
+        "mirror": { "type": "string" },
+        "pages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["repository", "fileName", "sha256"],
+            "properties": {
+              "repository": { "type": "string" },
+              "fileName": { "type": "string" },
+              "sha256": { "$ref": "#/$defs/sha256" }
+            }
+          }
+        },
+        "records": { "description": "The number of different packages.", "type": "integer", "minimum": 0 },
+        "repeated": { "description": "Records that only repeated another one.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "sourcesPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources"],
+      "properties": { "sources": { "$ref": "#/$defs/sources" } }
+    },
+    "sourceReviewPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["review"],
+      "properties": {
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["policy", "policyRevision", "keys", "replaces", "approved"],
+          "properties": {
+            "policy": { "$ref": "#/$defs/sourcePolicy" },
+            "policyRevision": { "description": "Names exactly what is approved.", "$ref": "#/$defs/sha256" },
+            "keys": { "description": "Fingerprints.", "type": "array", "items": { "type": "string" } },
+            "replaces": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sourceApproval" }] },
+            "approved": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "sourceSwitchPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["switch"],
+      "properties": {
+        "switch": {
+          "description": "It never changes or removes a package.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sourceId", "enabled", "blocked", "dependants", "applied"],
+          "properties": {
+            "sourceId": { "$ref": "#/$defs/id" },
+            "enabled": { "type": "boolean" },
+            "blocked": {
+              "description": "The changes that are not possible while it is disabled.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["environmentId", "changes"],
+                "properties": {
+                  "environmentId": { "$ref": "#/$defs/id" },
+                  "changes": { "type": "array", "items": { "enum": ["install", "remove", "update"] } }
+                }
+              }
+            },
+            "dependants": {
+              "description": "Installed packages that came from it. Null when an environment does not say.",
+              "oneOf": [{ "type": "null" }, { "type": "array", "items": { "$ref": "#/$defs/instance" } }]
+            },
+            "applied": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "routing": {
+      "description": "Every candidate that the request could have been about, and what became of each.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "considered"],
+      "properties": {
+        "request": { "type": "string" },
+        "considered": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry",
+            "required": ["decision"],
+            "properties": {
+              "decision": {
+                "enum": [
+                  "selected", "native-preferred", "other-repository-first", "ambiguous", "source-disabled",
+                  "source-excluded", "policy-changed", "stale-metadata", "wrong-architecture"
+                ]
+              }
+            },
+            "unevaluatedProperties": false
+          }
+        }
+      }
+    },
+    "routingPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["routing"],
+      "properties": { "routing": { "$ref": "#/$defs/routing" } }
+    },
+    "pendingPlanPayload": {
+      "description": "An installation that no package manager could work out yet. It has no plan ID, so nothing can approve it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pending", "routing"],
+      "properties": {
+        "pending": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["change", "package", "missing", "solved"],
+          "properties": {
+            "change": { "const": "install" },
+            "package": { "$ref": "#/$defs/detail", "unevaluatedProperties": false },
+            "missing": {
+              "description": "The environments that have to exist first.",
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["distribution", "release", "arch"],
+                "properties": {
+                  "distribution": { "type": ["string", "null"] },
+                  "release": { "type": ["string", "null"] },
+                  "arch": { "type": "string" }
+                }
+              }
+            },
+            "solved": { "const": false }
+          }
+        },
+        "routing": { "$ref": "#/$defs/routing" }
       }
     },
     "installedPackage": {
@@ -310,8 +667,52 @@
     "settingsPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["scope", "environment", "sources"],
+      "required": ["scope", "environment", "sources", "configuredSources", "applications", "disabledSources"],
       "properties": {
+        "configuredSources": {
+          "description": "The sources that Scud reads itself. Two with one ID are refused.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id", "ecosystem", "distribution", "release", "suite", "origin", "arch", "repositories", "mirrors",
+              "keyring", "timeoutSeconds", "maxAgeDays", "configuredBy"
+            ],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "ecosystem": { "enum": ["apt", "rpm"] },
+              "distribution": { "type": "string" },
+              "release": { "type": "string" },
+              "suite": { "type": ["string", "null"] },
+              "origin": { "type": "string" },
+              "arch": { "type": "string" },
+              "repositories": { "type": "array", "items": { "type": "string" } },
+              "mirrors": { "type": "array", "items": { "type": "string" } },
+              "keyring": { "type": "string" },
+              "timeoutSeconds": { "type": "integer", "minimum": 1 },
+              "maxAgeDays": { "type": "integer", "minimum": 1 },
+              "configuredBy": { "$ref": "#/$defs/origin" }
+            }
+          }
+        },
+        "applications": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "packages"],
+            "properties": {
+              "id": { "type": "string" },
+              "packages": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "disabledSources": {
+          "description": "The sources that the user disabled, by ID.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/origin" }
+        },
         "scope": {
           "allOf": [{ "$ref": "#/$defs/setting" }, { "$ref": "#/$defs/scopeValue" }],
           "properties": { "overridden": { "items": { "$ref": "#/$defs/scopeValue" } } }
@@ -632,8 +1033,14 @@
     "planPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["plan"],
-      "properties": { "plan": { "$ref": "#/$defs/plan" } }
+      "required": ["plan", "routing"],
+      "properties": {
+        "plan": { "$ref": "#/$defs/plan" },
+        "routing": {
+          "description": "Null when there was nothing to choose from.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/routing" }]
+        }
+      }
     },
     "receiptPayload": {
       "type": "object",

@@ -12,9 +12,13 @@ publish = false
 
 [workspace.dependencies]
 clap = { version = "4.6", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
+flate2 = "1.1"
+httpdate = "1.0"
 jsonschema = { version = "0.67", default-features = false }
+roxmltree = "0.21"
 rustix = { version = "1.1", default-features = false, features = ["process", "std", "termios"] }
 scud-adapter-pacman = { path = "adapters/pacman" }
+scud-catalog = { path = "crates/scud-catalog" }
 scud-cli = { path = "crates/scud-cli" }
 scud-core = { path = "crates/scud-core" }
 scud-store = { path = "crates/scud-store" }

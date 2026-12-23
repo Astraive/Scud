@@ -1,0 +1,251 @@
+//! Which candidate `scud install` chooses, and what it says about the others.
+
+use super::*;
+
+/// The fixture where `arch` has jq and can plan its installation, beside configured sources.
+fn planning(tables: &[String]) -> Shell {
+    let shell = Shell {
+        backend: SyntheticBackend::from_json(include_str!("../fixtures/change.json")).unwrap(),
+        ..Shell::new()
+    };
+    shell.configure(tables);
+    shell
+}
+
+/// Configures, approves and fetches sources that `key` signed.
+fn sources(shell: &Shell, key: &Key, all: &[(&str, Published)]) {
+    let tables: Vec<_> = all
+        .iter()
+        .map(|(id, published)| {
+            published.publish(&shell.mirror(id), key);
+            table(id, published, &[&shell.mirror(id)], key)
+        })
+        .collect();
+    shell.configure(&tables);
+    for (id, _) in all {
+        shell.approve(id);
+        let refreshed = shell.json(&format!("sources refresh --source {id}"));
+        assert_eq!(refreshed["status"], "success", "{refreshed}");
+    }
+}
+
+fn decisions(result: &Value) -> Vec<(String, String)> {
+    let considered = result["payload"]["routing"]["considered"].as_array();
+    let considered = considered.expect("a routing").iter();
+    considered
+        .map(|found| {
+            let text = |field: &str| found[field].as_str().unwrap().to_owned();
+            (text("sourceId"), text("decision"))
+        })
+        .collect()
+}
+
+fn pairs<const N: usize>(expected: [(&str, &str); N]) -> Vec<(String, String)> {
+    let owned = expected.map(|(id, decision)| (id.to_owned(), decision.to_owned()));
+    owned.into()
+}
+
+#[test]
+fn a_plain_name_takes_the_native_package_and_names_the_others() {
+    let (shell, key) = (planning(&[]), Key::new());
+    let alone = shell.json("install jq --dry-run");
+    assert_eq!(alone["payload"]["routing"], Value::Null);
+    let plan = alone["payload"]["plan"].clone();
+
+    // The order of the settings changes nothing.
+    let mut later = noble();
+    later.pages[0].1 = package("jq", "99-1", "");
+    let mut all = [("vendor-a", noble()), ("vendor-b", later)];
+    for _ in 0..2 {
+        sources(&shell, &key, &all);
+        let result = shell.json("install jq --dry-run");
+        assert_eq!(result["payload"]["plan"], plan);
+        let mut others = decisions(&result);
+        others.sort();
+        assert_eq!(
+            others,
+            pairs([
+                ("arch", "selected"),
+                ("vendor-a", "native-preferred"),
+                ("vendor-b", "native-preferred")
+            ])
+        );
+        all.reverse();
+    }
+    // The other output has the same root, changes and reasons.
+    let plain = shell.run("install jq --dry-run").stdout;
+    assert!(plain.starts_with("install jq in native, planned by synthetic:\n"));
+    for action in plan["actions"].as_array().unwrap() {
+        assert!(plain.contains(action["name"].as_str().unwrap()), "{plain}");
+    }
+    assert!(plain.contains(plan["id"].as_str().unwrap()));
+    assert!(
+        plain.contains(
+            "Considered vendor-b:main/jq 99-1 amd64: native packages come first; name the source"
+        ),
+        "{plain}"
+    );
+}
+
+#[test]
+fn an_explicit_source_is_never_replaced_by_the_native_one() {
+    let (shell, key) = (planning(&[]), Key::new());
+    sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let calls = shell.backend.calls().len();
+    let line = "install ubuntu-24.04:jq";
+    let pending = shell.json(&format!("{line} --dry-run"));
+    assert_eq!(pending["status"], "success");
+    assert_eq!(pending["target"], Value::Null);
+    assert_eq!(codes(&pending), ["environment-required"]);
+    assert_eq!(decisions(&pending), pairs([("ubuntu-24.04", "selected")]));
+    let preview = &pending["payload"]["pending"];
+    assert_eq!(preview["solved"], false);
+    assert_eq!(preview["package"]["versionRaw"], "1.7.1-3build1");
+    assert_eq!(preview["package"]["downloadSizeRaw"], "65538 B");
+    assert_eq!(
+        preview["missing"],
+        json!([{ "distribution": "ubuntu", "release": "24.04", "arch": "amd64" }])
+    );
+    // Without a solution there is no plan and no ID that somebody could approve.
+    assert_eq!(pending["payload"]["plan"], Value::Null);
+    let plain = shell.run(&format!("{line} --dry-run")).stdout;
+    for part in [
+        "not solved",
+        "missing: an environment of ubuntu 24.04 for amd64",
+        "which other packages it needs is unknown",
+        "Incomplete preview without a plan ID. Nothing was created or changed.",
+    ] {
+        assert!(plain.contains(part), "{part}: {plain}");
+    }
+    let id = format!("1-{}", "0".repeat(8));
+    for line in [line.to_owned(), format!("{line} --plan {id}")] {
+        let refused = shell.run(&line);
+        assert_eq!(refused.status, Status::Rejected, "{line}");
+    }
+
+    // The same CPU does not make the native environment one for it.
+    let native = shell.json("install ubuntu-24.04:jq --env native --dry-run");
+    assert_eq!(codes(&native), ["source-conflict"]);
+
+    // The same when that source has nothing, cannot be used or does not know the package.
+    let absent = shell.json("install ubuntu-24.04:ripgrep --dry-run");
+    assert_eq!(codes(&absent), ["package-not-found"]);
+    shell.json("sources disable ubuntu-24.04");
+    let disabled = shell.json("install ubuntu-24.04:jq --dry-run");
+    assert_eq!(codes(&disabled), ["no-eligible-candidate"]);
+    assert_eq!(
+        decisions(&disabled),
+        pairs([("ubuntu-24.04", "source-disabled")])
+    );
+    assert_eq!(
+        shell.backend.calls().len(),
+        calls,
+        "the native package manager was not asked"
+    );
+    assert!(!shell.settings("operations").exists());
+}
+
+#[test]
+fn every_candidate_that_is_left_out_has_its_own_reason() {
+    let (mut shell, key) = (planning(&[]), Key::new());
+    let arm = Published {
+        arch: "arm64",
+        pages: vec![("main", package("yq", "3-1", "").replace("amd64", "arm64"))],
+        ..noble()
+    };
+    let mut yq = noble();
+    yq.pages[0].1 = package("yq", "3-1", "");
+    let mut all: Vec<_> = ["changed", "disabled", "excluded", "fits", "stale"]
+        .iter()
+        .map(|id| (*id, yq.clone()))
+        .collect();
+    all.push(("wrong", arm));
+    sources(&shell, &key, &all);
+    shell.json("sources disable disabled");
+    // Eight days later, all but one source are fetched again.
+    shell.now += 8 * DAY;
+    for id in ["fits", "wrong", "changed", "excluded"] {
+        shell.json(&format!("sources refresh --source {id}"));
+    }
+    let other_key = Key::new();
+    let tables = all.iter().map(|(id, published)| {
+        let key = if *id == "changed" { &other_key } else { &key };
+        table(id, published, &[&shell.mirror(id)], key)
+    });
+    let mut tables: Vec<_> = tables.collect();
+    tables.push(
+        "[policy]\nallowed_sources = [\"arch\", \"changed\", \"disabled\", \"fits\", \"stale\", \
+         \"wrong\"]\n"
+            .to_owned(),
+    );
+    shell.configure(&tables);
+    let result = shell.json("install yq --dry-run");
+    let expected = pairs([
+        ("changed", "policy-changed"),
+        ("disabled", "source-disabled"),
+        ("excluded", "source-excluded"),
+        ("fits", "selected"),
+        ("stale", "stale-metadata"),
+        ("wrong", "wrong-architecture"),
+    ]);
+    assert_eq!(decisions(&result), expected);
+    assert_eq!(result["payload"]["pending"]["package"]["sourceId"], "fits");
+
+    // Without the one that fits, the message is about the others and not about a missing package.
+    shell.json("sources disable fits");
+    let none = shell.json("install yq");
+    assert_eq!(codes(&none), ["no-eligible-candidate"]);
+    let message = none["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("disabled:main/yq: its source is disabled")
+            && message.contains("wrong:main/yq: it is for another CPU"),
+        "{message}"
+    );
+    assert_eq!(
+        codes(&shell.json("install fits:absent")),
+        ["source-disabled"]
+    );
+}
+
+#[test]
+fn two_sources_that_fit_are_a_question_and_no_choice() {
+    let (shell, key) = (planning(&[]), Key::new());
+    let mut yq = noble();
+    yq.pages[0].1 = package("yq", "3-1", "");
+    sources(&shell, &key, &[("vendor-a", yq.clone()), ("vendor-b", yq)]);
+    let result = shell.json("install yq");
+    assert_eq!(codes(&result), ["package-ambiguous"]);
+    let message = result["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("vendor-a:main/yq, vendor-b:main/yq"),
+        "{message}"
+    );
+    assert_eq!(
+        decisions(&result),
+        pairs([("vendor-a", "ambiguous"), ("vendor-b", "ambiguous")])
+    );
+    let chosen = shell.json("install vendor-b:yq --dry-run");
+    assert_eq!(decisions(&chosen), pairs([("vendor-b", "selected")]));
+    assert!(!shell.settings("operations").exists());
+}
+
+/// Nobody knows then whether the native package would have come first.
+#[test]
+fn a_native_package_manager_without_an_answer_is_no_reason_to_go_elsewhere() {
+    let key = Key::new();
+    let mut fixture: Value = serde_json::from_str(include_str!("../fixtures/change.json")).unwrap();
+    fixture["environments"][0]["failure"] = "unavailable".into();
+    fixture["environments"][0]["capabilities"] = json!(["info", "search", "prepare"]);
+    let shell = Shell {
+        backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+        ..Shell::new()
+    };
+    sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let result = shell.json("install jq --dry-run");
+    assert_eq!(codes(&result), ["backend-unavailable"]);
+    assert_eq!(result["status"], "failed");
+    // A search still has the other half, and says which one is missing.
+    let found = shell.json("search jq");
+    assert_eq!(found["payload"]["total"], 2);
+    assert_eq!(codes(&found), ["backend-unavailable"]);
+}
