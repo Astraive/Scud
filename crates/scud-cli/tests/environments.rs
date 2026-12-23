@@ -152,7 +152,15 @@ impl Runtime for StandIn {
     fn start(&self, name: &str, shares: &[Share]) -> Result<(), EnvironmentError> {
         assert_eq!(self.held().shares[name], shares);
         self.call("start", name)?;
-        self.held().containers.get_mut(name).unwrap().1 = "running".to_owned();
+        // It takes a moment, and Podman does not start a container twice.
+        thread::sleep(Duration::from_millis(5));
+        let mut held = self.held();
+        let state = &mut held.containers.get_mut(name).unwrap().1;
+        if state == "running" {
+            let reason = "container state improper".to_owned();
+            return Err(EnvironmentError::Runtime(reason));
+        }
+        *state = "running".to_owned();
         Ok(())
     }
 
@@ -1309,6 +1317,25 @@ fn a_root_is_free_only_after_its_last_job() {
     });
     assert_eq!(state(), "exited");
     assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+/// Every one of them finds the root idle, and only one may start it.
+#[test]
+fn users_of_an_idle_root_who_come_at_once_all_get_it() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let root = shell.root("dev");
+    for _ in 0..10 {
+        thread::scope(|scope| {
+            let jobs = [(); 5]
+                .map(|()| scope.spawn(|| shell.start(&["exec", "dev", "--", "true"], false)));
+            for job in jobs {
+                let (end, _, stderr) = job.join().unwrap();
+                assert_eq!((end, stderr.as_str()), (End::Program(0), ""));
+            }
+        });
+        assert_eq!(shell.runtime.held().containers[&root].1, "exited");
+    }
 }
 
 #[test]

@@ -332,6 +332,14 @@ impl EnvironmentRegistry {
         Ok(Lease(file))
     }
 
+    /// The right to look whether a root runs and to start it, until the file is dropped. The next
+    /// one waits, and then finds a root whose start was finished and checked.
+    pub fn starting(&self, root: &str) -> Result<File, EnvironmentError> {
+        let file = self.open(&format!("{root}.start"))?;
+        file.lock().map_err(|error| self.unusable(&error))?;
+        Ok(file)
+    }
+
     /// `None` when somebody uses the root through Scud.
     pub fn unused(&self, root: &str) -> Result<Option<Unused>, EnvironmentError> {
         let file = self.open(&format!("{root}.lease"))?;
