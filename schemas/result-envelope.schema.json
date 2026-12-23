@@ -365,17 +365,7 @@
         "distribution": { "$ref": "#/$defs/id" },
         "release": { "type": "string" },
         "arch": { "type": "string" },
-        "image": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["origin", "tag", "indexDigest", "manifestDigest"],
-          "properties": {
-            "origin": { "type": "string" },
-            "tag": { "description": "What was looked up when the image was approved.", "type": "string" },
-            "indexDigest": { "$ref": "#/$defs/imageDigest" },
-            "manifestDigest": { "$ref": "#/$defs/imageDigest" }
-          }
-        },
+        "image": { "$ref": "#/$defs/image" },
         "repositories": { "$ref": "#/$defs/repositories" },
         "backend": { "$ref": "#/$defs/id" },
         "backendVersion": { "type": "string" },
@@ -487,6 +477,17 @@
             }
           }
         }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["origin", "tag", "indexDigest", "manifestDigest"],
+      "properties": {
+        "origin": { "type": "string" },
+        "tag": { "description": "What was looked up when the image was approved.", "type": "string" },
+        "indexDigest": { "$ref": "#/$defs/imageDigest" },
+        "manifestDigest": { "$ref": "#/$defs/imageDigest" }
       }
     },
     "shares": {
@@ -983,9 +984,39 @@
       "description": "Every candidate that the request could have been about, and what became of each.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["request", "considered"],
+      "required": ["request", "considered", "environments", "created"],
       "properties": {
         "request": { "type": "string" },
+        "environments": {
+          "description": "The environments of other distributions, compared with what the chosen package needs. Empty for a native one.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["environmentId", "name", "scope", "generation", "shares", "misfits"],
+            "properties": {
+              "environmentId": { "$ref": "#/$defs/id" },
+              "name": { "type": "string" },
+              "scope": { "enum": ["system", "user"] },
+              "ownerUid": { "$ref": "#/$defs/count" },
+              "generation": { "$ref": "#/$defs/generation" },
+              "shares": { "$ref": "#/$defs/shares" },
+              "misfits": {
+                "description": "Every reason against it. Only keys and access are left to somebody who names the environment.",
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "distribution", "release", "architecture", "repositories", "owner", "unfinished", "keys", "access"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "created": {
+          "description": "The environment that this command made for the package.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }]
+        },
         "considered": {
           "type": "array",
           "items": {
@@ -1019,7 +1050,7 @@
         "pending": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["change", "package", "missing", "solved"],
+          "required": ["change", "package", "missing", "proposal", "solved"],
           "properties": {
             "change": { "const": "install" },
             "package": { "$ref": "#/$defs/detail", "unevaluatedProperties": false },
@@ -1037,6 +1068,40 @@
                   "arch": { "type": "string" }
                 }
               }
+            },
+            "proposal": {
+              "description": "The environment that Scud could make. Null when it has no approved image for one. Nothing of it exists.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id", "name", "scope", "ownerUid", "distribution", "release", "arch", "image", "downloadBytes",
+                    "access", "earlier"
+                  ],
+                  "properties": {
+                    "id": { "description": "Accepts exactly this, with --new-env.", "$ref": "#/$defs/id" },
+                    "name": { "type": "string" },
+                    "scope": { "const": "user" },
+                    "ownerUid": { "$ref": "#/$defs/count" },
+                    "distribution": { "type": "string" },
+                    "release": { "type": "string" },
+                    "arch": { "type": "string" },
+                    "image": { "$ref": "#/$defs/image" },
+                    "downloadBytes": {
+                      "description": "The size of the image. Null when it is not known.",
+                      "type": ["integer", "null"],
+                      "minimum": 0
+                    },
+                    "access": { "$ref": "#/$defs/access" },
+                    "earlier": {
+                      "description": "How many environments of this release the user has made before.",
+                      "$ref": "#/$defs/count"
+                    }
+                  }
+                }
+              ]
             },
             "solved": { "const": false }
           }

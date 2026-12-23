@@ -21,6 +21,7 @@ mod inventory;
 mod placement;
 mod plan;
 mod receipt;
+mod reuse;
 mod router;
 mod runtime;
 mod selector;
@@ -67,6 +68,7 @@ pub use plan::{
     PackageChange, Plan, PlanId, PlanIdError, Policy, Proposal, SignatureVerdict, SourceTrust,
 };
 pub use receipt::{Completion, Ending, Outcome, OutcomeState, Receipt};
+pub use reuse::{EnvironmentFit, EnvironmentProposal, Misfit, ProposedEnvironment};
 pub use router::{Answer, Router};
 pub use runtime::{
     ContainerCycle, HostKind, HostReport, IdMapping, ObservedRoot, RootState, RuntimeProblem,

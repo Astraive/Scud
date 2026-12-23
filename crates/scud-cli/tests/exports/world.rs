@@ -15,9 +15,9 @@ use std::{
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, Backend, BackendFailure, BackendId, Blocker,
     BlockerCode, Capability, Completion, Digest, Effect, EntryPoints, EnvironmentRecord, Evidence,
-    Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup, Owner, PackageCandidate,
-    PackageChange, PackageDetail, PackageRequest, Plan, Proposal, SignatureVerdict, Target,
-    Userland,
+    Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup, PackageCandidate,
+    PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, SignatureVerdict,
+    Target, Userland, UserlandRepository,
 };
 use scud_store::EnvironmentRegistry;
 
@@ -48,6 +48,8 @@ pub struct World {
     pub fails: AtomicBool,
     /// It does not say who needs whom.
     pub is_silent: AtomicBool,
+    /// The digest of the keyring that every root trusts for its suite `noble`.
+    pub keys: RwLock<Option<Digest>>,
 }
 
 impl World {
@@ -62,6 +64,7 @@ impl World {
             applied: AtomicUsize::new(0),
             fails: AtomicBool::new(false),
             is_silent: AtomicBool::new(false),
+            keys: RwLock::default(),
         }
     }
 
@@ -129,15 +132,21 @@ impl Backend for World {
                 EnvironmentRecord {
                     environment_id: identity.environment_id,
                     name: identity.name,
-                    owner: Owner::User { uid: 1000 },
+                    owner: identity.owner,
                     generation: identity.generation,
                     sources: BTreeSet::from(["ubuntu".parse().unwrap()]),
                     userland: Some(Userland {
                         distribution: "ubuntu".to_owned(),
                         release: "24.04".to_owned(),
                         arch: "amd64".to_owned(),
-                        repositories: Vec::new(),
+                        repositories: vec![UserlandRepository {
+                            suites: vec!["noble".to_owned()],
+                            components: vec!["main".to_owned()],
+                            keyring_sha256: self.keys.read().unwrap().clone(),
+                        }],
                     }),
+                    state: Some(view.state),
+                    shares: view.environment.root().shares.clone(),
                 }
             })
             .collect())
@@ -151,6 +160,7 @@ impl Backend for World {
             Capability::Verify,
             Capability::Apply,
             Capability::EntryPoints,
+            Capability::Refresh,
         ]);
         if !self.is_silent.load(Relaxed) {
             all.insert(Capability::Dependents);
@@ -252,6 +262,10 @@ impl Backend for World {
             found: found.then_some(detail).into_iter().collect(),
             indexes: Vec::new(),
         })
+    }
+
+    fn refresh(&self, _: &Target, _: Progress) -> Result<Vec<PackageIndex>> {
+        Ok(Vec::new())
     }
 
     fn prepare(&self, target: &Target, change: &PackageChange, _: Progress) -> Result<Proposal> {

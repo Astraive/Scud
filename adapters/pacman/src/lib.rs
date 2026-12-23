@@ -340,6 +340,8 @@ impl Backend for PacmanBackend {
         }
         Ok(vec![EnvironmentRecord {
             userland: None,
+            state: None,
+            shares: Vec::new(),
             environment_id: "native".parse().expect("a valid identifier"),
             name: "Native packages".to_owned(),
             owner: Owner::System,

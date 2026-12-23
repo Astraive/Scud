@@ -335,7 +335,7 @@ fn with_guests(key: &Key, guests: &[&str], sha256: &Digest) -> Shell {
     let jq = json!({ "name": "jq", "versionRaw": version, "arch": "amd64", "reason": "explicit" });
     let mut guest = fixture["environments"][0].clone();
     let more = json!({
-        "name": "Lab", "scope": "user", "ownerUid": 1000, "sources": ["ubuntu"],
+        "name": "Lab", "scope": "user", "ownerUid": 0, "sources": ["ubuntu"],
         "userland": {
             "distribution": "ubuntu", "release": "24.04", "arch": "amd64",
             "repositories": [{

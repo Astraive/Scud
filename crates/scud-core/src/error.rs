@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
-    EnvironmentId, ExportError, HostComponent, IdentifierError, Operation, Origin, PackageName,
-    PackageSelector, Requester, RequesterError, Scope, SelectorError, SettingsError, SourceFailure,
-    SourceId, SourceProblem, Status, TargetIdentity,
+    EnvironmentId, ExportError, HostComponent, IdentifierError, Misfit, Operation, Origin,
+    PackageName, PackageSelector, Requester, RequesterError, Scope, SelectorError, SettingsError,
+    SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -117,6 +117,13 @@ pub enum Cause {
         package: String,
         component: HostComponent,
     },
+    #[error("environment `{environment}` is no place for this package: {}", reasons(.misfits))]
+    EnvironmentUnfit {
+        environment: EnvironmentId,
+        misfits: Vec<Misfit>,
+    },
+    #[error("this is not what Scud would create now; look at the proposal again: {0}")]
+    StaleProposal(String),
     #[error("more than one package fits: {}; name one of them", .0.join(", "))]
     AmbiguousPackage(Vec<String>),
     #[error("backend `{backend}` does not support `{capability}` for this request")]
@@ -179,6 +186,11 @@ fn messages(blockers: &[Blocker]) -> String {
         .map(|blocker| blocker.message.as_str())
         .collect();
     messages.join("; ")
+}
+
+fn reasons(misfits: &[Misfit]) -> String {
+    let reasons: Vec<_> = misfits.iter().map(Misfit::to_string).collect();
+    reasons.join(", ")
 }
 
 fn join(ids: &[EnvironmentId]) -> String {
@@ -305,6 +317,10 @@ impl Cause {
                 ("package-not-found", Domain::Request, Rejected, Retry::Never)
             }
             Self::HostOnly { .. } => ("host-only", Domain::Capability, Rejected, Retry::Never),
+            Self::EnvironmentUnfit { .. } => {
+                ("environment-unfit", Domain::Target, Rejected, Retry::Never)
+            }
+            Self::StaleProposal(_) => ("stale-proposal", Domain::Target, Rejected, Retry::Never),
             Self::AmbiguousPackage(_) => {
                 ("package-ambiguous", Domain::Request, Rejected, Retry::Never)
             }
