@@ -1,29 +1,17 @@
-for t in 44 45 46 latest; do echo "== $t $(skopeo inspect --raw docker://quay.io/fedora/fedora:$t | sha256sum)"; skopeo inspect --raw docker://quay.io/fedora/fedora:$t | jq -c '.manifests[]|[.platform.architecture,.digest]'; done
-F=quay.io/fedora/fedora:45
-podman run -d --name f $F sleep infinity
-f() { echo; echo "\$ $*"; podman exec f sh -c "$*" 2>&1 | head -${N:-60}; }
-f 'cat /etc/os-release; env; rpm --version; dnf --version; dnf5 --version; ls -l /usr/bin/dnf* /usr/bin/microdnf /usr/bin/yum; which perl python3 setpriv gpg sha256sum grep tr sed find ps; rpm -qa | wc -l; ls /usr/lib/sysimage/rpm /var/lib/dnf /usr/lib/sysimage/libdnf5'
-f 'ls -la /etc/yum.repos.d /etc/dnf /etc/dnf/*; cat /etc/yum.repos.d/*.repo; cat /etc/dnf/dnf.conf; ls -l /etc/pki/rpm-gpg | head; dnf5 --dump-main-config | head -150'
-N=200 f 'dnf5 --dump-main-config --dump-repo-config=fedora | grep -i "gpg\|metalink\|baseurl\|cache\|vars\|repos\|plugin\|weak\|excl\|varsdir\|installroot"; dnf5 --dump-variables'
-f 'dnf5 repo list; dnf5 repo list --json; dnf5 repo info --all --json | head -40'
-f 'dnf5 makecache --refresh; echo $?; dnf5 repo info --json fedora updates; ls -R /var/cache/libdnf5 | head -40'
-f 'dnf5 repoquery --querytags'
-f 'dnf5 -q repoquery --qf "%{name}|%{epoch}|%{version}|%{release}|%{arch}|%{repoid}|%{downloadsize}|%{installsize}|%{license}|%{url}|%{summary}|%{full_nevra}|%{location}|%{remote_location}\n" jq oniguruma'
-f 'dnf5 --assumeno install jq; echo "exit $?"'
-f 'dnf5 --assumeno --json install jq; echo "exit $?"'
-f 'dnf5 -y install --store=/tmp/s jq; echo "exit $?"; ls -lR /tmp/s; cat /tmp/s/transaction.json'
-f 'rpmkeys --checksig -v /tmp/s/packages/*.rpm; rpmkeys --list; rpm -qa gpg-pubkey*; rpm -qa --qf "%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}|%{INSTALLTIME}|%{RSAHEADER:pgpsig}|%{SIGPGP:pgpsig}|%{OPENPGP}\n" | head -4'
-f 'dnf5 repoquery --installed --qf "%{full_nevra}|%{reason}|%{from_repo}\n" | head -5; dnf5 repoquery --userinstalled | head'
-f 'cd /tmp; dnf5 -y replay /tmp/s; echo "exit $?"; dnf5 history list; dnf5 history info last; dnf5 history info last --json'
-f 'jq --version; rpm -q jq; dnf5 --assumeno remove oniguruma; echo "exit $?"; dnf5 --assumeno remove --no-autoremove jq; echo "exit $?"; dnf5 -y remove --store=/tmp/r --no-autoremove oniguruma; cat /tmp/r/transaction.json'
-f 'dnf5 --assumeno remove dnf5; echo "exit $?"; dnf5 --assumeno install nosuchthing; echo "exit $?"'
-f 'dnf5 --assumeno upgrade | head -70; echo "exit $?"; dnf5 -y upgrade --store=/tmp/u >/dev/null 2>&1; head -c 1500 /tmp/u/transaction.json; ls /tmp/u/packages | head'
-f 'dnf5 install --help; dnf5 replay --help'
-f 'dnf5 --assumeno install nano vim-enhanced | tail -50; dnf5 --assumeno install vim-default-editor --allowerasing| tail -40; dnf5 repoquery --providers-of=obsoletes 2>&1 | head -3'
-K=docker.io/kalilinux/kali-rolling:latest
-podman run -d --name f2 $K sleep infinity
+K=docker.io/library/debian:trixie-20261218
+podman run -d --name f2 $K sleep infinity >/dev/null 2>&1
 k() { echo; echo "\$ $*"; podman exec f2 sh -c "$*" 2>&1 | head -${N:-60}; }
-k 'sqv --version; sqv --help; ls -l /usr/share/keyrings /etc/apt/trusted.gpg.d; apt-get update -qq; L=/var/lib/apt/lists/http.kali.org_kali_dists_kali-rolling_InRelease; sqv --keyring /usr/share/keyrings/kali-archive-keyring.gpg --cleartext --output /tmp/o $L; echo $?; head -20 /tmp/o; sqv --keyring /usr/share/keyrings/debian-archive-keyring.gpg --cleartext --output /tmp/o2 $L; echo $?; sqv --verbose --keyring /usr/share/keyrings/kali-archive-keyring.gpg --cleartext --output /tmp/o $L'
-k 'apt-get install -y -qq jq libjq-dev >/dev/null 2>&1; apt-mark hold libjq1; V=$(dpkg-query -W -f "\${Version}" libjq1); cd /tmp; mkdir -p x/DEBIAN; printf "Package: needs\nVersion: 1\nArchitecture: all\nMaintainer: x\nDescription: x\nDepends: libjq1 (>= 99)\n" > x/DEBIAN/control; dpkg-deb -b x needs.deb >/dev/null; apt-get -s -q install ./needs.deb; echo "exit $?"; apt-get -s -q remove libjq1; echo "exit $?"; apt-get -s -q install libjq1=1.7.1-6; echo "exit $?"; apt-get -s -q upgrade --with-new-pkgs; echo "exit $?"'
-k 'cat /var/log/apt/history.log; curl --version | head -1; dpkg --version | head -2'
-for u in http://http.kali.org/kali/dists/ http://old.kali.org/ http://archive.kali.org/ http://snapshot.kali.org/ http://archive-4.kali.org/kali/dists/ http://http.kali.org/kali/dists/kali-last-snapshot/InRelease http://snapshot.debian.org/archive/debian/20261218T000000Z/dists/trixie/InRelease http://http.kali.org/kali/dists/kali-rolling/main/binary-amd64/by-hash/SHA256/; do echo; echo "== $u"; curl -sSL -m 20 -w '%{http_code} %{url_effective}\n' $u | head -c 1500; done
+k 'apt-get update -qq; L=/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_InRelease; G=/usr/share/keyrings/debian-archive-keyring.pgp; sqv --keyring $G --cleartext --output /dev/stdout $L | head -3; echo ==; sqv --keyring $G --cleartext --output /dev/null $L; echo "code $?"; echo ==; x=$(sqv --keyring $G --cleartext --output /dev/stderr $L 2>&1 >/dev/null); echo "code $?"; printf "%s\n" "$x" | head -3;  sqv --keyring /usr/share/keyrings/debian-archive-bookworm-stable.pgp --cleartext --output /dev/null $L; echo "code $?"; sed "s/^Suite: .*/Suite: other/" $L > /tmp/bad; sqv --keyring $G --cleartext --output /dev/stdout /tmp/bad | head -3; ls -l /tmp'
+F=quay.io/fedora/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0
+podman run -d --name f $F sleep infinity >/dev/null 2>&1
+f() { echo; echo "\$ $*"; podman exec f sh -c "$*" 2>&1 | head -${N:-60}; }
+f 'rpm --eval "%_pkgverify_level %_pkgverify_flags %_dbpath %_keyring"; dnf5 makecache -q; find /var/cache/libdnf5 -type f | head -20; cat /var/cache/libdnf5/*/repodata/repomd.xml | head -12; ls -la /var/cache/libdnf5/*; cat /var/cache/libdnf5/*/metalink.xml | head -30; which zstd zstdcat python3 perl'
+f 'cat /usr/share/dnf5/repos.d/*.repo; ls -la /usr/share/dnf5 /usr/share/dnf5/*; rpm -V fedora-repos; rpm -qf /usr/share/dnf5/repos.d/fedora.repo; ls -l /usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64; sha256sum /usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64'
+f 'cd /tmp; mkdir s; dnf5 -q -y install --store=/tmp/s jq; dnf5 -y --setopt=localpkg_gpgcheck=1 --setopt=keepcache=0 replay /tmp/s; echo "exit $?"; dnf5 -q -y remove --no-autoremove jq'
+f 'cd /tmp; F=s/packages/oniguruma*.rpm; ls -l $F; printf X | dd of=$(ls $F) bs=1 seek=150000 conv=notrunc 2>/dev/null; rpmkeys --checksig -v $F; echo "exit $?"; dnf5 -y --setopt=localpkg_gpgcheck=1 replay /tmp/s; echo "exit $?"; rpm -q jq oniguruma; dnf5 history list | head -4'
+f 'rpm --help | grep -i "replacepkgs\|define" ; cd /tmp; dnf5 -y install -q rpm-build >/dev/null 2>&1; rpm -q rpm-build; mkdir -p b; for v in 1 2; do printf "Name: scud-old\nVersion: $v\nRelease: 1\nEpoch: $((v-1))\nSummary: x\nLicense: MIT\nBuildArch: noarch\n%%description\nx\n%%files\n" > b/o$v.spec; rpmbuild -bb --define "_topdir /tmp/b" b/o$v.spec >/dev/null 2>&1; done; printf "Name: scud-new\nVersion: 1\nRelease: 1\nSummary: x\nLicense: MIT\nBuildArch: noarch\nObsoletes: scud-old < 9\n%%description\nx\n%%files\n" > b/n.spec; rpmbuild -bb --define "_topdir /tmp/b" b/n.spec | tail -3; find b -name "*.rpm"; rpm -i --nosignature b/RPMS/noarch/scud-old-1*.rpm; echo "exit $?"; rpm -q --qf "%{NEVRA} %{EPOCHNUM} %{EVR}\n" scud-old; rpm -i b/RPMS/noarch/scud-old-2*.rpm; echo "unsigned $?"'
+f 'cd /tmp; dnf5 -y install --store=/tmp/x b/RPMS/noarch/scud-new-1*.rpm; echo "exit $?"; cat /tmp/x/transaction.json; dnf5 --assumeno install b/RPMS/noarch/scud-new-1*.rpm; dnf5 -y replay /tmp/x; echo "exit $?";  dnf5 -y --setopt=localpkg_gpgcheck=1 replay /tmp/x; echo "exit $?"; dnf5 history info last'
+f 'ls -la /usr/lib/sysimage/libdnf5 /usr/lib/sysimage/rpm /run/dnf /run/lock /run/lock/rpm 2>&1 | head -40; (flock /usr/lib/sysimage/rpm/.rpm.lock sleep 5 & sleep 1; dnf5 -y remove jq; echo "exit $?"); dnf5 repoquery --installed --duplicates; dnf5 -q mark --help | head -20'
+f 'cd /tmp; for i in 1 2 3 4 5; do dnf5 -q -y install --store=/tmp/v$i --setopt=install_weak_deps=1 vim-enhanced >/dev/null 2>&1; done; ls /tmp/v1/packages; dnf5 --cacheonly --assumeno install nano | tail -12; dnf5 -y install nano -q; echo "# mine" >> /etc/nanorc; rpm -qc nano; dnf5 -q -y remove nano; ls /etc/nanorc*; cat /var/log/dnf5.log | tail -3'
+f 'dnf5 --assumeno downgrade jq; dnf5 --assumeno install jq-1.7; dnf5 --assumeno install "jq-1.8.2-5.fc45.x86_64" ; dnf5 --version | head -1; dnf5 repoquery --duplicates 2>&1 | head -3; dnf5 --help | grep -i "comment\|cacheonly\|assume\|setopt\|no-"'
+f 'dnf5 check-upgrade; echo "exit $?"; dnf5 versionlock add bash; dnf5 versionlock list; dnf5 -y -q downgrade vim-minimal; echo "exit $?"; dnf5 --assumeno upgrade'
