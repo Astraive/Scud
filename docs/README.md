@@ -4,9 +4,12 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
-- [Command line reference](reference/command-line.md) for the read-only commands on `main`
+- [Command line reference](reference/command-line.md) for the commands on `main`
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
 - [Inventory record decision](decisions/scud-nat-004.md)
+- [Environment record decision](decisions/scud-root-001.md): IDs, names, generations and storage
+- [Container runtime decision](decisions/scud-runtime-001.md): Podman's command line, without root
+- [Root bootstrap decision](decisions/scud-root-003.md): approved images and the way to a usable root
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)
