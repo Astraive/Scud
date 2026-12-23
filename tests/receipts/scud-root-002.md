@@ -6,9 +6,9 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `366aea990864eeae02e853acbc7fe29b4159d467` |
-| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51240470484/job/158275546379) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
-| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51240470484/job/158275546225) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json), SHA-256 `ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e` |
+| Revision under test | `b066837fb2c09838927ca3ee18170c782c65cb1f` |
+| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51272856952/job/158381592860) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
+| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51272856952/job/158381592520) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json), SHA-256 `ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e` |
 | Image | `docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`, linux/amd64. The container only runs `sleep` and `cat`. |
 | Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
 
@@ -21,7 +21,7 @@ Repeat with [run_host.py](../foreign-root/run_host.py) and [run_vm.py](../foreig
 | ROOT-002 | The probe names version, rootless mode, namespaces and storage. | All of them equal what `podman info`, `podman unshare` and `stat` say, on both machines: [lifecycle.py](../foreign-root/lifecycle.py), `doctor` |
 | ROOT-002 | An unsupported host gets structured reasons. | One code for each of nine missing prerequisites, and one each for bytes and files: [replies.rs](../../runtimes/oci-podman/tests/replies.rs), `every_missing_prerequisite_has_its_own_code` and `few_inodes_block_a_store_with_many_bytes` |
 | ROOT-002 | A guest of the QEMU emulator is labelled as one. | The Arch VM reports `virtual-machine` with `kvm`. Booted again without KVM it reports `virtual-machine` with `qemu`. |
-| RUNTIME-001 | The interface has version and feature bounds. | Podman 4.9 and 6.2. The command line and an API service started for one question gave the same version, rootless mode and storage. The API's socket did not listen by itself on either machine. |
+| RUNTIME-001 | The interface has version and feature bounds. | Podman 4.9 and 6.2. The command line and an API service started for two questions gave the same version, rootless mode and storage, and the same ID, digests and platform for the approved image. The API's socket did not listen by itself on either machine. |
 | RUNTIME-001 | An unknown revision is unqualified. | 5.8.0, 6.3.0, 6.2.0-rc1 and others: [replies.rs](../../runtimes/oci-podman/tests/replies.rs) and `only_tested_releases_are_qualified` in [probe.rs](../../runtimes/oci-podman/src/probe.rs) |
 | RUNTIME-002 | Only demonstrated mappings are reported. | 65,537 user and group IDs, read in the namespace, and the same from inside a container |
 | RUNTIME-002 | Without the prerequisite: unavailable, without elevated retry. | A user without subordinate IDs got `id-mapping-too-small` and the one ID that there is. `strace` saw every program that started; none was `sudo`, `su`, `pkexec`, `newuidmap` or similar. The kernel's settings were unchanged. |

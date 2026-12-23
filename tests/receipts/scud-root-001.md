@@ -6,10 +6,10 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `366aea990864eeae02e853acbc7fe29b4159d467` |
+| Revision under test | `b066837fb2c09838927ca3ee18170c782c65cb1f` |
 | Fixture run | [Rust workspace, job 158275408316](https://github.com/Astraive/Scud/actions/runs/51240470474/job/158275408316): every test passed |
-| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51240470484/job/158275546379) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
-| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51240470484/job/158275546225) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json), SHA-256 `ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e` |
+| Runner | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/51272856952/job/158381592860) with crun 1.14.1, overlay on ext4, on GitHub's `ubuntu-24.04` machine, itself a Microsoft virtual machine |
+| Arch VM | [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/51272856952/job/158381592520) with crun 1.31, overlay on Btrfs, Linux 7.3.8.arch1-1, in a **KVM guest** on such a runner, from the image and package snapshot of [target.json](../proof/target.json), SHA-256 `ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e` |
 | Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
 
 [environments.rs](../../crates/scud-store/tests/environments.rs) tests the record alone, on synthetic roots and without a runtime. [environments.rs](../../crates/scud-cli/tests/environments.rs) runs the command line over a stand-in for the runtime. [lifecycle.py](../foreign-root/lifecycle.py) compares the real `scud` with the real Podman, on the runner and in the VM.
