@@ -582,11 +582,14 @@ fn readers_see_one_complete_generation_whenever_the_writer_dies() {
                 scope.spawn(|| {
                     let mut last = before;
                     let started = Instant::now();
-                    while started.elapsed() < Duration::from_millis(150 + round) {
+                    // The writer dies at another point of its work in every round.
+                    while last.0 < before.0 + 5 {
                         let now = complete(alice.read().unwrap());
                         assert!(now >= last, "a reader went back in time");
                         last = now;
+                        assert!(started.elapsed() < Duration::from_secs(60), "no progress");
                     }
+                    thread::sleep(Duration::from_micros(137 * round));
                 });
             }
         });
