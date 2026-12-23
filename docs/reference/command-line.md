@@ -98,11 +98,11 @@ The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and
 
 `scud install <name>` takes the native package if there is one, and the plan lists the other candidates with the reason for each. `ubuntu-24.04:jq` means exactly that source, and never falls back to another. If nothing native has the name, one source that fits is chosen, and two are a question.
 
-A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`. The environment prefers the corrections of its release. If a chosen package needs exactly an older library, the plan is blocked with `unsatisfied-dependency`: configure the suite with the corrections, such as `noble-updates`, as a source of its own and choose from that.
+A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. One that needs repair is never taken. One that can reach your directories, or that trusts other keys than the source, is only taken if you name it. The result lists every environment with the reasons against it. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`. The environment prefers the corrections of its release. If a chosen package needs exactly an older library, the plan is blocked with `unsatisfied-dependency`: configure the suite with the corrections, such as `noble-updates`, as a source of its own and choose from that.
 
 A package that changes the kernel, drivers, firmware or the boot loader is no candidate for an environment, because every root uses those of the host. Scud knows the [names](../../crates/scud-core/src/placement.rs) that the distributions give to such packages, and refuses them before it starts or solves anything.
 
-Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
+Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest. If Scud has an approved image for it, the answer also has a proposal: the name, the image and its size, and what the environment could reach. On a terminal Scud asks. Otherwise `--new-env <ID>` makes exactly that environment, fetches its package lists and shows the plan of the package, which needs its own approval. Accepting it twice makes one environment. [How this is decided](../decisions/scud-cat-001.md#a-new-environment).
 
 The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scud/sources` (`~/.local/share` by default).
 
@@ -340,6 +340,8 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
 | `stale-plan` | The approved plan is not the current one. The message names what changed, and the payload has the current plan. |
+| `environment-unfit` | The named environment is the wrong place for the package, or needs repair. The message has every reason. |
+| `stale-proposal` | This is not the environment that Scud would make now. Look at the proposal again. |
 | `host-only` | The package is a kernel, a driver, firmware or a part of the boot process. Those belong to the host. |
 | `plan-blocked` | Something in the plan has to be settled first. |
 | `not-approved` | The answer was no, or nobody could be asked. |

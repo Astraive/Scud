@@ -75,6 +75,9 @@ def pins():
                        f"its entry for {platform['arch']} is the approved one")
                 manifest = raw(f"{image['origin']}@{platform['manifestDigest']}")
                 expect(digest(manifest) == platform["manifestDigest"], "and so is what that leads to")
+                size = sum(layer["size"] for layer in json.loads(manifest)["layers"])
+                print(f"     its layers have {size} bytes")
+                expect(platform.get("downloadBytes") in (None, size), "a proposal states no other size")
                 if platform["arch"] != "x86_64":
                     unbuilt(image, platform)
             now = digest(raw(f"{image['origin']}:{image['tag']}"))

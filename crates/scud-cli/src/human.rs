@@ -9,7 +9,7 @@ use scud_core::{
     Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
 };
 
-use crate::{exports, intents};
+use crate::{exports, intents, placement};
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
 /// from a backend can neither drive the terminal nor reorder a line.
@@ -143,9 +143,16 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
                     .to_owned(),
             );
             lines.extend(routing_lines(routing));
+            lines.extend(pending.proposal.iter().flat_map(placement::proposal_lines));
             lines.push(
                 "Incomplete preview without a plan ID. Nothing was created or changed.".to_owned(),
             );
+            if let Some(proposal) = &pending.proposal {
+                lines.push(format!(
+                    "To make exactly that environment: scud install '{}' --new-env {}",
+                    routing.request, proposal.id
+                ));
+            }
             lines
         }
         Some(Payload::Routing { routing }) => routing_lines(routing),
@@ -445,7 +452,9 @@ fn routing_lines(routing: &Routing) -> Vec<String> {
             decision(considered.decision)
         )
     });
-    considered.collect()
+    considered
+        .chain(placement::fit_lines(&routing.environments))
+        .collect()
 }
 
 pub fn decision(decision: Decision) -> &'static str {

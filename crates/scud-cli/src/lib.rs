@@ -35,6 +35,7 @@ mod environments;
 mod exports;
 mod human;
 mod intents;
+mod placement;
 mod sources;
 
 pub use environments::Foreign;
@@ -113,6 +114,9 @@ enum Command {
         /// The name of that command.
         #[arg(long = "as", value_name = "NAME", requires = "export")]
         name: Option<String>,
+        /// Make the environment with this proposal first. An installation that needs one shows it.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["dry_run", "plan", "environment"])]
+        new_env: Option<String>,
         #[command(flatten)]
         options: ChangeOptions,
     },
@@ -534,16 +538,25 @@ fn execute(
             requester,
             export,
             name,
+            new_env,
             options,
         } => {
             let operation = Operation::Install;
             let selector = selector(package, operation)?;
             let requester = asked_by(requester, operation)?;
+            let accepted = new_env.as_ref().map(|id| id.parse()).transpose();
+            let accepted =
+                accepted.map_err(|error| Error::new(Cause::Identifier(error), Some(operation)))?;
             let settings = settings(operation)?;
             let json = arguments.json;
-            let mut envelope = catalog::install(
-                &selector, &requester, options, &settings, json, context, progress,
-            )?;
+            let request = catalog::Installation {
+                selector: &selector,
+                requester: &requester,
+                options,
+                accepted: accepted.as_ref(),
+                json,
+            };
+            let mut envelope = catalog::install(&request, &settings, context, progress)?;
             if *export && matches!(envelope.payload, Some(Payload::Plan { .. })) {
                 progress("The plan is about packages only. Pass `--export` again to apply it.");
             }
