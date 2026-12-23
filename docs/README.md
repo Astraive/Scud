@@ -17,5 +17,8 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 - [Root use decision](decisions/scud-root-004.md): how programs run in a root, and when it may be stopped or removed
 - [Environment package decision](decisions/scud-root-005.md): how Scud plans and applies a change with APT
 - [Export decision](decisions/scud-exp-001.md): who asked for a package, and how the host starts programs of an environment
+- [Debian decision](decisions/scud-debian-001.md), [Kali decision](decisions/scud-rolling-001.md): which release, which archive, and until when
+- [Fedora decision](decisions/scud-rpm-001.md): how Scud plans and applies a change with DNF and RPM
+- [Access decision](decisions/scud-grant-001.md): what an environment can reach of the machine, and which packages belong to the host
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)

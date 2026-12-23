@@ -6,7 +6,7 @@ mod exports;
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     panic,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -19,7 +19,7 @@ use exports::world::World;
 use scud_cli::{Context, End, Foreign, Places, run};
 use scud_core::{
     Backend, BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner,
-    RuntimeProblem, RuntimeReport, Status, StorageReport,
+    RuntimeProblem, RuntimeReport, Share, Status, StorageReport,
 };
 use scud_runtime::{ApprovedImages, Container, Finished, Program, Runtime, Streams};
 use scud_store::EnvironmentRegistry;
@@ -38,6 +38,8 @@ struct Held {
     /// Containers with their owner and state.
     containers: BTreeMap<String, (String, String)>,
     volumes: BTreeMap<String, String>,
+    /// What each container sees of the user.
+    shares: BTreeMap<String, Vec<Share>>,
     /// The call that fails, or stops the whole command.
     fails_at: Option<&'static str>,
     dies_at: Option<&'static str>,
@@ -134,6 +136,8 @@ impl Runtime for StandIn {
             if let Some(home) = container.home {
                 held.volumes.insert(home.to_owned(), owner.clone());
             }
+            let shares = container.shares.to_vec();
+            held.shares.insert(container.name.to_owned(), shares);
             let created = (owner, "created".to_owned());
             assert_eq!(
                 held.containers.insert(container.name.to_owned(), created),
@@ -145,7 +149,8 @@ impl Runtime for StandIn {
         Ok("c0ffee".to_owned())
     }
 
-    fn start(&self, name: &str) -> Result<(), EnvironmentError> {
+    fn start(&self, name: &str, shares: &[Share]) -> Result<(), EnvironmentError> {
+        assert_eq!(self.held().shares[name], shares);
         self.call("start", name)?;
         self.held().containers.get_mut(name).unwrap().1 = "running".to_owned();
         Ok(())
@@ -250,6 +255,22 @@ impl Runtime for StandIn {
         Ok(self.held().programs.clone())
     }
 
+    /// All of this machine. Only those of the job have its mark.
+    fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>, EnvironmentError> {
+        self.call("find", name)?;
+        let has = |id: u32| {
+            let variables = fs::read(format!("/proc/{id}/environ")).unwrap_or_default();
+            let mut variables = variables.split(|&byte| byte == 0);
+            variables.any(|one| one == variable.as_bytes())
+        };
+        let entries = fs::read_dir("/proc").unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name());
+        Ok(names
+            .filter_map(|name| name.to_str()?.parse().ok())
+            .map(|id| (id, has(id)))
+            .collect())
+    }
+
     fn state(&self, name: &str) -> Result<String, EnvironmentError> {
         self.call("state", name)?;
         let held = self.held();
@@ -310,6 +331,7 @@ struct Shell {
     /// What the user answers when asked. Without one nobody can be asked.
     answer: Option<bool>,
     asked: Mutex<String>,
+    uid: u32,
 }
 
 impl Shell {
@@ -321,6 +343,7 @@ impl Shell {
             world: None,
             answer: None,
             asked: Mutex::default(),
+            uid: 1000,
         }
     }
 
@@ -363,8 +386,10 @@ impl Shell {
             foreign: Some(Foreign {
                 runtime: &self.runtime,
                 images: &self.images,
-                uid: 1000,
+                uid: self.uid,
                 user_records: self.path("user"),
+                home: Some(self.path("home")),
+                session: None,
                 system_records: self.path("system"),
                 user_operations: self.path("user-operations"),
                 input_is_terminal: terminal,
@@ -642,7 +667,27 @@ fn each_architecture_has_its_own_digest_and_a_tag_has_no_say() {
         let digest = &list["images"][0]["platforms"][index]["manifestDigest"];
         assert_eq!(digest, image.manifest_digest.as_str());
     }
-    assert!(images.select(&ubuntu, "24.04", "s390x").is_err());
+
+    // An architecture that nobody approved is refused for every distribution, and so is the image
+    // of one distribution under the name of another.
+    for (distribution, release) in [
+        ("ubuntu", "24.04"),
+        ("debian", "13"),
+        ("kali", "2026.4"),
+        ("fedora", "45"),
+    ] {
+        let of = |name: &str, arch| images.select(&name.parse().unwrap(), release, arch);
+        assert_eq!(
+            of(distribution, "x86_64").unwrap().distribution.to_string(),
+            distribution
+        );
+        for refused in [of(distribution, "s390x"), of("mint", "x86_64")] {
+            assert!(matches!(
+                refused,
+                Err(EnvironmentError::ImageNotApproved { .. })
+            ));
+        }
+    }
 
     // Whatever `ubuntu:24.04` leads to by now, both roots come from the approved digest: Scud
     // never sends a tag to the runtime.
@@ -846,7 +891,7 @@ fn a_root_that_runs_is_not_removed() {
     let created = shell.create("dev");
     let environment = &created["payload"]["environment"];
     let root = environment["generations"][0]["root"].as_str().unwrap();
-    shell.runtime.start(root).unwrap();
+    shell.runtime.start(root, &[]).unwrap();
     // A paused root has processes too.
     for state in ["running", "paused"] {
         shell.runtime.held().containers.get_mut(root).unwrap().1 = state.to_owned();
@@ -1315,7 +1360,7 @@ fn looking_tells_stopped_from_missing_and_starts_nothing() {
         shell.create(name);
     }
     let (active, gone) = (shell.root("active"), shell.root("gone"));
-    shell.runtime.start(&active).unwrap();
+    shell.runtime.start(&active, &[]).unwrap();
     shell.runtime.held().containers.remove(&gone);
     shell.runtime.held().calls.clear();
     let list = shell.json("list");
@@ -1347,4 +1392,81 @@ fn an_old_removal_does_not_reach_the_next_environment_of_that_name() {
     assert_eq!(shell.code(request), "stale-generation");
     assert_eq!(shell.json("inspect dev"), before);
     assert!(shell.runtime.held().containers.contains_key(&root));
+}
+
+#[test]
+fn a_project_is_shared_only_after_a_preview_and_never_replaced_by_more() {
+    let mut shell = Shell::new();
+    let home = shell.path("home");
+    fs::create_dir_all(home.join("code/app")).unwrap();
+    let home = fs::canonicalize(home).unwrap();
+    let project = home.join("code/app");
+    // Only what belongs to the user can be shared, and here that is whoever runs the tests.
+    shell.uid = fs::metadata(&project).unwrap().uid();
+    let create = "create dev --distro ubuntu --release 24.04";
+    let asked = format!("{create} --share project:ro={}", project.display());
+
+    let preview = shell.json(&asked);
+    let added: Vec<_> = preview["payload"]["access"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["added"] == true)
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(
+        added[0]["effective"],
+        format!("reads {} as /projects/app", project.display())
+    );
+    let (_, text, _) = shell.run(&asked);
+    assert!(
+        text.contains("no virtual machine") && text.contains("--yes"),
+        "{text}"
+    );
+    assert_eq!(shell.calls(), Vec::<String>::new());
+    for refused in [
+        "home",
+        "display",
+        "network",
+        &format!("project={}", home.display()),
+    ] {
+        assert_eq!(
+            shell.code(&format!("{create} --share {refused} --yes")),
+            "share-refused",
+            "{refused}"
+        );
+    }
+    assert_eq!(shell.calls(), Vec::<String>::new());
+
+    let created = shell.json(&format!("{asked} --yes"));
+    let shares = &created["payload"]["environment"]["generations"][0]["shares"];
+    assert_eq!(*shares, preview["payload"]["shares"]);
+    let given = |root: &str| shell.runtime.held().shares[root].clone();
+    let first = shell.root("dev");
+    assert_eq!(given(&first)[0].source, project.to_str().unwrap());
+    assert_eq!(
+        shell.json("inspect dev")["payload"]["access"],
+        preview["payload"]["access"]
+    );
+    // Nobody else gets a directory in it, where a program of this one could exchange it.
+    fs::create_dir(project.join("part")).unwrap();
+    let inner = format!(
+        "create second --distro ubuntu --release 24.04 --share project={}/part",
+        project.display()
+    );
+    assert_eq!(shell.code(&inner), "share-refused");
+    fs::remove_dir(project.join("part")).unwrap();
+    // A new root gets the same, and none is made if that is not there any more.
+    shell.json("rebuild dev");
+    assert_eq!(given(&shell.root("dev")), given(&first));
+    fs::remove_dir(&project).unwrap();
+    shell.calls();
+    assert_eq!(shell.code("rebuild dev"), "share-refused");
+    assert_eq!(shell.calls(), Vec::<String>::new());
+    shell.json("rebuild dev --private");
+    assert_eq!(given(&shell.root("dev")), Vec::new());
+
+    // Without a request there is nothing to agree to.
+    shell.create("other");
+    assert_eq!(given(&shell.root("other")), Vec::new());
 }

@@ -643,6 +643,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "scud-adapter-dnf"
+version = "0.0.0"
+dependencies = [
+ "scud-core",
+ "scud-runtime",
+ "scud-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "scud-adapter-pacman"
 version = "0.0.0"
 dependencies = [
@@ -687,6 +698,7 @@ dependencies = [
  "jsonschema",
  "rustix",
  "scud-adapter-apt",
+ "scud-adapter-dnf",
  "scud-adapter-pacman",
  "scud-catalog",
  "scud-core",

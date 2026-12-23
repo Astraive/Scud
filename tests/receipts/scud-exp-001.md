@@ -44,11 +44,11 @@
 | EXP-007, COEXIST-001 | Of two claims at once, one wins. | Five races of two processes: each time one `success` and one `export-name-taken`, and the command led to the winner. Both roots kept their package. Fixture: twenty more. |
 | COEXIST-002 | Nothing leads to a namesake. | As in RETAIN-003, and a copy of the removed file started nothing. |
 | CAT-006, CAT-007, DUAL-001, DUAL-002 | A plain name and one with its source lead to two places. | In the VM: `jq` was `arch:extra/jq` with both of Ubuntu's named as `native-preferred`, `ubuntu-updates:jq` was Ubuntu's alone. A disabled source, two roots that fit and a root that was gone each had their own refusal, and the host was not asked instead. No preview changed the host or the root. |
-| ROUTE-004 | Parts of the host are refused first. | `linux-image-generic` and `grub-pc`: `host-only-package`, and every root was still `stopped`. `jq` was planned. |
+| ROUTE-004 | Parts of the host are refused first. | `linux-image-generic` and `grub-pc`: `host-only-package`, which is `host-only` now, and every root was still `stopped`. `jq` was planned. |
 
 ## After the review
 
-The review found races, an ID of the system that was taken, replaced files that kept an export alive, and defaults that led to an entry that was gone. These observations are from revision `6eb99d02`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51419230530/job/158883224784) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51419230530/job/158883224340), where everything above was repeated too.
+The review found races, an ID of the system that was taken, replaced files that kept an export alive, and defaults that led to an entry that was gone. These observations are from revision `6eb99d08`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51419230530/job/158883224784) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51419230530/job/158883224340), where everything above was repeated too.
 
 | Ticket | Expected | Observed |
 | --- | --- | --- |

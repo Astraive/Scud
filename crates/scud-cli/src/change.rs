@@ -12,8 +12,8 @@ use scud_core::{
     ActionCause, Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause,
     ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error,
     ExportChange, InstalledPackage, Intent, NotAuthorized, Operation, Outcome, OutcomeState, Owner,
-    PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, Requester, Retry, Router, Scope,
-    Severity, Status, TargetIdentity, Timestamp, host_part,
+    PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, Requester, Retry, Router,
+    Severity, Status, TargetIdentity, Timestamp,
 };
 use scud_store::{Entry, Journal, Ledger, StoreError};
 
@@ -137,25 +137,6 @@ pub fn run(
     let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
     let mut until = deadline();
     let now = || Timestamp::from((context.now)());
-    // Before anything is started. The host's own package manager decides about the host.
-    if change == ChangeRequest::Install
-        && let Some(selector) = package
-        && let Some(part) = host_part(selector.name.as_str())
-    {
-        let target = router.target_of(selector, operation)?;
-        if target.owner.scope() == Scope::User {
-            return Err(Error {
-                target: Some(Box::new(target)),
-                ..Error::new(
-                    Cause::HostOnly {
-                        package: selector.name.clone(),
-                        part,
-                    },
-                    Some(operation),
-                )
-            });
-        }
-    }
     // The requests of others are a part of the plan, like everything else that stands in its way.
     let prepare = |progress: Progress| {
         let plan = router.prepare(change, package, progress)?;
@@ -332,7 +313,14 @@ pub fn run(
         entry.receipt.outcome = Some(Outcome::not_applied(&entry.receipt.plan, now()));
     } else {
         seen = router.observe(&entry.receipt.plan, progress).ok();
-        let ending = applied.as_ref().map_or(Ending::Missing, reported);
+        let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
+            // Whoever ended the package manager may also have ended the report about it.
+            Ending::Missing => match router.ending(&entry.receipt.plan, &id) {
+                Ok(Ending::Started) => Ending::Started,
+                _ => Ending::Missing,
+            },
+            ending => ending,
+        };
         let observed = seen.as_ref();
         entry.receipt.outcome = observed.map(|packages| outcome(&entry, packages, &ending, now()));
     }

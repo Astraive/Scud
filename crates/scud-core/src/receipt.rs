@@ -38,6 +38,8 @@ pub enum Ending {
     Logged { hooks: Vec<String> },
     /// The native log says that all of it ended without an error, scripts and hooks included.
     Ended,
+    /// The native log says that it began, and has no end of it.
+    Started,
     /// Nothing says that it reached its end.
     Missing,
 }
@@ -142,7 +144,7 @@ impl Outcome {
                         format!(": {}", hooks.join(", "))
                     }
                 )),
-                Ending::Missing => Some(
+                Ending::Started | Ending::Missing => Some(
                     "every package is as planned, but the transaction did not end properly, so \
                      scripts and hooks may not have run"
                         .to_owned(),
@@ -151,6 +153,13 @@ impl Outcome {
         }
         let state = if problems.is_empty() {
             OutcomeState::Succeeded
+        } else if changes.is_empty() && *ending == Ending::Started {
+            problems.push(
+                "the package manager began and was interrupted before it recorded any package, so \
+                 scripts may have run and files may be left"
+                    .to_owned(),
+            );
+            OutcomeState::NeedsRepair
         } else if changes.is_empty() {
             problems.extend(lists_note(plan));
             OutcomeState::NotApplied
