@@ -1,0 +1,64 @@
+{
+  "backend": "synthetic",
+  "environments": [
+    {
+      "environmentId": "native",
+      "name": "Lab",
+      "scope": "system",
+      "generation": 1,
+      "sources": ["arch"],
+      "capabilities": ["inventory", "info", "prepare", "verify", "apply", "reconcile"],
+      "candidates": [
+        { "name": "jq", "sourceId": "arch", "repository": "extra", "versionRaw": "1.8.1-1", "arch": "x86_64" }
+      ],
+      "installed": [
+        { "name": "glibc", "versionRaw": "2.42-1", "arch": "x86_64", "reason": "dependency" },
+        { "name": "old-jq", "versionRaw": "1.6-1", "arch": "x86_64", "reason": "explicit" }
+      ],
+      "installedAfter": [
+        { "name": "glibc", "versionRaw": "2.42-1", "arch": "x86_64", "reason": "dependency" },
+        { "name": "jq", "versionRaw": "1.8.1-1", "arch": "x86_64", "reason": "explicit" },
+        { "name": "oniguruma", "versionRaw": "6.9.10-1", "arch": "x86_64", "reason": "dependency" }
+      ],
+      "proposal": {
+        "inputs": {
+          "authority": { "configurationSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "synthetic": "1" },
+          "installed": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "packageLists": { "extra": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+        },
+        "nothingToDo": false,
+        "actions": [
+          {
+            "effect": "install", "cause": { "kind": "dependency" }, "name": "oniguruma", "arch": "x86_64",
+            "beforeVersionRaw": null, "afterVersionRaw": "6.9.10-1", "reason": "dependency",
+            "artifact": { "sourceId": "arch", "repository": "extra", "fileName": "oniguruma.pkg", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+          },
+          {
+            "effect": "install", "cause": { "kind": "requested" }, "name": "jq", "arch": "x86_64",
+            "beforeVersionRaw": null, "afterVersionRaw": "1.8.1-1", "reason": "explicit",
+            "artifact": { "sourceId": "arch", "repository": "extra", "fileName": "jq.pkg", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+          },
+          {
+            "effect": "remove", "cause": { "kind": "replaced-by", "name": "jq" }, "name": "old-jq", "arch": "x86_64",
+            "beforeVersionRaw": "1.6-1", "afterVersionRaw": null, "reason": "explicit", "artifact": null
+          }
+        ],
+        "trust": [
+          { "repository": "extra", "checks": ["PackageRequired", "PackageTrustedOnly"], "signatureRequired": true }
+        ],
+        "blockers": [],
+        "requiresRoot": true,
+        "impact": {
+          "downloadBytes": 1000, "cached": ["oniguruma"], "installedChangeRaw": "+1.20 MiB",
+          "services": null, "restartRequired": null
+        },
+        "leftovers": null
+      },
+      "evidence": [
+        { "fileName": "oniguruma.pkg", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "signature": "trusted" },
+        { "fileName": "jq.pkg", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "signature": "trusted" }
+      ],
+      "apply": "changed"
+    }
+  ]
+}
