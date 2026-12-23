@@ -287,6 +287,57 @@ def programs(lab):
     lab.text(f"podman volume rm {environment['dataVolumes'][0]}")
 
 
+def shares(lab):
+    heading("A project of the user in an environment")
+    home = lab.text("rm -rf ~/scud-lab && mkdir -p ~/scud-lab/app ~/scud-lab/data ~/.scud-keys && echo mine > ~/scud-lab/app/note "
+                    "&& echo secret > ~/.scud-keys/key && ln -s ~/.scud-keys ~/scud-lab/link && cd && pwd")
+    held = lab.held()
+    create = CREATE.format("shared")
+    for asked, reason in ((f"project={home}/scud-lab/missing", "not found"), (f"project={home}", "your whole home"),
+                          (f"project={home}/scud-lab/link", "hidden directory"), ("project=/etc", "not yours"),
+                          ("home", "keys and passwords"), ("display", "on the host"), ("devices", "on the host")):
+        refused = lab.scud(f"{create} --share {asked} --yes")
+        message = refused["diagnostics"][0]["message"]
+        expect(refused["codes"] == ["share-refused"] and reason in message and lab.held() == held, f"--share {asked}: {message}")
+    asked = f"{create} --share project={home}/scud-lab/app --share project:ro={home}/scud-lab/data"
+    print(lab.text(f"scud env {asked}"))
+    preview = lab.scud(asked)
+    added = [row["effective"] for row in preview["payload"]["access"] if row["added"]]
+    expect(added == [f"reads, changes and deletes {home}/scud-lab/app as /projects/app",
+                     f"reads {home}/scud-lab/data as /projects/data"] and lab.held() == held,
+           "the preview names both directories and nothing else, and creates nothing")
+    created = lab.scud(f"{asked} --yes")
+    environment = created["payload"]["environment"]
+    root = environment["generations"][0]["root"]
+    expect(created["status"] == "success" and environment["generations"][0]["shares"] == preview["payload"]["shares"],
+           "it is created with exactly that")
+    expect(lab.scud("inspect shared")["payload"]["access"] == preview["payload"]["access"], "and says so later")
+
+    def inside(script):
+        return lab.user(f"scud exec shared -- sh -c {shlex.quote(script)}")
+
+    expect(inside("cat /projects/app/note && echo new > /projects/app/new").stdout == "mine\n"
+           and lab.text("cat ~/scud-lab/app/new; stat -c %U ~/scud-lab/app/new; id -un").splitlines()[0] == "new",
+           "a program inside reads and writes the project, as the user")
+    expect(inside("echo x > /projects/data/x").returncode != 0 and inside("ls /projects/data").returncode == 0,
+           "what is only to be read cannot be written")
+    seen = inside(f"ls -A /projects; ls -A /home; cat {home}/.scud-keys/key {home}/scud-lab/app/note").stdout.split()
+    expect(seen == ["app", "data"], "nothing else of the user is there")
+    mounts = lab.text(f"podman inspect --format '{{{{range .Mounts}}}}{{{{.Type}}}} {{{{.Destination}}}} {{{{.RW}}}};{{{{end}}}}' {root}")
+    expect(sorted(mounts.strip(";").split(";")) == ["bind /projects/app true", "bind /projects/data false", "volume /home true"],
+           "Podman says the same")
+
+    lab.text("mv ~/scud-lab/data ~/scud-lab/away")
+    refused = lab.scud("rebuild shared")
+    expect(refused["codes"] == ["share-refused"] and lab.environment("shared")["current"] == 1,
+           "a new root needs the same directories; it gets no other in their place")
+    rebuilt = lab.scud("rebuild shared --private")
+    expect(rebuilt["status"] == "success" and inside("ls /projects").returncode != 0, "or none at all, if somebody asks")
+    lab.scud("remove shared --yes")
+    expect(lab.text("cat ~/scud-lab/app/note") == "mine", "the project stays when the environment goes")
+    lab.text(f"podman volume rm {environment['dataVolumes'][0]}; rm -r ~/scud-lab ~/.scud-keys")
+
+
 def unapproved(lab):
     heading("An image without approval")
     lab.text("podman image exists docker.io/library/ubuntu:22.04 || podman pull --quiet docker.io/library/ubuntu:22.04")
@@ -363,6 +414,7 @@ def check(lab, kind, technology):
     interfaces(lab)
     whole_life(lab)
     programs(lab)
+    shares(lab)
     unapproved(lab)
     observers(lab)
     killed(lab)
