@@ -10,7 +10,7 @@
     "schemaVersion": { "const": 1 },
     "operation": {
       "description": "Null when the command line was too malformed to name one.",
-      "enum": ["settings", "inventory", "search", null]
+      "enum": ["settings", "inventory", "search", "info", null]
     },
     "status": {
       "enum": ["success", "unchanged", "rejected", "unauthorized", "verification-failed", "partial", "failed"]
@@ -19,7 +19,7 @@
       "description": "Null when the operation has no target or failed before one was resolved.",
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/target" }]
     },
-    "payload": { "description": "Null when the operation failed." },
+    "payload": { "description": "Null when the operation failed, except for the last known inventory." },
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
   "if": { "properties": { "status": { "const": "success" } } },
@@ -34,9 +34,19 @@
       },
       {
         "properties": {
+          "operation": { "const": "info" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/infoPayload" }
+        }
+      },
+      {
+        "properties": {
           "operation": { "const": "inventory" },
           "target": { "$ref": "#/$defs/target" },
-          "payload": { "$ref": "#/$defs/inventoryPayload" }
+          "payload": {
+            "allOf": [{ "$ref": "#/$defs/inventoryPayload" }],
+            "properties": { "current": { "const": true } }
+          }
         }
       },
       {
@@ -50,7 +60,15 @@
   },
   "else": {
     "properties": {
-      "payload": { "type": "null" },
+      "payload": {
+        "oneOf": [
+          { "type": "null" },
+          {
+            "allOf": [{ "$ref": "#/$defs/inventoryPayload" }],
+            "properties": { "current": { "const": false } }
+          }
+        ]
+      },
       "diagnostics": {
         "contains": { "properties": { "severity": { "const": "error" } } }
       }
@@ -68,7 +86,11 @@
         "backend": { "$ref": "#/$defs/id" },
         "scope": { "enum": ["system", "user"] },
         "ownerUid": { "type": "integer", "minimum": 0 },
-        "generation": { "type": "integer", "minimum": 0 }
+        "generation": {
+          "description": "The backend's own count of its states. Null when it keeps none.",
+          "type": ["integer", "null"],
+          "minimum": 0
+        }
       },
       "if": { "properties": { "scope": { "const": "user" } } },
       "then": { "required": ["ownerUid"] },
@@ -81,52 +103,138 @@
       "properties": {
         "severity": { "enum": ["warning", "error"] },
         "code": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
-        "domain": { "enum": ["request", "settings", "target", "policy", "capability", "backend"] },
+        "domain": { "enum": ["request", "settings", "target", "policy", "capability", "backend", "store"] },
         "retry": { "enum": ["never", "safe", "after-reconcile"] },
         "message": { "type": "string" }
+      }
+    },
+    "time": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "candidate": {
+      "type": "object",
+      "required": ["name", "sourceId", "repository", "versionRaw", "arch", "description"],
+      "properties": {
+        "name": { "type": "string" },
+        "sourceId": { "$ref": "#/$defs/id" },
+        "repository": { "type": "string" },
+        "versionRaw": { "type": "string" },
+        "arch": { "type": "string" },
+        "description": { "type": ["string", "null"] }
+      }
+    },
+    "indexes": {
+      "description": "The local package lists that were looked through. They are never refreshed.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceId", "repository", "publishedAt"],
+        "properties": {
+          "sourceId": { "$ref": "#/$defs/id" },
+          "repository": { "type": "string" },
+          "publishedAt": {
+            "description": "Null when there is no local list, so nothing is known about this repository.",
+            "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }]
+          }
+        }
       }
     },
     "searchPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["candidates"],
+      "required": ["candidates", "indexes"],
       "properties": {
         "candidates": {
           "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["name", "sourceId", "repository", "versionRaw", "arch"],
-            "properties": {
-              "name": { "type": "string" },
-              "sourceId": { "$ref": "#/$defs/id" },
-              "repository": { "type": "string" },
-              "versionRaw": { "type": "string" },
-              "arch": { "type": "string" }
-            }
-          }
+          "items": { "$ref": "#/$defs/candidate", "unevaluatedProperties": false }
+        },
+        "indexes": { "$ref": "#/$defs/indexes" }
+      }
+    },
+    "infoPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["package", "indexes"],
+      "properties": {
+        "package": {
+          "description": "Null fields are unknown. Sizes are the backend's own, possibly rounded text.",
+          "$ref": "#/$defs/candidate",
+          "required": ["url", "licenses", "downloadSizeRaw", "installedSizeRaw"],
+          "properties": {
+            "url": { "type": ["string", "null"] },
+            "licenses": { "type": ["array", "null"], "items": { "type": "string" } },
+            "downloadSizeRaw": { "type": ["string", "null"] },
+            "installedSizeRaw": { "type": ["string", "null"] }
+          },
+          "unevaluatedProperties": false
+        },
+        "indexes": { "$ref": "#/$defs/indexes" }
+      }
+    },
+    "installedPackage": {
+      "type": "object",
+      "required": ["name", "arch", "versionRaw", "reason"],
+      "properties": {
+        "name": { "type": "string" },
+        "arch": { "type": "string" },
+        "versionRaw": { "type": "string" },
+        "reason": {
+          "description": "The native install reason. Unknown is not the same as dependency.",
+          "enum": ["explicit", "dependency", "unknown"]
         }
       }
     },
     "inventoryPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["packages"],
+      "required": ["current", "generation", "firstObservedAt", "observedAt", "packages", "changes"],
       "properties": {
+        "current": {
+          "description": "False when the backend could not be read and this is the last observation.",
+          "type": "boolean"
+        },
+        "generation": {
+          "description": "Counts the different inventories that Scud has recorded. Null when this one was not.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "firstObservedAt": { "$ref": "#/$defs/time" },
+        "observedAt": { "$ref": "#/$defs/time" },
         "packages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/installedPackage",
+            "required": ["ownership"],
+            "properties": {
+              "ownership": {
+                "description": "Unmanaged: no request made through Scud covers the package, so Scud never removes it on its own.",
+                "enum": ["unmanaged"]
+              }
+            },
+            "unevaluatedProperties": false
+          }
+        },
+        "changes": {
+          "description": "What differs from the generation before this one.",
           "type": "array",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["name", "versionRaw", "arch"],
+            "required": ["kind", "cause", "before", "after"],
             "properties": {
-              "name": { "type": "string" },
-              "versionRaw": { "type": "string" },
-              "arch": { "type": "string" }
+              "kind": { "enum": ["added", "changed", "removed"] },
+              "cause": { "enum": ["external"] },
+              "before": { "$ref": "#/$defs/changedPackage" },
+              "after": { "$ref": "#/$defs/changedPackage" }
             }
           }
         }
       }
+    },
+    "changedPackage": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/installedPackage", "unevaluatedProperties": false }
+      ]
     },
     "origin": {
       "type": "object",

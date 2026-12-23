@@ -1,0 +1,2 @@
+#!/bin/sh
+echo " .--.                  Pacman v8.0.0 - libalpm v17.0.0"

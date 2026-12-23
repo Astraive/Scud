@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Domain, EffectiveSettings, Error, InstalledPackage, Operation, PackageCandidate, Retry, Status,
-    TargetIdentity,
+    Domain, EffectiveSettings, Error, Inventory, Operation, PackageCandidate, PackageDetail,
+    PackageIndex, Retry, Status, TargetIdentity,
 };
 
 /// The version of `schemas/result-envelope.schema.json` that [`Envelope`] follows.
@@ -18,7 +18,7 @@ pub struct Envelope {
     pub status: Status,
     /// Absent when the operation has no target or failed before one was resolved.
     pub target: Option<TargetIdentity>,
-    /// Absent when the operation failed.
+    /// Absent when the operation failed, except for a last known inventory.
     pub payload: Option<Payload>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -45,8 +45,15 @@ pub enum Severity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Payload {
-    Search { candidates: Vec<PackageCandidate> },
-    Inventory { packages: Vec<InstalledPackage> },
+    Search {
+        candidates: Vec<PackageCandidate>,
+        indexes: Vec<PackageIndex>,
+    },
+    Info {
+        package: Box<PackageDetail>,
+        indexes: Vec<PackageIndex>,
+    },
+    Inventory(Box<Inventory>),
     Settings(Box<EffectiveSettings>),
 }
 

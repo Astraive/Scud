@@ -1,13 +1,14 @@
 # Scud command line
 
-This is the contract of the read-only commands on `main`. Nothing here has been released. No native adapter exists yet: the `scud` binary parses, checks and explains requests, but `search` and `list` end with `target-not-configured`. The contract is tested against a [synthetic adapter](../decisions/scud-core-001.md).
+This is the contract of the read-only commands on `main`. Nothing here has been released. On a system with pacman 7, `search`, `info` and `list` read the native packages through [pacman's command line](../decisions/scud-nat-001.md). Anywhere else they end with `target-not-configured`. Nothing can install, change or remove a package yet.
 
 ## Commands
 
 | Command | Result |
 | --- | --- |
 | `scud search <package>` | Matching packages from the sources of one environment. |
-| `scud list` | Installed packages of one environment. |
+| `scud info <package>` | Everything known about one package. |
+| `scud list` | Installed packages of one environment, and what changed. |
 | `scud settings` | The settings in effect and where each one comes from. |
 | `scud --version` | The version and source revision. It needs no settings or package database. |
 
@@ -18,7 +19,7 @@ This is the contract of the read-only commands on `main`. Nothing here has been 
 | `--settings <path>` | Read this file instead of the user settings. The system settings still apply. |
 | `--json` | Print one JSON result on standard output. |
 
-A package is written `[source:]name[version]`. The version is `=`, `>=`, `<=`, `>` or `<` followed by a version in the backend's own syntax, for example `arch:jq>=1.7`. Quote `<` and `>` in a shell.
+A package is written `[source:][repository/]name[version]`. The version is `=`, `>=`, `<=`, `>` or `<` followed by a version in the backend's own syntax, for example `arch:jq>=1.7` or `extra/jq`. Quote `<` and `>` in a shell.
 
 ## Choosing the environment
 
@@ -28,6 +29,28 @@ A package is written `[source:]name[version]`. The version is `=`, `>=`, `<=`, `
 4. If a backend does not answer, Scud reports that. It does not claim that an environment is missing or is the only one.
 
 The default is system scope, which is the native host.
+
+## Native packages
+
+The environment `native` is the host's pacman. Its only source is `arch`, which stands for every repository that `/etc/pacman.conf` enables, whoever runs it. The repository is part of each result.
+
+- **Search** matches names, provided names and descriptions, as pacman does. The name is taken literally. A match is a candidate, not a promise that it can be installed.
+- **Info** needs exactly one package. If several repositories have the name, Scud lists them and picks none. A field that pacman does not know is `unknown`; pacman prints a missing size as zero, so zero is unknown too. Sizes are pacman's rounded text.
+- **Which lists.** A repository whose `Usage` in `pacman.conf` leaves out searches is not looked through. Scud says so on standard error, leaves it out of the reported lists, and answers a request for exactly that repository with `missing-capability`.
+- **Age of the package lists.** Both commands report when each list was published. They never refresh it: that would be the first half of a partial upgrade.
+- **List** shows each package's version, architecture and native install reason. If pacman gives no reason, it is `unknown`, never `dependency`. If another program is changing packages or left pacman's lock file behind, Scud reports `backend-unavailable` instead of half a result.
+
+Without a complete installed database every one of these commands ends with `backend-unavailable`, because pacman would create an empty one. pacman prints no locale-independent format for its records, so Scud runs it in the C locale and accepts only pacman 7 and replies of the expected form.
+
+## Record of installed packages
+
+`scud list` keeps the last complete observation in `$XDG_STATE_HOME/scud/inventory/native.json` (`~/.local/state` by default). It changes nothing of pacman's.
+
+- The **generation** counts the different inventories that Scud has seen. The same packages keep their generation and only get a new date.
+- **Changes** are the differences from the generation before. Nothing is installed through Scud yet, so every change is `external`. A package that no Scud request covers is `unmanaged`, and Scud never removes it on its own.
+- If pacman cannot be read, `scud list` fails with exit code 7 and still prints the last observation, dated and marked as not current. In JSON, `current` is `false`. Without a record it prints no packages.
+- If the record cannot be used, the current packages are listed all the same, with the warning `inventory-record-unusable`.
+- A file in an older format is upgraded when it is next written. The old contents stay in `native.json.format-1`; copy them back to undo the upgrade. Scud does not write to a file of a newer format.
 
 ## Settings
 
@@ -61,11 +84,14 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `source-refused` | `policy.allowed_sources` excludes the source. |
 | `target-not-configured` | No such environment. |
 | `target-ambiguous` | More than one environment fits. |
+| `package-not-found` | None of the package lists that were looked through has the package. A list that is `missing` was not. |
+| `package-ambiguous` | More than one package fits. The message names them. |
 | `missing-capability` | The backend cannot do this in that environment. |
 | `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
 | `permission-denied` | The backend refused access. |
 | `verification-failed` | An artifact or signature did not verify. |
 | `partial-change` | Only part of a change was made. |
+| `inventory-record-unusable` | Warning: Scud's own record of installed packages could not be read or written. |
 | `unknown-backend-state` | The backend reported something Scud does not know. The outcome is uncertain. |
 
 `retry` is `never` (change the request first), `safe` (nothing was changed) or `after-reconcile` (look at the environment first).
