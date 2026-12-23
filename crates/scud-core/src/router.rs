@@ -150,6 +150,8 @@ impl<'a> Router<'a> {
             let mut lookup = bound.backend.search(target, &request, progress)?;
             check_sources(lookup.found.iter(), &request)?;
             lookup.found.sort();
+            // A package that a list has twice is one candidate.
+            lookup.found.dedup();
             Ok(lookup)
         })
     }
@@ -167,6 +169,7 @@ impl<'a> Router<'a> {
             let mut lookup = bound.backend.info(target, &request, progress)?;
             check_sources(lookup.found.iter().map(|found| &found.candidate), &request)?;
             lookup.found.sort();
+            lookup.found.dedup();
             Ok(lookup)
         })
     }
