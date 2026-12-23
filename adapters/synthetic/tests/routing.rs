@@ -56,7 +56,7 @@ fn search(
 fn prepare(backend: &SyntheticBackend) -> Result<Plan, Error> {
     let (backends, settings): ([&dyn Backend; 1], _) = ([backend], choose(None, None));
     let router = Router::new(&backends, &settings);
-    router.prepare(ChangeRequest::Install, &package("jq"), &mut |_| {})
+    router.prepare(ChangeRequest::Install, Some(&package("jq")), &mut |_| {})
 }
 
 fn apply(backend: &SyntheticBackend) -> Result<Completion, Error> {

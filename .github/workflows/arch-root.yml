@@ -7,6 +7,7 @@ name: Arch root
       - tests/arch-root/**
       - tests/proof/run_*.py
       - tests/proof/target.json
+      - tests/proof/update.json
       - Cargo.lock
       - .github/workflows/arch-root.yml
   workflow_dispatch:
