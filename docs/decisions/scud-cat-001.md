@@ -52,7 +52,13 @@ The identity is source, ecosystem, distribution, release, repository, name, vers
 3. **Without a native package, one configured source may be left.** Two that fit are a question, and Scud names both.
 4. **Every other candidate has one reason:** its source is disabled or excluded, its policy changed, its metadata is too old, or it is for another CPU. None of these is described as a missing package.
 
-No environment can install such a package yet, so step 1 and 3 end in an **incomplete preview**. It names the missing environment and the size of this one package, and says that the rest is not known. It has no plan ID, so nothing can approve it, and nothing is created.
+The chosen package goes into the environment of its release, repositories and CPU:
+
+- **The environment's own package manager installs it**, from its own signed lists. Scud asks it for exactly the chosen version in the chosen suite, and refuses the plan unless its file has the SHA-256 that the configured source lists. So both have to agree, each under its own keys.
+- **Two such environments are a question**, and `--env` answers it.
+- **No answer, another file or an unknown version ends the command.** The host is never asked instead.
+
+Without such an environment, step 1 and 3 end in an **incomplete preview**. It names the missing environment and the size of this one package, and says that the rest is not known. It has no plan ID, so nothing can approve it, and nothing is created.
 
 ## Choices
 
@@ -65,7 +71,9 @@ No environment can install such a package yet, so step 1 and 3 end in an **incom
 
 ## Limits
 
-- **No environment takes packages from a configured source yet.** When the first one does, both share the source ID, and rule one has to know that they mean the same authority.
+- **An environment has its own ID for its source.** An Ubuntu root calls it `ubuntu`, whatever the settings call the same repositories. A configured source may have that ID only if the release, the repositories and the keyring are the same. `policy.allowed_sources` has to name both.
+- **A search starts no environment.** What one that is not running has installed is `null` then.
+- **Only Ubuntu environments exist**, so nothing can be installed from an `rpm` source.
 - **Fedora cannot be a source.** It signs its packages and not `repomd.xml`, and Scud does not replace that with HTTPS alone. openSUSE signs both.
 - Only lists compressed with gzip are read. Debian, Ubuntu and openSUSE Leap have them.
 - Security updates of Ubuntu and Debian are suites of their own (`noble-updates`, `noble-security`), so each is a source of its own.

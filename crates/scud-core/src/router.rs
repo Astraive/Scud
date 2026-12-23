@@ -6,7 +6,7 @@ use std::{
 use crate::{
     AuthorizedPlan, Backend, BackendFailure, Capability, Cause, ChangeRequest, Completion,
     Component, EffectiveSettings, Ending, EnvironmentId, EnvironmentRecord, Error, Evidence,
-    InstalledPackage, Lookup, Operation, PackageCandidate, PackageChange, PackageDetail,
+    InstalledPackage, Layer, Lookup, Operation, PackageCandidate, PackageChange, PackageDetail,
     PackageIndex, PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target,
     TargetIdentity,
 };
@@ -433,7 +433,13 @@ impl<'a> Router<'a> {
         if let Some(cause) = unanswered {
             return Err(cause);
         }
-        known.retain(|bound| bound.record.owner.scope() == scope.value && serves(bound));
+        known.retain(serves);
+        let in_scope = |bound: &Bound| bound.record.owner.scope() == scope.value;
+        // Nobody chose the default scope, so it does not outweigh a source that somebody named.
+        let is_chosen = scope.origin.layer != Layer::Default;
+        if source.is_none() || is_chosen || known.iter().any(in_scope) {
+            known.retain(in_scope);
+        }
         match known.len() {
             0 => Err(Cause::NoEnvironment(scope.value)),
             1 => Ok(known.remove(0)),
