@@ -1,4 +1,8 @@
-"""Check Scud's environments with the Podman of this disposable machine: python3 tests/foreign-root/run_host.py
+"""Check Scud's environments with the Podman of this disposable machine:
+
+    python3 tests/foreign-root/run_host.py [distributions]
+
+With `distributions`, only the environments that are not Ubuntu's are checked.
 
 Needs `scud` on the PATH, rootless Podman, skopeo, strace and sudo. It creates two more users and a small disk, so run
 it only on a machine that is thrown away, such as a GitHub runner.
@@ -7,7 +11,9 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
+from distributions import check_distributions
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
 
@@ -33,15 +39,22 @@ def digest(contents):
 def unbuilt(image, platform):
     """Read the repositories of an image that cannot run here. This says nothing about a root made from it."""
     arch = next(name for name, own in ARCHITECTURES.items() if own == platform["arch"])
+    is_fedora = image["distribution"] == "fedora"
+    place = "/usr/share/dnf5/repos.d" if is_fedora else "/etc/apt/sources.list.d"
     text = shell(f"""set -e
         container=$(podman create --quiet --arch {arch} {image['origin']}@{platform['manifestDigest']} none)
-        podman cp $container:/etc/apt/sources.list.d/ubuntu.sources - | tar -xO
+        podman cp $container:{place} - | tar -xO
         podman rm $container > /dev/null
         podman image rm {image['origin']}@{platform['manifestDigest']} > /dev/null""").stdout
-    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+    lines = [line for line in text.splitlines() if line.startswith(("URIs: ", "metalink=", "enabled="))]
+    if is_fedora:
+        # Each repository says after its address whether it is used.
+        lines = [address for address, used in zip(lines, lines[1:]) if used == "enabled=1"]
+        lines = [line.replace("metalink=", "URIs: ").replace("$releasever", image["release"])
+                 .replace("$basearch", platform["arch"]) for line in lines]
     print("     " + "\n     ".join(lines))
-    found = {line.split(": ")[1] for line in lines if line.startswith("URIs: ")}
-    expect(found == {repository["uri"] for repository in platform["repositories"]},
+    found = {line.split(": ")[1].rstrip("/") for line in lines}
+    expect(found == {repository["uri"].rstrip("/") for repository in platform["repositories"]},
            f"the image for {platform['arch']} names the approved repositories")
 
 
@@ -133,6 +146,9 @@ def few_inodes(lab):
 
 def main():
     lab = Lab(shell, shell)
+    if sys.argv[1:] == ["distributions"]:
+        check_distributions(lab)
+        return
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())
     check_packages(lab)

@@ -1,0 +1,179 @@
+"""What is special about a root with DNF 5 and RPM."""
+import json
+
+from lifecycle import expect, heading
+
+# Stands in the place of dnf5 and hands everything on, except what a check wants to change.
+WRAPPER = """set -e
+mv /usr/bin/dnf5 /usr/bin/dnf5.real
+printf '%s\\n' '#!/bin/sh' 'case " $* " in' '{case}' 'esac' 'exec /usr/bin/dnf5.real "$@"' > /usr/bin/dnf5
+chmod +x /usr/bin/dnf5"""
+UNWRAP = "mv /usr/bin/dnf5.real /usr/bin/dnf5"
+CACHE = "/var/cache/libdnf5"
+
+
+def native(work, request="install jq"):
+    """What DNF itself says to people: ` jq x86_64 0:1.8.2-5.fc45 fedora 472.4 KiB`."""
+    text = work.inside(f"dnf5 --cacheonly --assumeno {request} 2> /dev/null; true")
+    print("     " + "\n     ".join(text.splitlines()))
+    rows = [line.split() for line in text.splitlines() if line.startswith(" ") and "replacing" not in line]
+    return {(row[0], row[2].removeprefix("0:")) for row in rows if len(row) > 4 and ":" in row[2]}
+
+
+def interface(work):
+    heading("fedora: the interface to DNF and RPM")
+    tools = work.environment["generations"][0]["guest"]["tools"]
+    versions = work.inside("dnf5 --version | head -1; rpm --version; ls -l /usr/bin/dnf")
+    print(versions)
+    expect(tools["dnf"].startswith("5.") and tools["dnf"] in versions and tools["rpm"] in versions,
+           f"DNF {tools['dnf']} and RPM {tools['rpm']} were recorded before anything was changed")
+    needed = work.inside("for word in '--store' '--allow-downgrade'; do dnf5 install --help | grep -c -- $word; done;"
+                         "dnf5 remove --help | grep -c -- --no-autoremove; dnf5 replay --help | grep -c transaction-path;"
+                         "dnf5 history list --help | grep -c -- --json; rpm --eval '%{_pkgverify_level}'")
+    expect(needed.split() == ["1", "1", "1", "1", "1", "all"], "it has what Scud needs of it")
+    # The same name, but none of its transactions.
+    work.inside("mv /usr/bin/dnf5 /usr/bin/dnf5.real; printf '#!/bin/sh\\necho reduced >&2; exit 2\\n' > /usr/bin/dnf5;"
+                "chmod +x /usr/bin/dnf5")
+    before = work.inside("rpm -qa | sort")
+    refused = work.scud("install jq")
+    print(refused["status"], refused["codes"], refused["progress"].strip())
+    expect(refused["status"] != "success" and refused["payload"] is None and work.inside("rpm -qa | sort") == before,
+           "a client without them is an error, and no other one is tried")
+    work.inside(UNWRAP)
+
+
+def identity(work):
+    heading("fedora: versions with an epoch")
+    found = work.scud("info vim-minimal")["payload"]["package"]
+    print(json.dumps(found, indent=2))
+    exact = work.inside("rpm -q --queryformat '%{EPOCH}:%{VERSION}-%{RELEASE}' vim-minimal")
+    listed = work.installed()["vim-minimal"]
+    expect(listed["versionRaw"] == exact and exact.startswith("2:"), f"RPM and Scud call the installed one {exact}")
+    short = exact.removeprefix("2:")
+    refused = work.scud(f"install 'vim-minimal={short}' --dry-run")
+    print(refused["codes"])
+    expect(refused["status"] != "success" and refused["payload"] is None, f"{short} without its epoch is another version")
+
+    offered = work.inside("dnf5 --quiet --cacheonly repoquery --queryformat '%{evr}\\n' vim-minimal").splitlines()
+    older = [version for version in offered if version != exact]
+    expect(older, f"there is another one, {older[:1]}")
+    receipt = work.change(f"install 'vim-minimal={older[0]}'")
+    actions = {action["name"]: action for action in receipt["plan"]["actions"]}
+    print(json.dumps(sorted(actions), indent=2))
+    expect(all((action["effect"], action["beforeVersionRaw"], action["afterVersionRaw"])
+               == ("downgrade", exact, older[0]) for action in actions.values()) and len(actions) > 1,
+           "the preview shows both versions of each package")
+    expect(work.installed()["vim-minimal"]["versionRaw"] == older[0], "RPM has the older one")
+    receipt = work.change("update")
+    expect(work.installed()["vim-minimal"]["versionRaw"] == found["versionRaw"], "an update brings the newest one back")
+    expect(work.scud("update --dry-run")["status"] == "unchanged", "and nothing is left to do")
+
+
+def checks(work):
+    heading("fedora: the check of the lists and the check of the packages")
+    plan = work.plan("install jq")
+    print(json.dumps(plan["trust"], indent=2))
+    [trust] = plan["trust"]
+    expect(trust["signatureRequired"] and "releaseSigned" not in trust and len(trust["checks"]) == 2,
+           "both are named, and only the second one is a signature")
+    lists = f"{CACHE}/fedora-[0-9a-f]*"
+    work.inside(f"cd {lists} && cp -a repodata/repomd.xml /root/ && sed -i 's/<revision>/<revision> /' repodata/repomd.xml")
+    expect(work.blocked("install jq") == {"package-lists"}, "a list that the metalink does not name offers nothing")
+    work.inside(f"cp -a /root/repomd.xml {lists}/repodata/")
+
+    # The same trusted lists and the same package, but its key is not in the approved keyring any more.
+    keyring = work.environment["generations"][0]["guest"]["keyrings"][0]["path"]
+    work.inside(f"cp --dereference {keyring} /root/key; cp --remove-destination $(ls /usr/share/pki/rpm-gpg/"
+                f"RPM-GPG-KEY-fedora-3[0-9]-primary | tail -1) {keyring}")
+    before = work.inside("rpm -qa | sort")
+    refused = work.scud(f"install jq --plan {work.plan('install jq')['id']}")
+    print(refused["codes"], refused["progress"].strip())
+    expect(refused["codes"] == ["verification-failed"] and "no signature that" in refused["progress"]
+           and work.inside("rpm -qa | sort") == before, "trusted lists do not make up for the signature of a package")
+    work.inside(f"cp /root/key {keyring}")
+
+    for path, text, reason in (("/etc/yum.repos.d/other.repo",
+                                "[other]\\nname=other\\nbaseurl=http://packages.example.invalid/\\nenabled=1\\ngpgcheck=0",
+                                "another repository"),
+                               ("/etc/dnf/repos.override.d/other.repo", "[fedora]\\npkg_gpgcheck=0",
+                                "a repository that needs no signatures any more")):
+        work.inside(f"mkdir -p $(dirname {path}); printf '{text}\\n' > {path}")
+        expect(work.blocked("install jq") == {"unapproved-source"}, f"{reason} stops everything")
+        looked = work.scud("info jq")
+        expect(looked["codes"] == ["verification-failed"], f"also a look: {looked['progress'].strip().splitlines()[0]}")
+        work.inside(f"rm {path}")
+    expect(not work.plan("install jq")["blockers"], "without them it goes on")
+
+
+def refusals(work):
+    heading("fedora: what DNF says and what RPM has")
+    before = work.inside("rpm -qa | sort")
+    plan = work.plan("install jq")
+    work.inside(WRAPPER.format(case='*" replay "*) echo Complete!; exit 0 ;;'))
+    claimed = work.scud(f"install jq --plan {plan['id']}")
+    outcome = claimed["payload"]["receipt"]["outcome"]
+    print(json.dumps({"status": claimed["status"], "codes": claimed["codes"], "outcome": outcome}, indent=2))
+    expect(claimed["status"] != "success" and outcome["state"] != "succeeded" and outcome["problems"],
+           "a DNF that reports success without a package in RPM's database does not count")
+    work.inside(UNWRAP)
+
+    # Right after Scud's last check, when it looks at the installed packages once more.
+    damage = ("for file in /var/cache/scud/*/packages/jq-*.rpm; do test -e \"$file\" && "
+              "printf X | dd of=\"$file\" bs=1 seek=150000 conv=notrunc 2> /dev/null; done ;;")
+    work.inside(WRAPPER.format(case=f'*" repoquery --installed "*) {damage}'))
+    swapped = work.scud(f"install jq --plan {work.plan('install jq')['id']}")
+    print(swapped["codes"], swapped["payload"] and swapped["payload"]["receipt"]["outcome"])
+    expect(swapped["codes"] == ["stale-plan"] and work.inside("rpm -qa | sort") == before,
+           "a file that is exchanged after the last check stops everything before RPM starts")
+    work.inside(UNWRAP)
+    expect(work.state() == "ready", "the environment stays usable")
+
+    expect("protected" in work.blocked("remove dnf5"), "DNF does not remove itself")
+    work.change("install jq")
+    needed = work.blocked("remove oniguruma")
+    expect(needed == {"required-by"}, "a removal takes nothing else along")
+    preview = work.plan("remove jq")
+    expect(preview["leftovers"]["unneeded"] == ["oniguruma"], "it says what nobody needs afterwards")
+    work.change("remove jq")
+    work.change("remove oniguruma")
+
+
+def replacement(work):
+    heading("fedora: a package that takes the place of another one")
+    # Fedora's `wget2-wget` replaces `wget`. The old one is made here, because Fedora does not have it any more.
+    work.inside("""set -e; dnf5 --quiet -y install rpm-build > /dev/null 2>&1; mkdir -p /root/build; cd /root/build
+        printf 'Name: wget\\nVersion: 1\\nRelease: 1\\nSummary: x\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nx\\n%%files\\n' > wget.spec
+        rpmbuild --quiet -bb --define '_topdir /root/build' wget.spec > /dev/null 2>&1; rpm -i --nosignature RPMS/noarch/wget-1-1.noarch.rpm""")
+    plan = work.plan("install wget2-wget")
+    gone = [action for action in plan["actions"] if action["effect"] == "remove"]
+    print(json.dumps(gone, indent=2))
+    expect([(action["name"], action["cause"]) for action in gone]
+           == [("wget", {"kind": "replaced-by", "name": "wget2-wget"})], "the preview names it and the reason")
+    work.change("install wget2-wget")
+    left = work.inside("rpm -qa --queryformat '%{NAME}\\n'").splitlines()
+    expect("wget" not in left and "wget2-wget" in left, "RPM did just that")
+
+
+def interruption(work):
+    heading("fedora: a root that stops while RPM works")
+    plan = work.plan("install vim-enhanced")
+    print(f"     {len(plan['actions'])} packages")
+    running = f"podman exec {work.root} test -e /run/dnf/rpmtransaction.lock 2> /dev/null"
+    work.lab.user(f"scud install vim-enhanced --env fedora --plan {plan['id']} > /dev/null 2>&1 & builder=$!; until {running} "
+                  f"|| ! kill -0 $builder; do :; done; kill -KILL $builder; podman kill {work.root}")
+    expect(work.state() == "updating", "nobody could say how it ended")
+    done = work.scud_reconcile()
+    [outcome] = [one["outcome"] for one in done["payload"]["operations"] if one["target"]["name"] == "fedora"]
+    print(json.dumps({"status": done["status"], "codes": done["codes"], "outcome": outcome}, indent=2))
+    expect(outcome["state"] in ("needs-repair", "not-applied"), "that is not called a success")
+    rebuilt = work.lab.scud("rebuild fedora")
+    expect(rebuilt["status"] == "success", "a rebuild gives a clean root in any case")
+    work.root = rebuilt["payload"]["environment"]["generations"][1]["root"]
+    expect("vim-enhanced" not in work.installed() and work.state() == "ready", "without the packages of the old one")
+
+
+def check_fedora(work, neighbors, round_trip):
+    interface(work)
+    round_trip(work, neighbors, lambda: native(work))
+    for step in (identity, checks, refusals, replacement, interruption):
+        step(work)

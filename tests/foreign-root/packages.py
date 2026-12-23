@@ -10,6 +10,8 @@ FAILING = "#!/bin/sh\\necho 'the test wants this to fail' >&2; exit 1\\n"
 
 
 class Packages:
+    name = "work"
+
     def __init__(self, lab):
         self.lab = lab
         lab.scud(CREATE.format("work"))
@@ -17,7 +19,7 @@ class Packages:
         self.root = self.environment["generations"][0]["root"]
 
     def scud(self, arguments):
-        done = self.lab.user(f"scud {arguments} --env work --json")
+        done = self.lab.user(f"scud {arguments} --env {self.name} --json")
         result = json.loads(done.stdout)
         result["codes"] = [diagnostic["code"] for diagnostic in result["diagnostics"]]
         result["progress"] = done.stderr
@@ -65,7 +67,7 @@ class Packages:
         return {line.split()[0]: line.split()[1:] for line in text.splitlines()}
 
     def state(self):
-        return self.lab.environment("work")["state"]
+        return self.lab.environment(self.name)["state"]
 
 
 def lists(work):
