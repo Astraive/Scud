@@ -68,7 +68,7 @@ Repeat with [run.py](../arch-root/run.py), as [arch-root.yml](../../.github/work
 
 ## SCUD-ADAPT-004: the operations in use
 
-`nothing_can_be_applied` in [replies.rs](../../adapters/pacman/tests/replies.rs) asks for a change through the router: `missing-capability`, and pacman is not started. The decision ranks the operations separately.
+At this revision, `nothing_can_be_applied` in [replies.rs](../../adapters/pacman/tests/replies.rs) asks for a change through the router: `missing-capability`, and pacman is not started. The decision ranks the operations separately.
 
 ## Not run
 
