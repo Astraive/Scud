@@ -1,10 +1,29 @@
-sum() { sha256sum | cut -d ' ' -f 1; }
-for ref in docker.io/library/debian:trixie docker.io/library/debian:13.2 docker.io/library/debian:trixie-20261207 docker.io/library/debian:trixie-20261221 docker.io/kalilinux/kali-rolling:latest docker.io/kalilinux/kali-last-release:latest docker.io/library/fedora:43 docker.io/library/fedora:44 registry.fedoraproject.org/fedora:43 registry.fedoraproject.org/fedora:44 quay.io/fedora/fedora:43 quay.io/fedora/fedora:44; do
-  echo "== $ref"; skopeo inspect --raw docker://$ref > raw || continue
-  echo "sha256:$(sum < raw)"; jq -c '.mediaType, (.manifests[]? | [.platform.architecture,.platform.os,.digest])' raw
-done
-for repo in docker.io/library/debian docker.io/kalilinux/kali-rolling docker.io/library/fedora quay.io/fedora/fedora; do echo "== tags $repo"; skopeo list-tags docker://$repo | jq -r '.Tags[]' | grep -E 'trixie|^13|^4[2-6]|^20|amd64|latest' | tail -40 | tr '\n' ' '; echo; done
-for ref in docker.io/library/debian:trixie docker.io/kalilinux/kali-rolling:latest; do
-  echo "######## $ref"
-  podman run --rm $ref sh -c 'cat /etc/os-release; env; dpkg --print-architecture; apt-get --version | head -1; dpkg --version | head -1; ls -laR /etc/apt; head -50 /etc/apt/sources.list /etc/apt/sources.list.d/*; cat /etc/apt/apt.conf.d/*; apt-config dump | grep -i "sandbox\|insecure\|unauth\|Valid\|Dir::Etc\|Update"; ls /usr/share/keyrings; which perl gpgv sqv setpriv; dpkg -l | wc -l; ls -l /usr/bin/sleep /usr/bin/sh; dpkg-query -W -f "\${db:Status-Status}\n" | sort | uniq -c; ls /usr/lib/apt/; apt-get update 2>&1 | tail -4; apt-get indextargets --format "\$(CREATED_BY)|\$(REPO_URI)|\$(RELEASE)|\$(COMPONENT)|\$(METAKEY)|\$(FILENAME)" | head; ls /var/lib/apt/lists; for f in /var/lib/apt/lists/*InRelease; do sed "/SHA256:/q" $f | head -20; for k in /usr/share/keyrings/*; do echo $k; gpgv --keyring $k $f 2>&1 | grep Good; done; done; apt-get -s install jq; apt-get -s install --with-new-pkgs hello 2>&1 | tail -3; apt-cache madison jq; apt-cache show jq | head -40'
-done
+for t in 44 45 46 latest; do echo "== $t $(skopeo inspect --raw docker://quay.io/fedora/fedora:$t | sha256sum)"; skopeo inspect --raw docker://quay.io/fedora/fedora:$t | jq -c '.manifests[]|[.platform.architecture,.digest]'; done
+F=quay.io/fedora/fedora:45
+podman run -d --name f $F sleep infinity
+f() { echo; echo "\$ $*"; podman exec f sh -c "$*" 2>&1 | head -${N:-60}; }
+f 'cat /etc/os-release; env; rpm --version; dnf --version; dnf5 --version; ls -l /usr/bin/dnf* /usr/bin/microdnf /usr/bin/yum; which perl python3 setpriv gpg sha256sum grep tr sed find ps; rpm -qa | wc -l; ls /usr/lib/sysimage/rpm /var/lib/dnf /usr/lib/sysimage/libdnf5'
+f 'ls -la /etc/yum.repos.d /etc/dnf /etc/dnf/*; cat /etc/yum.repos.d/*.repo; cat /etc/dnf/dnf.conf; ls -l /etc/pki/rpm-gpg | head; dnf5 --dump-main-config | head -150'
+N=200 f 'dnf5 --dump-main-config --dump-repo-config=fedora | grep -i "gpg\|metalink\|baseurl\|cache\|vars\|repos\|plugin\|weak\|excl\|varsdir\|installroot"; dnf5 --dump-variables'
+f 'dnf5 repo list; dnf5 repo list --json; dnf5 repo info --all --json | head -40'
+f 'dnf5 makecache --refresh; echo $?; dnf5 repo info --json fedora updates; ls -R /var/cache/libdnf5 | head -40'
+f 'dnf5 repoquery --querytags'
+f 'dnf5 -q repoquery --qf "%{name}|%{epoch}|%{version}|%{release}|%{arch}|%{repoid}|%{downloadsize}|%{installsize}|%{license}|%{url}|%{summary}|%{full_nevra}|%{location}|%{remote_location}\n" jq oniguruma'
+f 'dnf5 --assumeno install jq; echo "exit $?"'
+f 'dnf5 --assumeno --json install jq; echo "exit $?"'
+f 'dnf5 -y install --store=/tmp/s jq; echo "exit $?"; ls -lR /tmp/s; cat /tmp/s/transaction.json'
+f 'rpmkeys --checksig -v /tmp/s/packages/*.rpm; rpmkeys --list; rpm -qa gpg-pubkey*; rpm -qa --qf "%{NAME}|%{EPOCH}|%{VERSION}|%{RELEASE}|%{ARCH}|%{INSTALLTIME}|%{RSAHEADER:pgpsig}|%{SIGPGP:pgpsig}|%{OPENPGP}\n" | head -4'
+f 'dnf5 repoquery --installed --qf "%{full_nevra}|%{reason}|%{from_repo}\n" | head -5; dnf5 repoquery --userinstalled | head'
+f 'cd /tmp; dnf5 -y replay /tmp/s; echo "exit $?"; dnf5 history list; dnf5 history info last; dnf5 history info last --json'
+f 'jq --version; rpm -q jq; dnf5 --assumeno remove oniguruma; echo "exit $?"; dnf5 --assumeno remove --no-autoremove jq; echo "exit $?"; dnf5 -y remove --store=/tmp/r --no-autoremove oniguruma; cat /tmp/r/transaction.json'
+f 'dnf5 --assumeno remove dnf5; echo "exit $?"; dnf5 --assumeno install nosuchthing; echo "exit $?"'
+f 'dnf5 --assumeno upgrade | head -70; echo "exit $?"; dnf5 -y upgrade --store=/tmp/u >/dev/null 2>&1; head -c 1500 /tmp/u/transaction.json; ls /tmp/u/packages | head'
+f 'dnf5 install --help; dnf5 replay --help'
+f 'dnf5 --assumeno install nano vim-enhanced | tail -50; dnf5 --assumeno install vim-default-editor --allowerasing| tail -40; dnf5 repoquery --providers-of=obsoletes 2>&1 | head -3'
+K=docker.io/kalilinux/kali-rolling:latest
+podman run -d --name f2 $K sleep infinity
+k() { echo; echo "\$ $*"; podman exec f2 sh -c "$*" 2>&1 | head -${N:-60}; }
+k 'sqv --version; sqv --help; ls -l /usr/share/keyrings /etc/apt/trusted.gpg.d; apt-get update -qq; L=/var/lib/apt/lists/http.kali.org_kali_dists_kali-rolling_InRelease; sqv --keyring /usr/share/keyrings/kali-archive-keyring.gpg --cleartext --output /tmp/o $L; echo $?; head -20 /tmp/o; sqv --keyring /usr/share/keyrings/debian-archive-keyring.gpg --cleartext --output /tmp/o2 $L; echo $?; sqv --verbose --keyring /usr/share/keyrings/kali-archive-keyring.gpg --cleartext --output /tmp/o $L'
+k 'apt-get install -y -qq jq libjq-dev >/dev/null 2>&1; apt-mark hold libjq1; V=$(dpkg-query -W -f "\${Version}" libjq1); cd /tmp; mkdir -p x/DEBIAN; printf "Package: needs\nVersion: 1\nArchitecture: all\nMaintainer: x\nDescription: x\nDepends: libjq1 (>= 99)\n" > x/DEBIAN/control; dpkg-deb -b x needs.deb >/dev/null; apt-get -s -q install ./needs.deb; echo "exit $?"; apt-get -s -q remove libjq1; echo "exit $?"; apt-get -s -q install libjq1=1.7.1-6; echo "exit $?"; apt-get -s -q upgrade --with-new-pkgs; echo "exit $?"'
+k 'cat /var/log/apt/history.log; curl --version | head -1; dpkg --version | head -2'
+for u in http://http.kali.org/kali/dists/ http://old.kali.org/ http://archive.kali.org/ http://snapshot.kali.org/ http://archive-4.kali.org/kali/dists/ http://http.kali.org/kali/dists/kali-last-snapshot/InRelease http://snapshot.debian.org/archive/debian/20261218T000000Z/dists/trixie/InRelease http://http.kali.org/kali/dists/kali-rolling/main/binary-amd64/by-hash/SHA256/; do echo; echo "== $u"; curl -sSL -m 20 -w '%{http_code} %{url_effective}\n' $u | head -c 1500; done
