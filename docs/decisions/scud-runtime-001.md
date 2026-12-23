@@ -13,7 +13,7 @@
 | Library | None | An HTTP client over Unix sockets, or a binding for each major version |
 | Identity checks on images | Podman's own, before it stores an image | The same |
 
-Both gave the same version, rootless mode and storage on both machines. The command line needs nothing that has to be switched on first, so a machine is not changed to be examined. Scud never uses its text output, except the version, and the answers of programs inside a root.
+Both gave the same version, rootless mode and storage, and the same ID, digests and platform for the approved image, on both machines. The other rows of the API column were not run. The command line needs nothing that has to be switched on first, so a machine is not changed to be examined. Scud never uses its text output, except the version, and the answers of programs inside a root.
 
 | Release | Where it was measured |
 | --- | --- |
@@ -24,7 +24,7 @@ Patch releases of 4.9 and 6.2 count as the same interface. An answer without an 
 
 ## What a machine needs
 
-`scud env doctor` measures each of these and has one code for each that is missing. It changes nothing, and Podman is started with the user's own rights, never through `sudo` or anything like it.
+`scud env doctor` measures each of these and has one code for each that is missing. It changes no setting and creates no container; the first time that a user runs Podman, Podman itself creates its empty directories. Podman is started with the user's own rights, never through `sudo` or anything like it.
 
 | Code | Measured |
 | --- | --- |
@@ -40,7 +40,7 @@ Patch releases of 4.9 and 6.2 count as the same interface. An answer without an 
 | `storage-filesystem-unqualified` | Something other than ext4 or Btrfs under Podman's storage |
 | `storage-bytes-low`, `storage-inodes-low` | Less than 2 GiB or room for less than 50,000 more files. Files run out on their own, also with much space left. Btrfs has no such limit. |
 
-The report also says what kind of machine it is about: physical, virtual or a container, and with which technology. **A result from a virtual machine is evidence for that virtual machine only.** That a machine is ready is not yet proof that a container works there; only `scud env doctor --cycle` creates one, looks at it and removes it.
+The report also says what kind of machine it is about: physical, virtual or a container, and with which technology. **A result from a virtual machine is evidence for that virtual machine only.** That a machine is ready is not yet proof that a container works there; only `scud env doctor --cycle` creates one, looks at it and removes it. If it is killed, the container stays until the next `--cycle`, at least ten minutes later.
 
 ## Not supported
 
