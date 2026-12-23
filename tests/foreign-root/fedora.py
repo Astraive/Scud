@@ -27,10 +27,11 @@ def interface(work):
     print(versions)
     expect(tools["dnf"].startswith("5.") and tools["dnf"] in versions and tools["rpm"] in versions,
            f"DNF {tools['dnf']} and RPM {tools['rpm']} were recorded before anything was changed")
-    needed = work.inside("for word in '--store' '--allow-downgrade'; do dnf5 install --help | grep -c -- $word; done;"
-                         "dnf5 remove --help | grep -c -- --no-autoremove; dnf5 replay --help | grep -c transaction-path;"
-                         "dnf5 history list --help | grep -c -- --json; rpm --eval '%{_pkgverify_level}'")
-    expect(needed.split() == ["1", "1", "1", "1", "1", "all"], "it has what Scud needs of it")
+    for command, words in (("install", ("--store=", "--allow-downgrade")), ("remove", ("--store=", "--no-autoremove")),
+                           ("upgrade", ("--store=",)), ("replay", ("transaction-path",)), ("history list", ("--json",))):
+        offered = work.inside(f"dnf5 {command} --help")
+        expect(all(word in offered for word in words), f"`dnf5 {command}` has {' and '.join(words)}")
+    expect(work.inside("rpm --eval '%{_pkgverify_level}'") == "all", "RPM itself refuses a package without a signature")
     # The same name, but none of its transactions.
     work.inside("mv /usr/bin/dnf5 /usr/bin/dnf5.real; printf '#!/bin/sh\\necho reduced >&2; exit 2\\n' > /usr/bin/dnf5;"
                 "chmod +x /usr/bin/dnf5")
