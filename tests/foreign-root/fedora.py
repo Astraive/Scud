@@ -202,7 +202,7 @@ def interruption(work):
     expect("stopped in the middle" in again["progress"] and work.state() == "needs-repair",
            "RPM calls every package complete, but a second look does not trust that either")
     # The way that the documentation names.
-    work.lab.text(f"podman start {work.root} && podman exec {work.root} dnf5 -y --quiet install emacs-nw > /dev/null 2>&1; "
+    work.lab.text(f"podman start {work.root} && podman exec {work.root} dnf5 -y --quiet install emacs-nw > /dev/null && "
                   f"podman stop --time 0 {work.root}")
     work.scud_reconcile()
     expect("emacs-nw" in work.installed() and work.state() == "ready", "it is a repair to repeat the installation")
