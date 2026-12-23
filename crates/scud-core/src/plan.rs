@@ -125,6 +125,10 @@ pub struct SourceTrust {
     pub checks: Vec<String>,
     /// Whether every package needs a signature by a trusted key.
     pub signature_required: bool,
+    /// Whether a trusted key signed a release that names the digest of every package, although no
+    /// package has a signature of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release_signed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +148,13 @@ pub enum BlockerCode {
     PackageLists,
     /// A package would be installed without a trusted signature.
     UnsignedSource,
+    /// The environment uses a repository that it was not approved for.
+    UnapprovedSource,
+    /// Somebody told the native package manager to keep a package as it is.
+    Held,
+    /// A package is only partly installed, or an earlier change of the environment was not
+    /// finished.
+    Incomplete,
 }
 
 /// Something that has to be settled before the plan can be applied.
@@ -177,7 +188,7 @@ pub struct Impact {
 pub struct Leftovers {
     /// Dependencies that no other package would need any more. `None` when that is unknown.
     pub unneeded: Option<Vec<String>>,
-    /// Changed configuration files that the backend keeps under another name.
+    /// Configuration files that stay. A backend may give them another name.
     pub kept_configuration: Option<Vec<String>>,
 }
 
@@ -433,6 +444,9 @@ pub struct Evidence {
 pub enum SignatureVerdict {
     /// The backend required a signature by a trusted key and accepted it.
     Trusted,
+    /// The file has the digest from a package list, and a trusted key signed the release that
+    /// names this list. Nobody signed the file itself.
+    TrustedRelease,
     /// The backend did not say, or did not have to check.
     Missing,
 }
@@ -474,7 +488,7 @@ impl AuthorizedPlan {
                 !evidence.iter().any(|found| {
                     found.file_name == artifact.file_name
                         && found.sha256 == artifact.sha256
-                        && found.signature == SignatureVerdict::Trusted
+                        && found.signature != SignatureVerdict::Missing
                 })
             })
             .map(|artifact| artifact.file_name.clone())

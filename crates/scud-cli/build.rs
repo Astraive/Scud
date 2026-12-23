@@ -5,7 +5,7 @@ use std::{env, process::Command};
 fn main() {
     println!("cargo::rerun-if-env-changed=SCUD_REVISION");
     // Commits and edits both change the revision text.
-    for path in ["Cargo.lock", "Cargo.toml", "adapters", "crates"] {
+    for path in ["Cargo.lock", "Cargo.toml", "adapters", "crates", "runtimes"] {
         println!("cargo::rerun-if-changed=../../{path}");
     }
     // Builds from an unpacked archive have no Git data and can pass the revision in.

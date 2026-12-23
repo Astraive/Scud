@@ -63,15 +63,12 @@ impl<'a> Router<'a> {
         })
     }
 
-    /// Every environment that answers, with the sources that it takes packages from.
-    pub fn environments(&self) -> Vec<(EnvironmentId, BTreeSet<SourceId>)> {
-        let known = self.backends.iter().flat_map(|backend| {
-            let records = backend.environments().unwrap_or_default();
-            records
-                .into_iter()
-                .map(|record| (record.environment_id, record.sources))
-        });
-        known.collect()
+    /// Every environment that answers.
+    pub fn environments(&self) -> Vec<EnvironmentRecord> {
+        let known = self.backends.iter();
+        known
+            .flat_map(|backend| backend.environments().unwrap_or_default())
+            .collect()
     }
 
     /// The sources that environments bring themselves, with the backend that manages them.
@@ -84,6 +81,25 @@ impl<'a> Router<'a> {
         known.collect()
     }
 
+    /// Whether asking this environment would start it. Nobody waits for that who only looks
+    /// something up.
+    pub fn is_idle(&self, environment: &EnvironmentId) -> bool {
+        self.bound(environment).is_none_or(|bound| {
+            bound
+                .backend
+                .is_idle(&Target::bind(bound.backend.id(), &bound.record))
+        })
+    }
+
+    fn bound(&self, environment: &EnvironmentId) -> Option<Bound<'a>> {
+        self.backends.iter().find_map(|&backend| {
+            let records = backend.environments().ok()?;
+            let mut records = records.into_iter();
+            let record = records.find(|record| record.environment_id == *environment)?;
+            Some(Bound { backend, record })
+        })
+    }
+
     /// What one environment has installed, for a request that is not about it alone. With a
     /// `source`, only the packages that came from it.
     pub fn installed_in(
@@ -93,13 +109,7 @@ impl<'a> Router<'a> {
         operation: Operation,
         progress: Progress,
     ) -> Result<Vec<InstalledPackage>, Error> {
-        let found = self.backends.iter().find_map(|&backend| {
-            let records = backend.environments().ok()?;
-            let mut records = records.into_iter();
-            let record = records.find(|record| record.environment_id == *environment)?;
-            Some(Bound { backend, record })
-        });
-        let bound = found.ok_or_else(|| {
+        let bound = self.bound(environment).ok_or_else(|| {
             let cause = Cause::UnknownEnvironment(environment.clone());
             Error::new(cause, Some(operation))
         })?;
@@ -260,6 +270,20 @@ impl<'a> Router<'a> {
                 bound.backend.ending(target, operation_id)
             })
             .map(|answer| answer.value)
+    }
+
+    /// Makes environments usable again that a change left in the middle and that are complete.
+    pub fn settle(&self, progress: Progress) -> Result<(), Error> {
+        for backend in self.backends {
+            backend.settle(progress).map_err(|failure| {
+                let backend = backend.id().clone();
+                Error::new(
+                    Cause::Backend { backend, failure },
+                    Some(Operation::Reconcile),
+                )
+            })?;
+        }
+        Ok(())
     }
 
     /// The only way to a mutation.

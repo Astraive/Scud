@@ -87,11 +87,11 @@ pub struct Review {
 }
 
 impl<'a> Catalog<'a> {
-    /// `native` are the sources that environments bring themselves. An ID belongs to one
-    /// authority, so nothing is used while two of them claim it.
+    /// `taken` are the IDs that environments use for something else than a configured source with
+    /// that ID. An ID belongs to one authority, so nothing is used while two of them claim it.
     pub fn new(
         settings: &'a EffectiveSettings,
-        native: &BTreeSet<SourceId>,
+        taken: &BTreeSet<SourceId>,
         directory: &'a Path,
         programs: &'a Path,
         now: SystemTime,
@@ -104,7 +104,7 @@ impl<'a> Catalog<'a> {
                 .find(|earlier| earlier.descriptor.id == *id);
             let first = match earlier {
                 Some(earlier) => earlier.configured_by.to_string(),
-                None if native.contains(id) => "an environment".to_owned(),
+                None if taken.contains(id) => "an environment".to_owned(),
                 None => continue,
             };
             return Err(Cause::SourceIdReused {
@@ -256,6 +256,25 @@ impl<'a> Catalog<'a> {
             Ok(looked)
         };
         Some(read())
+    }
+
+    /// The names of all packages of a source. `None` when its set cannot say.
+    pub fn names(&self, id: &SourceId) -> Option<BTreeSet<String>> {
+        let source = self.source(id)?;
+        let log = log_of(self.directory, id);
+        let _lock = log.read_lock().ok()?;
+        let report = self.checked(source, &log, log.state().ok()?);
+        let set = report
+            .snapshot
+            .filter(|_| report.freshness != Some(Freshness::Unavailable))?;
+        let mut names = BTreeSet::new();
+        for page in &set.pages {
+            let text = unpack(&log.snapshot(&set).join(&page.file_name)).ok()?;
+            for record in records(&text, source, None) {
+                names.insert(record.ok()?.name);
+            }
+        }
+        Some(names)
     }
 
     /// Fetches the metadata of several sources, a few at a time. One that fails or takes too

@@ -26,6 +26,15 @@ pub enum Operation {
     SourceDisable,
     History,
     Reconcile,
+    EnvironmentDoctor,
+    EnvironmentList,
+    EnvironmentInspect,
+    EnvironmentCreate,
+    EnvironmentRebuild,
+    EnvironmentRename,
+    EnvironmentRemove,
+    EnvironmentEnter,
+    Exec,
 }
 
 /// Something a backend may support in one environment. None implies another: a backend that can
@@ -150,6 +159,20 @@ pub struct InstalledPackage {
     /// The backend's own version text, never normalized.
     pub version_raw: String,
     pub reason: InstallReason,
+    /// The backend's own word for a package that is only partly installed, such as `unpacked`. It
+    /// is not ready for use and satisfies no dependency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+}
+
+impl fmt::Display for InstalledPackage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} ({}", self.name, self.version_raw, self.reason)?;
+        if let Some(state) = &self.incomplete {
+            write!(f, ", only {state}")?;
+        }
+        f.write_str(")")
+    }
 }
 
 /// Why a backend could not do what it was asked. Adapters translate native errors into this and
@@ -215,6 +238,11 @@ pub trait Backend {
     /// What this backend can do in `target`. A probe that fails is an error, not an empty set,
     /// which would claim that the backend supports nothing.
     fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure>;
+
+    /// Whether an answer about `target` would first have to start it.
+    fn is_idle(&self, _target: &Target) -> bool {
+        false
+    }
 
     /// Every installed package, or an error. A backend that could read only a part must fail.
     fn inventory(
@@ -287,6 +315,12 @@ pub trait Backend {
     /// interrupted and never heard the result, so the answer is never [`Ending::Reported`].
     fn ending(&self, _target: &Target, _operation_id: &str) -> Result<Ending, BackendFailure> {
         Err(BackendFailure::Unsupported)
+    }
+
+    /// Looks at the environments that a change left in the middle, and makes those usable again
+    /// that are complete. It changes no package.
+    fn settle(&self, _progress: &mut dyn FnMut(&str)) -> Result<(), BackendFailure> {
+        Ok(())
     }
 
     /// The only method that may change installed packages. It holds the native lock, checks once
