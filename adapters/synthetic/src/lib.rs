@@ -13,8 +13,8 @@ use std::{
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Digest, Ending,
     EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate, PackageChange,
-    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Relation, StateCode, Target,
-    TargetIdentity, VersionConstraint,
+    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Relation, SourceId, StateCode,
+    Target, TargetIdentity, VersionConstraint,
 };
 use serde::Deserialize;
 
@@ -237,6 +237,19 @@ impl Backend for SyntheticBackend {
         self.lookup(Capability::Inventory, target, progress, |environment| {
             self.installed(environment).to_owned()
         })
+    }
+
+    fn installed_from(
+        &self,
+        target: &Target,
+        source: &SourceId,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<BTreeSet<String>, BackendFailure> {
+        let candidates = self.environment(target).candidates.iter();
+        Ok(candidates
+            .filter(|found| found.candidate.source_id == *source)
+            .map(|found| found.candidate.name.clone())
+            .collect())
     }
 
     fn search(

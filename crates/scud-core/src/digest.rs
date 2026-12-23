@@ -40,7 +40,7 @@ impl Digest {
     }
 
     /// The digest of a value's JSON with sorted keys, so the order of fields never matters.
-    pub(crate) fn of_value(value: &impl Serialize) -> Self {
+    pub fn of_value(value: &impl Serialize) -> Self {
         // A `Value` keeps its keys sorted. None of the types used here can fail to serialize.
         let sorted = serde_json::to_value(value).expect("a plain data structure");
         Self::of(sorted.to_string())

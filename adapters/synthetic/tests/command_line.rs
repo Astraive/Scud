@@ -1,5 +1,6 @@
 //! The command line over the synthetic adapter, in one process so that calls can be counted.
 
+mod catalog;
 mod lifecycle;
 mod support;
 
@@ -31,6 +32,8 @@ struct Shell {
     /// How long that takes.
     thinks_for: Duration,
     asked: RefCell<String>,
+    /// The directory of `curl` and GnuPG.
+    programs: PathBuf,
 }
 
 struct Ran {
@@ -50,6 +53,7 @@ impl Shell {
             answer: None,
             thinks_for: Duration::ZERO,
             asked: RefCell::default(),
+            programs: "/usr/bin".into(),
         }
     }
 
@@ -79,6 +83,8 @@ impl Shell {
             system_settings: &self.settings("system.toml"),
             user_settings: Some(self.settings("user.toml")),
             state: Some(self.directory.path().join("state")),
+            data: Some(self.directory.path().join("data")),
+            programs: self.programs.clone(),
             now: &|| UNIX_EPOCH + Duration::from_secs(self.now),
             operations: self.settings("operations"),
             actor_uid: self.actor,
@@ -144,7 +150,7 @@ fn people_get_plain_text() {
     let ran = shell.run("search jq");
     assert_eq!(
         ran.stdout,
-        "arch:extra/jq 1.7.1-2 x86_64\n    Command-line JSON processor\n\
+        "arch:extra/jq 1.7.1-2 x86_64\n    Command-line JSON processor\n    installed in native (1.7.1-2)\n\
          aur:aur/jq-git 1.8.r12-1 x86_64\n\
          Package lists: extra of 2026-12-15T04:13:58Z, extra-testing is missing. \
          Nothing was refreshed.\n"
