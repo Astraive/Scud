@@ -76,13 +76,13 @@ def main():
         done = lab.user("podman-tests --ignored --test-threads 1 --nocapture 2>&1")
         print(done.stdout)
         expect(done.returncode == 0, "all of them pass")
+        # The lists of the host's pacman are the pinned ones, fetched with its update.
+        check_routing(lab, native=True)
+        check_slice(lab, native=True)
+        check_exports(lab, native=True)
         check(lab, "virtual-machine", "kvm")
         check_packages(lab)
         check_distributions(lab)
-        # The lists of the host's pacman are the pinned ones, fetched with its update.
-        check_routing(lab, native=True)
-        check_exports(lab, native=True)
-        check_slice(lab, native=True)
         machine.shut_down()
 
         heading("The same machine without KVM: every instruction is emulated")
