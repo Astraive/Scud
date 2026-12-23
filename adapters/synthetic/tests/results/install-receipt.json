@@ -13,7 +13,7 @@
     "receipt": {
       "operationId": "20261223T042640Z-1",
       "plan": {
-        "id": "1-44ba4e5a-fcc43808-5f645d37-c31391953f4126d79980a68194948f32bd8c41a0d19f674d4ec6dc2022dd7465",
+        "id": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
         "change": "install",
         "package": "jq",
         "target": {
@@ -110,10 +110,12 @@
           "services": null,
           "restartRequired": null
         },
-        "leftovers": null
+        "leftovers": null,
+        "synchronizes": false,
+        "remarks": []
       },
       "approval": {
-        "plan": "1-44ba4e5a-fcc43808-5f645d37-c31391953f4126d79980a68194948f32bd8c41a0d19f674d4ec6dc2022dd7465",
+        "plan": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
         "actorUid": 0,
         "method": "plan-id",
         "approvedAt": "2026-12-23T04:26:40Z"
@@ -133,7 +135,9 @@
       "startedAt": "2026-12-23T04:26:40Z",
       "completion": {
         "succeeded": true,
-        "messages": []
+        "messages": [],
+        "failedSteps": [],
+        "newConfiguration": []
       },
       "outcome": {
         "state": "succeeded",

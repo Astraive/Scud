@@ -11,7 +11,7 @@
   },
   "payload": {
     "plan": {
-      "id": "1-44ba4e5a-fcc43808-5f645d37-c31391953f4126d79980a68194948f32bd8c41a0d19f674d4ec6dc2022dd7465",
+      "id": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
       "change": "install",
       "package": "jq",
       "target": {
@@ -108,7 +108,9 @@
         "services": null,
         "restartRequired": null
       },
-      "leftovers": null
+      "leftovers": null,
+      "synchronizes": false,
+      "remarks": []
     }
   },
   "diagnostics": []

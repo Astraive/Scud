@@ -128,7 +128,7 @@ impl Lab {
 
     fn ask<T>(&self, ask: impl FnOnce(&Router) -> Result<T, Error>) -> Result<T, Error> {
         let programs = env::var("SCUD_TEST_PROGRAMS").unwrap_or("/usr/bin".to_owned());
-        let backend = PacmanBackend::new(programs, self.path("pacman.conf"));
+        let backend = PacmanBackend::new(programs, self.path("pacman.conf"), self.path("lists"));
         let backends: [&dyn Backend; 1] = [&backend];
         let settings = EffectiveSettings::resolve(vec![LayerSettings::invocation(None, None)]);
         ask(&Router::new(&backends, &settings))

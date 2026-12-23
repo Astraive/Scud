@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs, io,
     os::unix::{fs::symlink, process::CommandExt},
     path::Path,
@@ -10,9 +11,9 @@ use std::{
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, BackendFailure, Blocker, BlockerCode,
-    Completion, Component, Digest, Effect, Ending, Evidence, Impact, Inputs, InstallReason,
-    InstalledPackage, Leftovers, PackageCandidate, PackageName, Plan, Proposal, SignatureVerdict,
-    SourceTrust,
+    ChangeRequest, Completion, Component, Digest, Effect, Ending, Evidence, Impact, Inputs,
+    InstallReason, InstalledPackage, Leftovers, PackageCandidate, PackageName, Plan, Proposal,
+    SignatureVerdict, SourceTrust,
 };
 use tempfile::TempDir;
 
@@ -48,16 +49,25 @@ struct Rehearsal {
     transcript: Transcript,
     /// Absent when it did not get as far as asking whether to go on.
     listed: Option<Vec<Listed>>,
-    /// The removed package and the one that takes its place, with its version.
-    replaced: BTreeMap<String, String>,
+    replaced: Vec<Replaced>,
     protected: Option<String>,
 }
 
-fn failed(error: io::Error) -> BackendFailure {
+/// A package that has to go for another one.
+struct Replaced {
+    gone: String,
+    /// As pacman wrote it, with or without its version.
+    successor: String,
+    /// The repository names the new package as the successor of the old one, and pacman gives it
+    /// the old one's reason. Otherwise the two are only in conflict.
+    declared: bool,
+}
+
+pub(crate) fn failed(error: io::Error) -> BackendFailure {
     read_failure(error.kind())
 }
 
-fn blocker(code: BlockerCode, message: impl Into<String>) -> Blocker {
+pub(crate) fn blocker(code: BlockerCode, message: impl Into<String>) -> Blocker {
     Blocker {
         code,
         message: message.into(),
@@ -72,6 +82,18 @@ fn remove_arguments(name: &str) -> Vec<String> {
     ["-R", "--", name].map(str::to_owned).into()
 }
 
+/// Lets pacman use the proxies of the user, as `sudo -E` would.
+pub(crate) fn forward_proxies(command: &mut Command) {
+    command.envs(
+        PROXIES
+            .iter()
+            .filter_map(|name| Some((name, std::env::var_os(name)?))),
+    );
+}
+
+/// `-Syy` and not `-Sy`, so that pacman takes over the lists whatever their dates are.
+const UPDATE: [&str; 1] = ["-Syyu"];
+
 impl PacmanBackend {
     pub(crate) fn plan_install(
         &self,
@@ -79,10 +101,12 @@ impl PacmanBackend {
         progress: Progress,
     ) -> Result<Proposal, BackendFailure> {
         let database = self.database(progress)?;
+        let lists = database.join("sync");
         let installed = self.settled_inventory(&database, progress)?;
-        let mut proposal = self.proposal(&database, &installed, true, progress)?;
+        let mut proposal = self.proposal(&installed, Some(&lists), progress)?;
         let target = format!("{}/{}", wanted.repository, wanted.name);
-        let rehearsal = self.rehearse(&database, &install_arguments(&target), progress)?;
+        let view = view(&database, &lists)?;
+        let rehearsal = self.rehearse(view.path(), &install_arguments(&target), progress)?;
         if rehearsal.transcript.has_nothing_to_do() {
             if installed.iter().any(|package| {
                 package.name == wanted.name && package.reason == InstallReason::Dependency
@@ -96,6 +120,70 @@ impl PacmanBackend {
             proposal.nothing_to_do = true;
             return Ok(proposal);
         }
+        let selection = ["-Sp", "--needed", "--", &target];
+        self.select(
+            &mut proposal,
+            &installed,
+            rehearsal,
+            (view.path(), &selection),
+            Some(wanted),
+            progress,
+        )?;
+        if proposal.actions.is_empty() {
+            return Ok(proposal);
+        }
+        proposal
+            .blockers
+            .extend(self.partial_upgrade(&proposal.actions, progress)?);
+        self.settled(&database, &proposal.inputs, Some(&lists), progress)?;
+        Ok(proposal)
+    }
+
+    /// The whole system with the fetched lists. pacman has not seen them yet.
+    pub(crate) fn plan_update(&self, progress: Progress) -> Result<Proposal, BackendFailure> {
+        let database = self.database(progress)?;
+        let (native, lists) = (database.join("sync"), self.fetched_lists());
+        let installed = self.settled_inventory(&database, progress)?;
+        let mut proposal = self.proposal(&installed, Some(&lists), progress)?;
+        if let Some(blocker) = self.unusable_lists(&native, progress)? {
+            proposal.blockers.push(blocker);
+            return Ok(proposal);
+        }
+        let view = view(&database, &lists)?;
+        let rehearsal = self.rehearse(view.path(), &["-Su".to_owned()], progress)?;
+        // Packages that the configuration holds back are the administrator's own decision, and
+        // still something to know.
+        proposal.remarks = rehearsal.transcript.messages();
+        proposal.synchronizes =
+            self.package_lists(&native, progress)? != proposal.inputs.package_lists;
+        if rehearsal.transcript.has_nothing_to_do() {
+            proposal.nothing_to_do = !proposal.synchronizes;
+        } else {
+            self.select(
+                &mut proposal,
+                &installed,
+                rehearsal,
+                (view.path(), &["-Sup"]),
+                None,
+                progress,
+            )?;
+            // Without a complete set of changes nothing happens at all.
+            proposal.synchronizes &= !proposal.actions.is_empty();
+        }
+        self.settled(&database, &proposal.inputs, Some(&lists), progress)?;
+        Ok(proposal)
+    }
+
+    /// Fills in what pacman selected: every action with its file, or why there is none.
+    fn select(
+        &self,
+        proposal: &mut Proposal,
+        installed: &[InstalledPackage],
+        rehearsal: Rehearsal,
+        (view, selection): (&Path, &[&str]),
+        wanted: Option<&PackageCandidate>,
+        progress: Progress,
+    ) -> Result<(), BackendFailure> {
         let choices = dialogue::provider_choices(&rehearsal.transcript.text);
         if !choices.is_empty() {
             proposal.blockers = choices
@@ -108,18 +196,18 @@ impl PacmanBackend {
                     blocker(BlockerCode::ProviderChoice, message)
                 })
                 .collect();
-            return Ok(proposal);
+            return Ok(());
         }
-        let Some(listed) = rehearsal.listed else {
+        let Some(listed) = &rehearsal.listed else {
             proposal.blockers = rehearsal.blockers(progress)?;
-            return Ok(proposal);
+            return Ok(());
         };
 
         let known: BTreeMap<_, _> = installed
             .iter()
             .map(|package| (package.name.as_str(), package))
             .collect();
-        let artifacts = self.artifacts(&target, progress)?;
+        let artifacts = self.artifacts(view, selection, progress)?;
         // pacman leaves the word out when the new packages have no size.
         let additions: BTreeSet<_> = artifacts.iter().map(|found| found.identity()).collect();
         let expected: BTreeSet<_> = listed
@@ -132,10 +220,16 @@ impl PacmanBackend {
         }
         for found in &artifacts {
             let before = known.get(found.name.as_str()).copied();
-            let requested = found.name == wanted.name;
-            if requested && found.version != wanted.version_raw {
+            let requested = wanted.is_some_and(|wanted| found.name == wanted.name);
+            if requested && wanted.is_some_and(|wanted| found.version != wanted.version_raw) {
                 return Err(unknown("inconsistent-transaction"));
             }
+            let predecessors: Vec<_> = rehearsal
+                .replaced
+                .iter()
+                .filter(|replaced| replaced.declared && found.is_called(&replaced.successor))
+                .filter_map(|replaced| known.get(replaced.gone.as_str()))
+                .collect();
             let effect = match before {
                 None => Effect::Install,
                 Some(before) => {
@@ -153,6 +247,8 @@ impl PacmanBackend {
                 effect,
                 cause: if requested {
                     ActionCause::Requested
+                } else if wanted.is_none() && (before.is_some() || !predecessors.is_empty()) {
+                    ActionCause::Update
                 } else {
                     ActionCause::Dependency
                 },
@@ -162,8 +258,15 @@ impl PacmanBackend {
                 after_version_raw: Some(found.version.clone()),
                 reason: if requested {
                     InstallReason::Explicit
+                } else if let Some(before) = before {
+                    before.reason
+                } else if predecessors
+                    .iter()
+                    .any(|old| old.reason == InstallReason::Explicit)
+                {
+                    InstallReason::Explicit
                 } else {
-                    before.map_or(InstallReason::Dependency, |before| before.reason)
+                    InstallReason::Dependency
                 },
                 artifact: Some(Artifact {
                     source_id: self.source.clone(),
@@ -180,11 +283,12 @@ impl PacmanBackend {
                 .ok_or_else(|| unknown("inconsistent-transaction"))?;
             let successor = rehearsal
                 .replaced
-                .get(&gone.name)
-                .and_then(|new| {
+                .iter()
+                .find(|replaced| replaced.gone == gone.name)
+                .and_then(|replaced| {
                     artifacts
                         .iter()
-                        .find(|found| *new == format!("{}-{}", found.name, found.version))
+                        .find(|found| found.is_called(&replaced.successor))
                 })
                 .ok_or_else(|| unknown("unexplained-removal"))?;
             let cause = ActionCause::ReplacedBy {
@@ -207,9 +311,6 @@ impl PacmanBackend {
             }
             proposal.trust.push(trust);
         }
-        proposal
-            .blockers
-            .extend(self.partial_upgrade(&proposal.actions, progress)?);
         proposal.impact = Impact {
             download_bytes: Some(artifacts.iter().map(|found| found.download).sum()),
             cached: artifacts
@@ -222,8 +323,7 @@ impl PacmanBackend {
             services: None,
             restart_required: None,
         };
-        self.settled(&database, &proposal.inputs, true, progress)?;
-        Ok(proposal)
+        Ok(())
     }
 
     pub(crate) fn plan_removal(
@@ -233,7 +333,7 @@ impl PacmanBackend {
     ) -> Result<Proposal, BackendFailure> {
         let database = self.database(progress)?;
         let installed = self.settled_inventory(&database, progress)?;
-        let mut proposal = self.proposal(&database, &installed, false, progress)?;
+        let mut proposal = self.proposal(&installed, None, progress)?;
         let Some(package) = installed
             .iter()
             .find(|package| package.name == name.as_str())
@@ -241,7 +341,8 @@ impl PacmanBackend {
             proposal.nothing_to_do = true;
             return Ok(proposal);
         };
-        let rehearsal = self.rehearse(&database, &remove_arguments(&package.name), progress)?;
+        let view = view(&database, &database.join("sync"))?;
+        let rehearsal = self.rehearse(view.path(), &remove_arguments(&package.name), progress)?;
         if let Some(protected) = &rehearsal.protected {
             let message = protected.clone();
             proposal
@@ -266,7 +367,7 @@ impl PacmanBackend {
         });
         proposal.impact.installed_change_raw = size_change(&rehearsal.transcript.text);
         proposal.impact.download_bytes = Some(0);
-        self.settled(&database, &proposal.inputs, false, progress)?;
+        self.settled(&database, &proposal.inputs, None, progress)?;
         Ok(proposal)
     }
 
@@ -276,7 +377,7 @@ impl PacmanBackend {
         plan: &Plan,
         progress: Progress,
     ) -> Result<Vec<Evidence>, BackendFailure> {
-        self.database(progress)?;
+        let database = self.database(progress)?;
         let artifacts: Vec<_> = plan
             .proposal
             .actions
@@ -286,16 +387,20 @@ impl PacmanBackend {
         let directory = private_directory(TEMPORARY_PREFIX)?;
         let mut command = self.programs.command("pacman");
         command.arg("--config").arg(&self.programs.config);
+        // pacman does not know the lists of an update yet.
+        let view = match plan.change {
+            ChangeRequest::Update => Some(view(&database, &self.fetched_lists())?),
+            _ => None,
+        };
+        if let Some(view) = &view {
+            command.arg("--dbpath").arg(view.path());
+        }
         command.args(["--color", "never", "-Sw", "--"]).args(
             artifacts
                 .iter()
                 .map(|(action, artifact)| format!("{}/{}", artifact.repository, action.name)),
         );
-        command.envs(
-            PROXIES
-                .iter()
-                .filter_map(|name| Some((name, std::env::var_os(name)?))),
-        );
+        forward_proxies(&mut command);
         let transcript = dialogue::hold(&mut command, directory.path(), |_, question| {
             // A damaged download would otherwise stay in the cache and fail every later attempt.
             if [DOWNLOAD, DELETE_DAMAGED].contains(&question) {
@@ -351,11 +456,18 @@ impl PacmanBackend {
         let actions = &plan.proposal.actions;
         let requested = actions
             .iter()
-            .find(|action| action.cause == ActionCause::Requested)
-            .ok_or_else(|| unknown("no-requested-package"))?;
-        let arguments = match &requested.artifact {
-            Some(found) => install_arguments(&format!("{}/{}", found.repository, requested.name)),
-            None => remove_arguments(&requested.name),
+            .find(|action| action.cause == ActionCause::Requested);
+        let arguments = match (plan.change, requested) {
+            (ChangeRequest::Update, None) => UPDATE.map(str::to_owned).into(),
+            (ChangeRequest::Install | ChangeRequest::Remove, Some(requested)) => {
+                match &requested.artifact {
+                    Some(found) => {
+                        install_arguments(&format!("{}/{}", found.repository, requested.name))
+                    }
+                    None => remove_arguments(&requested.name),
+                }
+            }
+            _ => return Err(unknown("no-requested-package")),
         };
         let removed: BTreeSet<_> = actions
             .iter()
@@ -367,8 +479,12 @@ impl PacmanBackend {
         // pacman logs its own command line, and with this path the ID of the operation.
         let directory = private_directory(&format!("{TEMPORARY_PREFIX}{operation_id}-"))?;
         let config = directory.path().join("pacman.conf");
-        let include = format!("Include = {}\n", self.programs.config.display());
-        fs::write(&config, include).map_err(failed)?;
+        if plan.change == ChangeRequest::Update {
+            self.configure_fetched_lists(&config, progress)?;
+        } else {
+            let include = format!("Include = {}\n", self.programs.config.display());
+            fs::write(&config, include).map_err(failed)?;
+        }
         let mut command = self.programs.command("pacman");
         command.arg("--config").arg(&config);
         command.args(["--color", "never"]).args(arguments);
@@ -379,9 +495,8 @@ impl PacmanBackend {
         let mut agreed = false;
         let mut stopped = None;
         let transcript = dialogue::hold(&mut command, directory.path(), |text, question| {
-            if let Some((_, gone)) = dialogue::conflict(question)
-                && removed.contains(gone)
-            {
+            let goes = dialogue::conflict(question).or_else(|| dialogue::replacement(question));
+            if goes.is_some_and(|(_, gone)| removed.contains(gone)) {
                 return Reply::Yes;
             }
             if !PROCEED.contains(&question) {
@@ -402,6 +517,18 @@ impl PacmanBackend {
         if let Some(failure) = stopped {
             return Err(failure);
         }
+        let completion = Completion {
+            succeeded: true,
+            messages: transcript.messages(),
+            failed_steps: transcript.failed_steps(),
+            new_configuration: transcript.new_configuration(),
+        };
+        // pacman only took over the lists, and that needs no question.
+        if !agreed && actions.is_empty() && transcript.has_nothing_to_do() {
+            let native = database.join("sync");
+            self.settled(&database, &plan.proposal.inputs, Some(&native), progress)?;
+            return Ok(completion);
+        }
         if !agreed {
             // It ended before the question, so nothing has changed.
             return Err(if transcript.found_the_lock_held() {
@@ -413,10 +540,7 @@ impl PacmanBackend {
         }
         // From here on no failure may say that nothing has changed. Only a look can.
         if transcript.succeeded() {
-            Ok(Completion {
-                succeeded: true,
-                messages: transcript.messages(),
-            })
+            Ok(completion)
         } else {
             Err(transcript.failure(progress))
         }
@@ -458,12 +582,14 @@ impl PacmanBackend {
         if !database.join("db.lck").exists() {
             return Err(unknown("unlocked-transaction"));
         }
-        let with_lists = !plan.proposal.inputs.package_lists.is_empty();
-        self.settled(database, &plan.proposal.inputs, with_lists, progress)?;
+        // By now pacman has the fetched lists of an update as its own.
+        let native = database.join("sync");
+        let lists = (plan.change != ChangeRequest::Remove).then_some(&*native);
+        self.settled(database, &plan.proposal.inputs, lists, progress)?;
         let mut now = dialogue::listed(text).ok_or_else(malformed)?;
         for package in &mut now {
             // A plain removal has no mark, because it has nothing else.
-            package.removal |= !with_lists;
+            package.removal |= plan.change == ChangeRequest::Remove;
         }
         let mut planned: Vec<_> = plan
             .proposal
@@ -495,13 +621,12 @@ impl PacmanBackend {
     /// A proposal without any answer yet.
     fn proposal(
         &self,
-        database: &Path,
         installed: &[InstalledPackage],
-        with_lists: bool,
+        lists: Option<&Path>,
         progress: Progress,
     ) -> Result<Proposal, BackendFailure> {
         Ok(Proposal {
-            inputs: self.inputs(database, installed, with_lists, progress)?,
+            inputs: self.inputs(installed, lists, progress)?,
             nothing_to_do: false,
             actions: Vec::new(),
             trust: Vec::new(),
@@ -509,31 +634,22 @@ impl PacmanBackend {
             requires_root: true,
             impact: Impact::default(),
             leftovers: None,
+            synchronizes: false,
+            remarks: Vec::new(),
         })
     }
 
     fn inputs(
         &self,
-        database: &Path,
         installed: &[InstalledPackage],
-        with_lists: bool,
+        lists: Option<&Path>,
         progress: Progress,
     ) -> Result<Inputs, BackendFailure> {
         let configuration = self.programs.configuration(&[], progress)?;
-        let mut package_lists = BTreeMap::new();
-        if with_lists {
-            let names = self.programs.configuration(&["--repo-list"], progress)?;
-            for name in names.lines() {
-                let list = database.join("sync").join(format!("{name}.db"));
-                match Digest::of_file(&list) {
-                    Ok(digest) => {
-                        package_lists.insert(name.to_owned(), digest);
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(failed(error)),
-                }
-            }
-        }
+        let package_lists = match lists {
+            Some(lists) => self.package_lists(lists, progress)?,
+            None => BTreeMap::new(),
+        };
         Ok(Inputs {
             authority: BTreeMap::from([
                 ("pacman".to_owned(), self.programs.version()?),
@@ -547,16 +663,36 @@ impl PacmanBackend {
         })
     }
 
+    /// The digest of each repository's list in a directory.
+    fn package_lists(
+        &self,
+        directory: &Path,
+        progress: Progress,
+    ) -> Result<BTreeMap<String, Digest>, BackendFailure> {
+        let names = self.programs.configuration(&["--repo-list"], progress)?;
+        let mut lists = BTreeMap::new();
+        for name in names.lines() {
+            match Digest::of_file(&directory.join(format!("{name}.db"))) {
+                Ok(digest) => {
+                    lists.insert(name.to_owned(), digest);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(failed(error)),
+            }
+        }
+        Ok(lists)
+    }
+
     /// Fails when anything that `before` names is not the same now.
     fn settled(
         &self,
         database: &Path,
         before: &Inputs,
-        with_lists: bool,
+        lists: Option<&Path>,
         progress: Progress,
     ) -> Result<(), BackendFailure> {
         let installed = self.installed_packages(database, progress)?;
-        let now = self.inputs(database, &installed, with_lists, progress)?;
+        let now = self.inputs(&installed, lists, progress)?;
         let changed: Vec<_> = [
             (Component::Authority, now.authority != before.authority),
             (Component::Installed, now.installed != before.installed),
@@ -575,19 +711,14 @@ impl PacmanBackend {
         }
     }
 
-    /// Lets pacman prepare the real transaction on the real databases, with its lock and log in a
-    /// directory of its own, and hangs up when it asks whether to go on. `checkupdates` works the
-    /// same way.
+    /// Lets pacman prepare the real transaction with a [`view`] of the databases, and hangs up
+    /// when it asks whether to go on. `checkupdates` works the same way.
     fn rehearse(
         &self,
-        database: &Path,
+        view: &Path,
         arguments: &[String],
         progress: Progress,
     ) -> Result<Rehearsal, BackendFailure> {
-        let directory = private_directory(TEMPORARY_PREFIX)?;
-        for name in ["local", "sync"] {
-            symlink(database.join(name), directory.path().join(name)).map_err(failed)?;
-        }
         let mut command = if rustix::process::geteuid().is_root() {
             self.programs.command("pacman")
         } else {
@@ -600,18 +731,23 @@ impl PacmanBackend {
             command
         };
         command.arg("--config").arg(&self.programs.config);
-        command.arg("--dbpath").arg(directory.path());
-        command.arg("--logfile").arg(directory.path().join("log"));
+        command.arg("--dbpath").arg(view);
+        command.arg("--logfile").arg(view.join("log"));
         command.args(["--color", "never"]).args(arguments);
         self.keep_list_format(&mut command, progress)?;
 
         let (mut listed, mut unexpected) = (None, None);
-        let (mut replaced, mut protected) = (BTreeMap::new(), None);
-        let transcript = dialogue::hold(&mut command, directory.path(), |text, question| {
+        let (mut replaced, mut protected) = (Vec::new(), None);
+        let transcript = dialogue::hold(&mut command, view, |text, question| {
+            let conflict = dialogue::conflict(question);
             if PROCEED.contains(&question) {
                 listed = Some(dialogue::listed(text));
-            } else if let Some((new, gone)) = dialogue::conflict(question) {
-                replaced.insert(gone.to_owned(), new.to_owned());
+            } else if let Some((new, gone)) = conflict.or_else(|| dialogue::replacement(question)) {
+                replaced.push(Replaced {
+                    gone: gone.to_owned(),
+                    successor: new.to_owned(),
+                    declared: conflict.is_none(),
+                });
                 return Reply::Yes;
             } else if question.starts_with(":: HoldPkg was found in target list.") {
                 protected = Some("pacman.conf protects this package with HoldPkg".to_owned());
@@ -647,19 +783,21 @@ impl PacmanBackend {
         })
     }
 
-    /// The exact files of an installation, in the order in which pacman installs them.
-    fn artifacts(&self, target: &str, progress: Progress) -> Result<Vec<Found>, BackendFailure> {
-        let text = self
-            .programs
-            .pacman([
-                "-Sp",
-                "--needed",
-                "--print-format",
-                "%r\t%n\t%v\t%a\t%f\t%h\t%s",
-                "--",
-                target,
-            ])?
-            .complete(progress)?;
+    /// The exact files that pacman selects, in the order in which it installs them.
+    fn artifacts(
+        &self,
+        view: &Path,
+        selection: &[&str],
+        progress: Progress,
+    ) -> Result<Vec<Found>, BackendFailure> {
+        let mut arguments: Vec<&OsStr> = vec![
+            "--dbpath".as_ref(),
+            view.as_ref(),
+            "--print-format".as_ref(),
+            "%r\t%n\t%v\t%a\t%f\t%h\t%s".as_ref(),
+        ];
+        arguments.extend(selection.iter().map(OsStr::new));
+        let text = self.programs.pacman(arguments)?.complete(progress)?;
         text.lines()
             .map(|line| {
                 let fields: Vec<_> = line.split('\t').collect();
@@ -732,8 +870,8 @@ impl PacmanBackend {
         Ok(Some(blocker(
             BlockerCode::PartialUpgrade,
             format!(
-                "{reason}. Arch does not support partial upgrades: upgrade the whole system with \
-                 `pacman -Syu`, then ask for a new plan"
+                "{reason}. Arch does not support partial upgrades: update the whole system with \
+                 `scud sources refresh` and `scud update`, then ask for a new plan"
             ),
         )))
     }
@@ -844,6 +982,11 @@ impl Found {
     fn identity(&self) -> (&str, &str) {
         (&self.name, &self.version)
     }
+
+    /// Whether pacman means this package by `name` or `name-version`.
+    fn is_called(&self, text: &str) -> bool {
+        text == self.name || text == format!("{}-{}", self.name, self.version)
+    }
 }
 
 fn removal(package: &InstalledPackage, cause: ActionCause) -> Action {
@@ -876,6 +1019,15 @@ fn size_change(text: &str) -> Option<String> {
         .or_else(|| line("Total Installed Size:"))
         .map(signed)
         .or_else(|| Some(format!("-{}", line("Total Removed Size:")?)))
+}
+
+/// A database directory with the installed packages and these lists. pacman's lock and log for it
+/// are apart from the real ones.
+fn view(database: &Path, lists: &Path) -> Result<TempDir, BackendFailure> {
+    let directory = private_directory(TEMPORARY_PREFIX)?;
+    symlink(database.join("local"), directory.path().join("local")).map_err(failed)?;
+    symlink(lists, directory.path().join("sync")).map_err(failed)?;
+    Ok(directory)
 }
 
 fn private_directory(prefix: &str) -> Result<TempDir, BackendFailure> {
