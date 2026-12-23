@@ -23,5 +23,5 @@ pub use environments::{
     resolve,
 };
 pub use journal::{Entry, Journal, JournalWriter};
-pub use ledger::Ledger;
+pub use ledger::{Held, Ledger};
 pub use store::{InventoryStore, Recorder, StoreError};
