@@ -52,6 +52,19 @@ impl<'a> Router<'a> {
             .clone())
     }
 
+    /// The environment that a request for a package is about.
+    pub fn target_of(
+        &self,
+        selector: &PackageSelector,
+        operation: Operation,
+    ) -> Result<TargetIdentity, Error> {
+        let bound = self.route(selector);
+        let (bound, _) = bound.map_err(|cause| Error::new(cause, Some(operation)))?;
+        Ok(Target::bind(bound.backend.id(), &bound.record)
+            .identity()
+            .clone())
+    }
+
     pub fn inventory(&self, progress: Progress) -> Result<Answer<Vec<InstalledPackage>>, Error> {
         let bound = self
             .bind(None)

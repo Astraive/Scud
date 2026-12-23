@@ -644,7 +644,7 @@ fn permitted(settings: &EffectiveSettings, distribution: &SourceId) -> Result<()
     }
 }
 
-fn request_id(given: Option<&str>) -> Result<RequestId> {
+pub fn request_id(given: Option<&str>) -> Result<RequestId> {
     if let Some(given) = given {
         return Ok(given.parse()?);
     }

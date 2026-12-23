@@ -15,6 +15,7 @@ mod envelope;
 mod environment;
 mod error;
 mod export;
+mod history;
 mod identifier;
 mod intent;
 mod inventory;
@@ -49,6 +50,7 @@ pub use export::{
     ExportState, Finding, FindingCode, HandlerChange, HandlerChoice, InspectedExport, ManagedFile,
     Provider,
 };
+pub use history::{Authority, Event, HistoryError, TransactionState};
 pub use identifier::{
     BackendId, EnvironmentId, EnvironmentName, ExportId, IdentifierError, PackageName,
     RepositoryName, RequestId, SourceId,

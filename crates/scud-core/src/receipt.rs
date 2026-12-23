@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Approval, Effect, Evidence, InstallReason, InstalledPackage, Plan, Proposal, Requester,
+    Approval, Effect, Event, Evidence, InstallReason, InstalledPackage, Plan, Proposal, Requester,
     Timestamp,
     inventory::{Difference, differences},
 };
@@ -99,6 +99,9 @@ pub struct Receipt {
     /// `None` until the installed packages have been looked at afterwards. Whether anything
     /// changed is not known until then.
     pub outcome: Option<Outcome>,
+    /// What happened, in order. Empty when nothing was recorded, and in older records.
+    #[serde(default)]
+    pub events: Vec<Event>,
 }
 
 impl Outcome {

@@ -11,7 +11,7 @@ use std::{
     panic,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, UNIX_EPOCH},
 };
@@ -1347,6 +1347,33 @@ fn users_of_an_idle_root_who_come_at_once_all_get_it() {
         });
         assert_eq!(shell.runtime.held().containers[&root].1, "exited");
     }
+}
+
+/// All of them have the same approved plan and the same request.
+#[test]
+fn of_equal_requests_at_once_one_changes_the_root() {
+    let shell = Shell::with_world();
+    let line = "install jq --env work";
+    let shown = shell.ask(&format!("{line} --dry-run"));
+    let plan = shown["payload"]["plan"]["id"].as_str().unwrap();
+    let line = format!("{line} --plan {plan} --request once");
+    let results = thread::scope(|scope| {
+        let jobs = [(); 4].map(|()| scope.spawn(|| shell.ask(&line)));
+        jobs.map(|job| job.join().unwrap())
+    });
+    let count = |status: &str| results.iter().filter(|one| one["status"] == status).count();
+    assert_eq!(
+        (count("success"), count("unchanged")),
+        (1, 3),
+        "{results:#?}"
+    );
+    let receipt = |result: &Value| result["payload"]["receipt"].clone();
+    assert!(
+        results
+            .iter()
+            .all(|one| receipt(one) == receipt(&results[0]))
+    );
+    assert_eq!(shell.world().applied.load(Relaxed), 1);
 }
 
 #[test]

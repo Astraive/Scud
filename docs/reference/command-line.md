@@ -119,6 +119,8 @@ The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scu
 
 There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
 
+With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. The ID counts for this change in this environment, and only as long as the environment has the same root.
+
 - **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
 - **Removal** takes only the named package. Dependencies that nothing else needs and changed configuration files, which pacman keeps as `.pacsave`, are listed but not part of the plan.
@@ -145,6 +147,8 @@ Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its 
 | `not-applied` | Nothing changed. |
 | `needs-repair` | Something else than the plan was found, a script, a hook or another step failed, or nothing shows that all of them have finished. |
 | none | Nobody has looked yet, for example after a power failure. No other change starts before `scud reconcile`. |
+
+`scud history <operation>` also shows the states that it went through, with the time and who answers for each: `planned`, `verified`, `applied`, `reconciled`, and `finalized` or `repair-required`. [What they mean](../decisions/scud-txn-001.md) has its own page.
 
 pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.
 
@@ -315,7 +319,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `environment-busy` | Another Scud command works on the environment. |
 | `environment-record-unusable` | The record of environments cannot be read or written. |
 | `storage-already-owned` | The record gives one storage item to two environments. |
-| `request-already-used` | The request ID was used for something else, or that request failed. |
+| `request-already-used` | The request ID was used for something else or for an older generation of the environment, or that request failed. |
 | `image-not-approved` | There is no approved image for this distribution, release and architecture. |
 | `share-refused` | A share cannot be given as it was asked for. The message has every reason. Nothing was created. |
 | `image-mismatch` | Podman has something else than the approved image. |
