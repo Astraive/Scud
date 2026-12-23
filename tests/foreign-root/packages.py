@@ -28,6 +28,8 @@ class Packages:
 
     def blocked(self, arguments):
         result = self.scud(f"{arguments} --dry-run")
+        if result["codes"] != ["plan-blocked"]:
+            print(json.dumps(result, indent=2))
         expect(result["codes"] == ["plan-blocked"] and result["status"] == "rejected", f"`{arguments}` is refused")
         blockers = result["payload"]["plan"]["blockers"]
         print("     " + "\n     ".join(f"{one['code']}: {one['message']}" for one in blockers))
@@ -78,14 +80,14 @@ def lists(work):
     expect(f"Candidate: {found['versionRaw']}" in policy, "Scud's candidate is APT's own")
     expect("jq" not in work.installed(), "a package that is offered is not an installed one")
 
-    path = "/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble-updates"
-    lists = work.inside(f"ls {path}_main_binary-amd64_Packages*")
-    work.inside(f"cp -a {lists} /root/list && apt-get indextargets > /dev/null")
-    # The lists of an earlier day are complete too, but the release does not name them.
-    work.inside(f"/usr/lib/apt/apt-helper cat-file /root/list | sed 's/^Priority: optional/Priority: extra/' > {path}_main_binary-amd64_Packages; "
-                f"test {lists} = {path}_main_binary-amd64_Packages || rm {lists}")
+    lists = "/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_"
+    path, names = f"{lists}noble-updates", work.inside(f"cd /var/lib/apt/lists && ls {lists}noble_main_binary-amd64_Packages*")
+    end = names.partition("_Packages")[2]
+    listed = f"{path}_main_binary-amd64_Packages{end}"
+    # The list of another day is complete and once was signed too, but this release does not name it.
+    work.inside(f"cp -a {listed} /root/list && cp {names} {listed}")
     expect(work.blocked("install jq") == {"package-lists"}, "a list that its release does not name offers nothing")
-    work.inside(f"rm {path}_main_binary-amd64_Packages; cp -a /root/list {lists}")
+    work.inside(f"cp -a /root/list {listed}")
     work.inside(f"cp -a {path}_InRelease /root/release && sed -i 's/^Suite: .*/Suite: other/' {path}_InRelease")
     expect(work.blocked("install jq") == {"package-lists"}, "nor does a release whose signature does not fit")
     work.inside(f"cp -a /root/release {path}_InRelease")
@@ -209,7 +211,7 @@ def refusals(work):
     damaged = work.scud(f"install jq --plan {plan['id']}")
     expect(damaged["codes"] == ["verification-failed"] and work.dpkg() == before,
            "a file with another content is refused, although its name and size fit")
-    work.inside(f"rm '{cache}/{file}'")
+    work.inside(f"rm -f '{cache}/{file}'")
 
     # The root's own hook runs under dpkg's lock, right before Scud's check.
     hook = f"printf X | dd of={cache}/{file} bs=1 seek=200 conv=notrunc 2> /dev/null; true"
@@ -219,7 +221,7 @@ def refusals(work):
     expect(swapped["codes"] == ["stale-plan"] and swapped["payload"]["receipt"]["outcome"]["state"] == "not-applied"
            and work.dpkg() == before, "a file that is exchanged after the last check stops APT before dpkg starts")
     expect(work.state() == "ready", "the environment stays usable")
-    work.inside(f"rm /etc/apt/apt.conf.d/00-swap '{cache}/{file}'")
+    work.inside(f"rm -f /etc/apt/apt.conf.d/00-swap '{cache}/{file}'")
 
     plan = work.plan("install jq")
     work.inside("printf 'Package: jq\\nPin: release n=noble, a=noble\\nPin-Priority: 1001\\n' > /etc/apt/preferences.d/jq")
