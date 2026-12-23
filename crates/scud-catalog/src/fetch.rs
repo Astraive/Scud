@@ -31,9 +31,21 @@ pub struct Tools<'a> {
 }
 
 impl Tools<'_> {
+    pub fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    /// The same programs with less time.
+    pub fn until(&self, deadline: Instant) -> Self {
+        Self {
+            directory: self.directory,
+            deadline,
+        }
+    }
+
     /// Fetches one file. What it is worth is decided by its digest or signature alone.
     pub fn download(&self, address: &str, to: &Path) -> Result<(), SourceFailure> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
+        let left = self.left();
         let mut command = self.command("curl");
         command.args(["--disable", "--fail", "--silent", "--location"]);
         command.args(["--proto", "=http,https,file"]);

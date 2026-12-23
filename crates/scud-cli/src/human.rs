@@ -285,10 +285,13 @@ fn source_line(source: &SourceReport) -> String {
         None | Some(Freshness::Fetched) => "",
         Some(Freshness::Retained) => ", kept because a later attempt failed",
         Some(Freshness::Expired) => ", too old",
-        Some(Freshness::Unavailable) if source.snapshot.is_some() => {
-            ", not checked under the current policy"
-        }
-        Some(Freshness::Unavailable) => ", no metadata",
+        Some(Freshness::Unavailable) => match &source.snapshot {
+            None => ", no metadata",
+            Some(set) if Some(&set.policy_revision) == source.policy_revision.as_ref() => {
+                ", changed on the disk since then, so it needs a refresh"
+            }
+            Some(_) => ", not checked under the current policy",
+        },
     };
     if let Some((at, failure)) = source
         .last_attempt
