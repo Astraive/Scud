@@ -7,10 +7,11 @@ use std::{
 };
 
 use scud_core::{
-    Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest,
-    Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error, InstalledPackage,
-    NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageIndex, PackageSelector, Payload,
-    Plan, PlanId, Receipt, Retry, Router, Severity, Status, TargetIdentity, Timestamp,
+    ActionCause, Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause,
+    ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error,
+    InstalledPackage, NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageIndex,
+    PackageSelector, Payload, Plan, PlanId, Receipt, Retry, Router, Severity, Status,
+    TargetIdentity, Timestamp,
 };
 use scud_store::{Entry, Journal, StoreError};
 
@@ -75,15 +76,49 @@ pub fn may_refresh(target: &TargetIdentity, context: &Context) -> bool {
     records_of(target, context).is_writable
 }
 
+/// What a change is about.
+pub struct Request<'a> {
+    pub change: ChangeRequest,
+    /// `None` for an update.
+    pub package: Option<&'a PackageSelector>,
+    pub chosen: Option<Chosen>,
+}
+
+/// A candidate of a configured source. The environment's own package manager has to install
+/// exactly its file.
+pub struct Chosen {
+    /// As the user would name it.
+    pub name: String,
+    pub sha256: Option<Digest>,
+}
+
+impl Chosen {
+    /// Why a plan is not about this candidate.
+    fn mismatch(&self, plan: &Plan) -> Option<Cause> {
+        let mut actions = plan.proposal.actions.iter();
+        let own = actions.find(|action| action.cause == ActionCause::Requested)?;
+        let planned = own.artifact.as_ref().map(|artifact| &artifact.sha256);
+        (self.sha256.is_none() || planned != self.sha256.as_ref()).then(|| Cause::AnotherFile {
+            package: self.name.clone(),
+            environment: plan.target.environment_id.clone(),
+            listed: self.sha256.clone(),
+        })
+    }
+}
+
 pub fn run(
-    change: ChangeRequest,
-    package: Option<&PackageSelector>,
+    request: &Request,
     options: &ChangeOptions,
     json: bool,
     router: &Router,
     context: &Context,
     progress: Progress,
 ) -> Result<Envelope, Error> {
+    let &Request {
+        change,
+        package,
+        ref chosen,
+    } = request;
     let operation = Operation::from(change);
     let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
     let mut until = deadline();
@@ -122,6 +157,9 @@ pub fn run(
             status: Status::Unchanged,
             ..Envelope::success(operation, target, receipt_payload(receipt))
         });
+    }
+    if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
+        return Ok(refused(plan, &failed(cause)));
     }
     if let Some(approved) = &options.plan {
         let stale = approved.stale(&plan.id);

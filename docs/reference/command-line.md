@@ -36,7 +36,7 @@ A package is written `[source:][repository/]name[version]`. The version is `=`, 
 
 1. The settings and flags may name an environment. Its backend has to report it, and it has to serve the source prefix if there is one.
 2. If the scope disagrees with the named environment, the stronger layer counts. In the same layer it is an error.
-3. Without a named environment, exactly one environment has to fit the scope and source. Scud refuses to guess between several.
+3. Without a named environment, exactly one environment has to fit the scope and source. If nobody set a scope and no environment in system scope has the source that you named, those in user scope count. Scud refuses to guess between several.
 4. If a backend does not answer, Scud reports that. It does not claim that an environment is missing or is the only one.
 
 The default is system scope, which is the native host.
@@ -79,11 +79,11 @@ id = "fd"
 packages = ["arch:fd", "ubuntu-24.04:fd-find"]
 ```
 
-The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and its mirror is the directory that holds `repodata`. Mirrors are tried in their order, and one that hangs uses only its share of `timeout_seconds`. An ID cannot mean two sources: if the system and user settings disagree, or an environment has that source already, the command ends with `source-id-reused`.
+The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and its mirror is the directory that holds `repodata`. Mirrors are tried in their order, and one that hangs uses only its share of `timeout_seconds`. An ID cannot mean two sources: if the system and user settings disagree, or an environment uses that ID for another release, repository or keyring, the command ends with `source-id-reused`.
 
 - **Approve first.** `scud sources approve <id>` shows the release, the repositories and the fingerprints of the keys. Compare them with what the distribution publishes. On a terminal it asks. Otherwise pass the revision it shows with `--policy <revision>`. The approval counts for your user and this source, until the source or its keys change.
-- **Refresh.** `scud sources refresh` fetches every source that is on, two at a time. `--source <id>` names some. A failed one keeps the metadata it had, and the result is `partial` if others worked. Repeating it is safe. Without root the lists for `scud update` are left out.
-- **Search.** `--source <id>` (more than one is possible), `--arch <name>` and `--installed` narrow a search, and all of them have to fit. `--limit` and `--offset` cut the result into parts after that; `total` counts all of it. With `--env`, only that environment is searched.
+- **Refresh.** `scud sources refresh` fetches every source that is on, two at a time. `--source <id>` names some. A failed one keeps the metadata it had, and the result is `partial` if others worked. Repeating it is safe. Without root the lists for `scud update` are left out. With `--env`, only the lists of that environment are fetched.
+- **Search.** `--source <id>` (more than one is possible), `--arch <name>` and `--installed` narrow a search, and all of them have to fit. `--limit` and `--offset` cut the result into parts after that; `total` counts all of it. With `--env`, only that environment is searched. `installed` is `null` when an environment would first have to be started to say it.
 - **Old or missing metadata** is a warning beside the result. No match in a source that has no current metadata is `insufficient-evidence`: the package may well exist.
 - **Versions** are compared by the rules of their own source, so `ubuntu-24.04:jq>=1.7` works and `jq>=1.7` over several package systems does not.
 - **Disable.** `--dry-run` shows which installed packages came from the source and what stops working. Without it, that is recorded for your user. Nothing is uninstalled, and `enable` takes it back.
@@ -93,7 +93,9 @@ The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and
 
 `scud install <name>` takes the native package if there is one, and the plan lists the other candidates with the reason for each. `ubuntu-24.04:jq` means exactly that source, and never falls back to another. If nothing native has the name, one source that fits is chosen, and two are a question.
 
-There is no environment yet that could install such a package. The answer is then an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
+A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`.
+
+Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
 
 The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scud/sources` (`~/.local/share` by default).
 
@@ -244,6 +246,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `insufficient-evidence` | There was no match, but a source could not say whether it has the package. |
 | `version-incomparable` | A version without a source, over several package systems. |
 | `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
+| `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
 | `environment-required` | The package needs an environment of its distribution, and there is none. |
 | `application-no-package` | The name is an application. The message names its packages. |
 | `target-not-configured` | No such environment. |

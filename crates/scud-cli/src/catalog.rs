@@ -10,8 +10,9 @@ use scud_core::{
     CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
     EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness,
     InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
-    PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Router, Routing,
-    SourceFailure, SourceId, SourceReport, TargetIdentity, Trust, cpu,
+    PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Relation,
+    Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
+    VersionConstraint, cpu,
 };
 
 use crate::{
@@ -292,16 +293,12 @@ pub fn install(
     let refused = |cause| Error::new(cause, Some(operation));
     let router = Router::new(context.backends, settings);
     let mut apply = || {
-        let change = ChangeRequest::Install;
-        change::run(
-            change,
-            Some(selector),
-            options,
-            json,
-            &router,
-            context,
-            progress,
-        )
+        let request = change::Request {
+            change: ChangeRequest::Install,
+            package: Some(selector),
+            chosen: None,
+        };
+        change::run(&request, options, json, &router, context, progress)
     };
     let directory = sources::directory(context);
     let scope =
@@ -387,6 +384,18 @@ pub fn install(
     }
     let chosen = answers.found.iter().position(|hit| hit.unfit.is_none());
     let hit = answers.found.remove(chosen.expect("there is one"));
+    if !hit.placement.environments.is_empty() {
+        return in_environment(
+            &hit,
+            routing,
+            &answers.warnings,
+            options,
+            &scope,
+            json,
+            context,
+            progress,
+        );
+    }
     let placement = &hit.placement;
     let userland = [&placement.distribution, &placement.release];
     let userland: Vec<_> = userland.into_iter().flatten().map(String::as_str).collect();
@@ -421,6 +430,68 @@ pub fn install(
     Ok(envelope)
 }
 
+/// Installs a candidate of a configured source into the environment that has its distribution, with
+/// that environment's own package manager.
+#[expect(clippy::too_many_arguments, reason = "the parts of one command")]
+fn in_environment(
+    hit: &Hit<PackageDetail>,
+    routing: Box<Routing>,
+    warnings: &[Cause],
+    options: &ChangeOptions,
+    scope: &Scope,
+    json: bool,
+    context: &Context,
+    progress: Progress,
+) -> Result<Envelope, Error> {
+    let candidate = &hit.record.candidate;
+    let fitting = &hit.placement.environments;
+    let [environment] = &fitting[..] else {
+        return Ok(Envelope {
+            payload: Some(Payload::Routing { routing }),
+            ..Envelope::failure(&Error::new(
+                Cause::AmbiguousEnvironment(fitting.clone()),
+                Some(Operation::Install),
+            ))
+        });
+    };
+    let mut records = scope.environments.iter();
+    let record = records.find(|record| record.environment_id == *environment);
+    let mut configured = scope.settings.configured_sources.iter();
+    let source = configured.find(|source| source.descriptor.id == candidate.source_id);
+    // The environment has its own name for the source, and calls a suite what is a repository.
+    let suite = source.and_then(|source| source.descriptor.suite.as_ref()?.parse().ok());
+    let selector = PackageSelector {
+        source: record.and_then(|record| record.sources.first().cloned()),
+        repository: suite,
+        name: candidate
+            .name
+            .parse()
+            .map_err(|error| Error::new(Cause::Identifier(error), Some(Operation::Install)))?,
+        version: Some(VersionConstraint {
+            relation: Relation::Equal,
+            version: candidate.version_raw.clone(),
+        }),
+    };
+    let settings = scope.settings.clone().within(environment.clone());
+    let request = change::Request {
+        change: ChangeRequest::Install,
+        package: Some(&selector),
+        chosen: Some(change::Chosen {
+            name: name_of(hit),
+            sha256: hit.placement.artifact_sha256.clone(),
+        }),
+    };
+    let router = Router::new(context.backends, &settings);
+    let mut envelope = change::run(&request, options, json, &router, context, progress)?;
+    if let Some(Payload::Plan { routing: shown, .. }) = &mut envelope.payload {
+        *shown = Some(routing);
+    }
+    for warning in warnings {
+        envelope.warn(warning);
+    }
+    Ok(envelope)
+}
+
 fn scope<'a>(
     selector: &PackageSelector,
     named: &BTreeSet<SourceId>,
@@ -447,8 +518,20 @@ fn scope<'a>(
         return Err(Cause::UnknownSource(unknown.clone()));
     }
     // A named environment is the whole request. It takes no packages from other sources.
-    let has_environment = settings.environment.is_some();
     let chosen: Vec<_> = configured.into_iter().filter(asked).collect();
+    // Unless it is the place for a package of a source that was named too.
+    let is_place = settings.environment.as_ref().is_some_and(|named| {
+        let own = |one: &&EnvironmentRecord| one.environment_id == named.value;
+        let serves_it = environments
+            .iter()
+            .find(own)
+            .is_some_and(|one| one.sources.iter().any(|id| chosen.contains(id)));
+        selector.source.as_ref().is_some_and(|source| {
+            sources::environments_of(source, settings, &environments).contains(&named.value)
+        }) && !chosen.is_empty()
+            && !serves_it
+    });
+    let has_environment = settings.environment.is_some() && !is_place;
     let explicit = selector.source.is_some() || !named.is_empty();
     // Without a named environment, one of another scope is not asked.
     let is_asked = |environment: &EnvironmentRecord| {
@@ -599,7 +682,13 @@ impl Scope<'_> {
     }
 
     fn environments_of(&self, source: &SourceId) -> Vec<EnvironmentId> {
-        sources::environments_of(source, self.settings, &self.environments)
+        let mut found = sources::environments_of(source, self.settings, &self.environments);
+        if !self.native
+            && let Some(named) = &self.settings.environment
+        {
+            found.retain(|id| *id == named.value);
+        }
+        found
     }
 
     fn placement(

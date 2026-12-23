@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendFailure, BackendId, Blocker, Capability, Component, EnvironmentError, EnvironmentId,
-    IdentifierError, Operation, Origin, PackageName, PackageSelector, Scope, SelectorError,
-    SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
+    BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
+    EnvironmentId, IdentifierError, Operation, Origin, PackageName, PackageSelector, Scope,
+    SelectorError, SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -75,6 +75,18 @@ pub enum Cause {
     },
     #[error("{package} can only be installed in an environment of {userland}, and there is none")]
     EnvironmentRequired { package: String, userland: String },
+    #[error(
+        "the package manager of `{environment}` would not install the file of `{package}` that its \
+         source lists{}", .listed.as_ref().map_or_else(
+            || ", because the list has no SHA-256 of it".to_owned(),
+            |digest| format!(" with the SHA-256 {digest}")
+        )
+    )]
+    AnotherFile {
+        package: String,
+        environment: EnvironmentId,
+        listed: Option<Digest>,
+    },
     #[error("`{application}` is an application and no package; name one of its packages: {}", .packages.join(", "))]
     ApplicationIsNoPackage {
         application: PackageName,
@@ -241,6 +253,12 @@ impl Cause {
                 "no-eligible-candidate",
                 Domain::Policy,
                 Rejected,
+                Retry::Never,
+            ),
+            Self::AnotherFile { .. } => (
+                "candidate-mismatch",
+                Domain::Backend,
+                VerificationFailed,
                 Retry::Never,
             ),
             Self::EnvironmentRequired { .. } => (

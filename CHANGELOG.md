@@ -10,6 +10,6 @@
 - Added `scud sources refresh` and `scud update`. An update is one plan for the whole system, from package lists that are kept apart from pacman's until pacman makes the update. A part of an update is always refused.
 - Added `scud exec` and `scud env enter`, which run programs in an environment with their own streams, exit code and signals. The root runs only as long as somebody uses it.
 - Added packages in environments: with `--env`, the package commands use the environment's own APT and dpkg, apply exactly the plan that was shown, and never touch the host's packages.
-- Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, and shows what is missing for a package that no environment can install yet.
+- Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, installs a chosen package with the package manager of the environment that has its distribution, and shows what is missing if there is none.
 
 No software releases have shipped.
