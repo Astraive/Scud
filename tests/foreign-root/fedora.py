@@ -77,7 +77,7 @@ def checks(work):
     [trust] = plan["trust"]
     expect(trust["signatureRequired"] and "releaseSigned" not in trust and len(trust["checks"]) == 2,
            "both are named, and only the second one is a signature")
-    lists = f"{CACHE}/fedora-[0-9a-f]*"
+    lists = f"{CACHE}/fedora-????????????????"  # `fedora-cisco-openh264` is longer
     work.inside(f"cd {lists} && cp -a repodata/repomd.xml /root/ && sed -i 's/<revision>/<revision> /' repodata/repomd.xml")
     expect(work.blocked("install jq") == {"package-lists"}, "a list that the metalink does not name offers nothing")
     work.inside(f"cp -a /root/repomd.xml {lists}/repodata/")
