@@ -3,9 +3,10 @@
 use std::fmt::Display;
 
 use scud_core::{
-    Action, ActionCause, ChangeCause, Diagnostic, EffectiveSettings, Envelope, InstalledPackage,
-    Inventory, Owner, PackageCandidate, PackageDetail, PackageIndex, Payload, Plan, Proposal,
-    Receipt, Scope, Setting, Severity,
+    Action, ActionCause, CatalogDetail, ChangeCause, Decision, Diagnostic, EffectiveSettings,
+    Envelope, Freshness, InstalledPackage, Inventory, Owner, PackageCandidate, PackageIndex,
+    Payload, Placement, Plan, Proposal, Receipt, Routing, Scope, Setting, Severity, SourceReport,
+    SourceReview, SourceSwitch, Status, Trust,
 };
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
@@ -38,34 +39,70 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
     let lines = match &envelope.payload {
         Some(Payload::Search {
             candidates,
+            total,
+            offset,
             indexes,
+            sources,
         }) => {
             let mut lines = Vec::new();
             for found in candidates {
-                lines.push(identity(found));
-                if let Some(description) = &found.description {
+                lines.push(identity(&found.candidate));
+                if let Some(description) = &found.candidate.description {
                     lines.push(clip(&format!("    {description}"), width));
                 }
+                lines.extend(place_line(&found.placement));
             }
-            if candidates.is_empty() {
+            if candidates.len() < *total {
+                lines.push(format!(
+                    "{} of {total} matches, after the first {offset}.",
+                    candidates.len()
+                ));
+            }
+            if *total == 0 {
                 lines.push(format!("No matching packages{place}."));
             }
-            lines.push(index_line(indexes));
+            lines.extend(looked_through(indexes, sources));
             lines
         }
-        Some(Payload::Info { package, indexes }) => {
+        Some(Payload::Info {
+            package,
+            indexes,
+            sources,
+        }) => {
             let mut lines = detail_lines(package);
-            lines.push(index_line(indexes));
+            lines.extend(looked_through(indexes, sources));
             lines
         }
-        Some(Payload::Refresh { indexes }) => vec![format!(
-            "Fetched package lists{place}: {}.{}",
-            list_ages(indexes),
-            match envelope.target.as_ref().map(|target| target.owner.scope()) {
-                Some(Scope::User) => "",
-                _ => " The native ones were not changed.",
+        Some(Payload::Refresh { indexes, sources }) => {
+            let mut lines: Vec<_> = sources.iter().map(source_line).collect();
+            if let Some(target) = &envelope.target {
+                let native = match target.owner.scope() {
+                    Scope::User => "",
+                    Scope::System => " The native ones were not changed.",
+                };
+                lines.push(format!(
+                    "Fetched package lists{place}: {}.{native}",
+                    list_ages(indexes)
+                ));
             }
-        )],
+            lines
+        }
+        Some(Payload::Sources { sources }) if sources.is_empty() => {
+            vec!["No sources.".to_owned()]
+        }
+        Some(Payload::Sources { sources }) => sources.iter().map(source_line).collect(),
+        Some(Payload::SourceReview { review }) => {
+            let mut lines = review_lines(review);
+            if !review.approved {
+                lines.push("Nothing was approved.".to_owned());
+                lines.push(format!(
+                    "To approve exactly this: scud sources approve {} --policy {}",
+                    review.policy.source_id, review.policy_revision
+                ));
+            }
+            lines
+        }
+        Some(Payload::SourceSwitch { switch }) => switch_lines(switch, envelope.status),
         Some(Payload::Inventory(inventory)) => {
             let authority = envelope
                 .target
@@ -75,8 +112,44 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
         }
         Some(Payload::Settings(settings)) => settings_lines(settings),
         Some(Payload::Environment(payload)) => crate::environments::lines(payload),
-        Some(Payload::Plan { plan }) => {
+        Some(Payload::PendingPlan { pending, routing }) => {
+            let detail = &pending.package.detail;
+            let size = |size: &Option<String>| size.clone().unwrap_or_else(|| "unknown".to_owned());
+            let mut lines = vec![format!(
+                "{} {}, not solved:",
+                pending.change,
+                identity(&detail.candidate)
+            )];
+            lines.extend(pending.missing.iter().map(|missing| {
+                let userland = [&missing.distribution, &missing.release]
+                    .into_iter()
+                    .flatten();
+                let userland: Vec<_> = userland.map(String::as_str).collect();
+                format!(
+                    "  missing: an environment of {} for {}",
+                    userland.join(" "),
+                    missing.arch
+                )
+            }));
+            lines.push(format!(
+                "  this package alone: download {}, installed {}",
+                size(&detail.download_size_raw),
+                size(&detail.installed_size_raw)
+            ));
+            lines.push(
+                "  which other packages it needs is unknown until that environment exists"
+                    .to_owned(),
+            );
+            lines.extend(routing_lines(routing));
+            lines.push(
+                "Incomplete preview without a plan ID. Nothing was created or changed.".to_owned(),
+            );
+            lines
+        }
+        Some(Payload::Routing { routing }) => routing_lines(routing),
+        Some(Payload::Plan { plan, routing }) => {
             let mut lines = plan_lines(plan);
+            lines.extend(routing.iter().flat_map(|routing| routing_lines(routing)));
             lines.push("Preview only. Nothing was changed.".to_owned());
             if plan.is_applicable() {
                 let package = plan.package.as_ref();
@@ -144,9 +217,188 @@ fn index_line(indexes: &[PackageIndex]) -> String {
     }
 }
 
-fn detail_lines(package: &PackageDetail) -> Vec<String> {
+/// `    installed in native (1.8.1-1)`. Nothing when there is nothing to tell apart.
+fn place_line(placement: &Placement) -> Option<String> {
+    let mut parts = Vec::new();
+    if placement.cpu_fits == Some(false) {
+        parts.push("for another CPU than this machine's".to_owned());
+    }
+    if !placement.applications.is_empty() {
+        let names: Vec<_> = placement
+            .applications
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        parts.push(format!("application {}", names.join(" and ")));
+    }
+    match &placement.installed {
+        None => parts.push("not known whether it is installed".to_owned()),
+        Some(installed) if installed.is_empty() => {}
+        Some(installed) => {
+            let places: Vec<_> = installed
+                .iter()
+                .map(|instance| format!("{} ({})", instance.environment_id, instance.version_raw))
+                .collect();
+            parts.push(format!("installed in {}", places.join(" and ")));
+        }
+    }
+    (!parts.is_empty()).then(|| format!("    {}", parts.join(", ")))
+}
+
+/// Which lists and which other sources a result comes from, and how old they are.
+fn looked_through(indexes: &[PackageIndex], sources: &[SourceReport]) -> Vec<String> {
+    let configured = || {
+        sources
+            .iter()
+            .filter(|source| source.trust != Trust::Native)
+    };
+    let mut lines = Vec::new();
+    if !indexes.is_empty() || configured().next().is_none() {
+        lines.push(index_line(indexes));
+    }
+    lines.extend(configured().map(source_line));
+    lines
+}
+
+/// `ubuntu-24.04 (ubuntu 24.04, apt): approved, metadata of ... fetched at ...`
+fn source_line(source: &SourceReport) -> String {
+    let release: Vec<_> = [&source.distribution, &source.release]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .chain([source.ecosystem.as_str()])
+        .collect();
+    let trust = match source.trust {
+        Trust::Native => "trusted as the native package manager is configured",
+        Trust::Approved => "approved",
+        Trust::NotApproved => "not approved yet",
+        Trust::Changed => "changed since it was approved, so it has to be approved again",
+        Trust::Disabled => "disabled",
+        Trust::Excluded => "excluded by policy.allowed_sources",
+        Trust::NoKeys => "without a readable keyring",
+    };
+    let mut line = format!(
+        "Source {} ({}): {trust}",
+        source.source_id,
+        release.join(" ")
+    );
+    if let (Some(snapshot), Some(fetched_at)) = (&source.snapshot, &source.fetched_at) {
+        line += &format!(
+            ", metadata of {} fetched at {fetched_at}",
+            snapshot.published_at
+        );
+    }
+    line += match source.freshness {
+        None | Some(Freshness::Fetched) => "",
+        Some(Freshness::Retained) => ", kept because a later attempt failed",
+        Some(Freshness::Expired) => ", too old",
+        Some(Freshness::Unavailable) => match &source.snapshot {
+            None => ", no metadata",
+            Some(set) if Some(&set.policy_revision) == source.policy_revision.as_ref() => {
+                ", changed on the disk since then, so it needs a refresh"
+            }
+            Some(_) => ", not checked under the current policy",
+        },
+    };
+    if let Some((at, failure)) = source
+        .last_attempt
+        .as_ref()
+        .and_then(|attempt| Some((&attempt.at, attempt.failure.as_ref()?)))
+    {
+        line += &format!("; the attempt at {at} failed: {failure}");
+    }
+    line
+}
+
+/// The whole policy and the question whether to trust it.
+pub fn approval_question(review: &SourceReview) -> String {
+    let lines: String = review_lines(review)
+        .iter()
+        .map(|line| plain(line) + "\n")
+        .collect();
+    lines + "Trust this source? [y/N] "
+}
+
+fn review_lines(review: &SourceReview) -> Vec<String> {
+    let policy = &review.policy;
+    let repositories: Vec<_> = policy
+        .repositories
+        .iter()
+        .map(|name| name.as_str())
+        .collect();
+    let mut lines = vec![
+        format!(
+            "Source {}: {} {} for {}, {}`{}`, repositories {}",
+            policy.source_id,
+            policy.distribution,
+            policy.release,
+            policy.arch,
+            policy
+                .suite
+                .as_ref()
+                .map_or_else(String::new, |suite| format!("suite {suite} of ")),
+            policy.origin,
+            repositories.join(", ")
+        ),
+        format!("Keys that may sign it: {}", review.keys.join(", ")),
+        format!("Keyring: SHA-256 {}", policy.keyring_sha256),
+    ];
+    if let Some(earlier) = &review.replaces {
+        lines.push(format!(
+            "It replaces the policy that user {} approved at {}. Metadata from before is not used \
+             any more.",
+            earlier.actor_uid, earlier.approved_at
+        ));
+    }
+    lines.push(format!("Policy: {}", review.policy_revision));
+    if review.approved {
+        lines.push("Approved, for this user and this source alone.".to_owned());
+    }
+    lines
+}
+
+fn switch_lines(switch: &SourceSwitch, status: Status) -> Vec<String> {
+    let id = &switch.source_id;
+    let mut lines = vec![match (switch.enabled, switch.applied) {
+        (_, false) if status == Status::Unchanged => format!("Source {id} is so already."),
+        (true, _) => format!("Source {id} is enabled again."),
+        (false, true) => format!("Source {id} is disabled."),
+        (false, false) => format!("Preview only. Source {id} would be disabled."),
+    }];
+    if switch.enabled {
+        return lines;
+    }
+    for blocked in &switch.blocked {
+        let changes: Vec<_> = blocked.changes.iter().map(ToString::to_string).collect();
+        lines.push(format!(
+            "Not possible in {} without it: {}",
+            blocked.environment_id,
+            changes.join(", ")
+        ));
+    }
+    lines.push(match &switch.dependants {
+        None => "It is not known which installed packages came from it.".to_owned(),
+        Some(packages) if packages.is_empty() => "No installed package came from it.".to_owned(),
+        Some(packages) => {
+            let names: Vec<_> = packages
+                .iter()
+                .map(|package| package.name.as_str())
+                .collect();
+            format!(
+                "{} installed packages stay and get no updates from it: {}",
+                packages.len(),
+                names.join(", ")
+            )
+        }
+    });
+    lines
+}
+
+fn detail_lines(package: &CatalogDetail) -> Vec<String> {
+    let (placement, package) = (&package.placement, &package.detail);
     let licenses = package.licenses.as_ref().map(|names| names.join(", "));
     let mut lines = vec![identity(&package.candidate)];
+    lines.extend(place_line(placement));
     for (label, value) in [
         ("description", &package.candidate.description),
         ("url", &package.url),
@@ -162,7 +414,34 @@ fn detail_lines(package: &PackageDetail) -> Vec<String> {
     lines
 }
 
-/// The whole plan and the question whether to apply it.
+/// Every candidate and why it was chosen or not.
+fn routing_lines(routing: &Routing) -> Vec<String> {
+    let considered = routing.considered.iter().map(|considered| {
+        format!(
+            "Considered {}: {}",
+            identity(&considered.entry.candidate),
+            decision(considered.decision)
+        )
+    });
+    considered.collect()
+}
+
+pub fn decision(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Selected => "selected",
+        Decision::NativePreferred => "native packages come first; name the source to get this one",
+        Decision::OtherRepositoryFirst => "pacman prefers another repository",
+        Decision::Ambiguous => "fits as well as another one; name the source",
+        Decision::SourceDisabled => "its source is disabled",
+        Decision::SourceExcluded => "its source is excluded by policy.allowed_sources",
+        Decision::PolicyChanged => {
+            "its source has no metadata that was checked under an approved policy"
+        }
+        Decision::StaleMetadata => "the metadata of its source is too old; refresh it",
+        Decision::WrongArchitecture => "it is for another CPU",
+    }
+}
+
 /// What leads a later command to the same environment. The machine's own packages need nothing.
 fn environment_option(plan: &Plan) -> String {
     match plan.target.owner {
@@ -171,6 +450,7 @@ fn environment_option(plan: &Plan) -> String {
     }
 }
 
+/// The whole plan and the question whether to apply it.
 pub fn question(plan: &Plan) -> String {
     let lines: String = plan_lines(plan)
         .iter()

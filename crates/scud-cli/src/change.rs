@@ -7,10 +7,11 @@ use std::{
 };
 
 use scud_core::{
-    Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause, ChangeRequest, Completion,
-    Component, Diagnostic, Digest, Domain, Ending, Envelope, Error, InstalledPackage,
-    NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageSelector, Payload, Plan, PlanId,
-    Receipt, Retry, Router, Severity, Status, TargetIdentity, Timestamp,
+    ActionCause, Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause,
+    ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error,
+    InstalledPackage, NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageIndex,
+    PackageSelector, Payload, Plan, PlanId, Receipt, Retry, Router, Severity, Status,
+    TargetIdentity, Timestamp,
 };
 use scud_store::{Entry, Journal, StoreError};
 
@@ -32,6 +33,13 @@ pub struct ChangeOptions {
     /// How long to wait for another package manager to finish.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
+}
+
+impl ChangeOptions {
+    /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
+    pub fn is_preview(&self, json: bool) -> bool {
+        self.dry_run || json && self.plan.is_none()
+    }
 }
 
 /// Where the operations of one owner are recorded, and whether this user may write there.
@@ -63,15 +71,54 @@ fn records_of(target: &TargetIdentity, context: &Context) -> Records {
     }
 }
 
+/// Whether this user may fetch package lists for an environment.
+pub fn may_refresh(target: &TargetIdentity, context: &Context) -> bool {
+    records_of(target, context).is_writable
+}
+
+/// What a change is about.
+pub struct Request<'a> {
+    pub change: ChangeRequest,
+    /// `None` for an update.
+    pub package: Option<&'a PackageSelector>,
+    pub chosen: Option<Chosen>,
+}
+
+/// A candidate of a configured source. The environment's own package manager has to install
+/// exactly its file.
+pub struct Chosen {
+    /// As the user would name it.
+    pub name: String,
+    pub sha256: Option<Digest>,
+}
+
+impl Chosen {
+    /// Why a plan is not about this candidate.
+    fn mismatch(&self, plan: &Plan) -> Option<Cause> {
+        let mut actions = plan.proposal.actions.iter();
+        let own = actions.find(|action| action.cause == ActionCause::Requested)?;
+        let planned = own.artifact.as_ref().map(|artifact| &artifact.sha256);
+        (self.sha256.is_none() || planned != self.sha256.as_ref()).then(|| Cause::AnotherFile {
+            package: self.name.clone(),
+            environment: plan.target.environment_id.clone(),
+            listed: self.sha256.clone(),
+        })
+    }
+}
+
 pub fn run(
-    change: ChangeRequest,
-    package: Option<&PackageSelector>,
+    request: &Request,
     options: &ChangeOptions,
     json: bool,
     router: &Router,
     context: &Context,
     progress: Progress,
 ) -> Result<Envelope, Error> {
+    let &Request {
+        change,
+        package,
+        ref chosen,
+    } = request;
     let operation = Operation::from(change);
     let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
     let mut until = deadline();
@@ -87,8 +134,7 @@ pub fn run(
     };
     let unusable = |error: StoreError| failed(journal_cause(&error));
 
-    // Whoever reads JSON is no person who could answer.
-    let preview = options.dry_run || json && options.plan.is_none();
+    let preview = options.is_preview(json);
     let may_apply = !preview && (options.plan.is_some() || context.ask.is_some());
     let is_root = context.actor_uid == 0;
     if plan.proposal.nothing_to_do {
@@ -112,6 +158,9 @@ pub fn run(
             ..Envelope::success(operation, target, receipt_payload(receipt))
         });
     }
+    if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
+        return Ok(refused(plan, &failed(cause)));
+    }
     if let Some(approved) = &options.plan {
         let stale = approved.stale(&plan.id);
         if !stale.is_empty() {
@@ -124,7 +173,14 @@ pub fn run(
     }
     if preview {
         let plan = Box::new(plan);
-        return Ok(Envelope::success(operation, target, Payload::Plan { plan }));
+        return Ok(Envelope::success(
+            operation,
+            target,
+            Payload::Plan {
+                plan,
+                routing: None,
+            },
+        ));
     }
     if plan.proposal.requires_root && !is_root {
         return Ok(refused(plan, &failed(Cause::RootRequired)));
@@ -238,12 +294,15 @@ pub fn run(
     Ok(finished(operation, entry.receipt, applied.err()))
 }
 
-/// Fetches package lists for a later update. The lists that an update uses must not change under
-/// it, so this waits for its turn like an operation, and is none.
-pub fn refresh(router: &Router, context: &Context, progress: Progress) -> Result<Envelope, Error> {
-    let operation = Operation::Refresh;
-    let failed = |cause| Error::new(cause, Some(operation));
-    let target = router.target(operation)?;
+/// Fetches the package lists for a later update. The lists that an update uses must not change
+/// under it, so this waits for its turn like an operation, and is none.
+pub fn refresh(
+    router: &Router,
+    context: &Context,
+    progress: Progress,
+) -> Result<Answer<Vec<PackageIndex>>, Error> {
+    let failed = |cause| Error::new(cause, Some(Operation::Refresh));
+    let target = router.target(Operation::Refresh)?;
     let records = records_of(&target, context);
     if !records.is_writable {
         return Err(failed(Cause::RootRequired));
@@ -252,11 +311,7 @@ pub fn refresh(router: &Router, context: &Context, progress: Progress) -> Result
         .journal
         .lock(Instant::now() + Duration::from_secs(DEFAULT_WAIT.into()))
         .map_err(|error| failed(journal_cause(&error)))?;
-    let answer = router.refresh(progress)?;
-    let payload = Payload::Refresh {
-        indexes: answer.value,
-    };
-    Ok(Envelope::success(operation, Some(answer.target), payload))
+    router.refresh(progress)
 }
 
 /// Looks at the environment of every operation without a known outcome and records what it finds.
@@ -417,6 +472,7 @@ fn refused(plan: Plan, error: &Error) -> Envelope {
     Envelope {
         payload: Some(Payload::Plan {
             plan: Box::new(plan),
+            routing: None,
         }),
         ..Envelope::failure(error)
     }

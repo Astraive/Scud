@@ -19,6 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+httpdate.workspace = true
 jsonschema.workspace = true
 scud-store.workspace = true
 tempfile.workspace = true

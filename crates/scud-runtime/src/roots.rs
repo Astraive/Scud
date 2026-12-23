@@ -5,7 +5,8 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use scud_core::{
     BackendFailure, Component, Digest, EnvironmentError, EnvironmentRecord, EnvironmentState,
-    EnvironmentView, InstalledPackage, Plan, RootGeneration, StateCode, TargetIdentity,
+    EnvironmentView, InstalledPackage, Plan, RootGeneration, StateCode, TargetIdentity, Userland,
+    UserlandRepository,
 };
 use scud_store::EnvironmentRegistry;
 
@@ -110,9 +111,19 @@ impl<'a> Roots<'a> {
                     owner: identity.owner,
                     generation: identity.generation,
                     sources: BTreeSet::from([view.environment.root().distribution.clone()]),
+                    userland: Some(userland(view.environment.root())),
                 }
             })
             .collect())
+    }
+
+    /// Whether asking the environment something would first have to start its root.
+    pub fn is_idle(&self, target: &TargetIdentity) -> bool {
+        let state = || {
+            let view = self.registry.read()?.current(&self.of_runtime(target))?;
+            self.runtime.state(&view.environment.root().root)
+        };
+        state().as_deref() != Ok("running")
     }
 
     /// Starts the root of an environment. An `unfinished` one can only be looked at.
@@ -238,6 +249,30 @@ impl<'a> Roots<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// What the record says about the root. Nobody has to start it for that.
+fn userland(root: &RootGeneration) -> Userland {
+    let guest = root.guest.as_ref();
+    let keyring = |path: &str| {
+        let mut known = guest?.keyrings.iter();
+        let found = known.find(|keyring| keyring.path == path)?;
+        found.sha256.clone().try_into().ok()
+    };
+    Userland {
+        distribution: root.distribution.to_string(),
+        release: root.release.clone(),
+        arch: guest.map_or_else(|| root.arch.clone(), |guest| guest.package_arch.clone()),
+        repositories: root
+            .repositories
+            .iter()
+            .map(|repository| UserlandRepository {
+                suites: repository.suites.clone(),
+                components: repository.components.clone(),
+                keyring_sha256: keyring(&repository.signed_by),
+            })
+            .collect(),
     }
 }
 

@@ -1,11 +1,14 @@
-use std::{cmp::Ordering, collections::BTreeSet};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use crate::{
     Action, AuthorizedPlan, Backend, BackendFailure, Blocker, BlockerCode, Capability, Cause,
-    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EnvironmentRecord,
-    Error, Evidence, HostComponent, InstalledPackage, Lookup, Operation, PackageCandidate,
-    PackageChange, PackageDetail, PackageIndex, PackageRequest, PackageSelector, Plan, Policy,
-    SourceId, StateCode, Target, TargetIdentity,
+    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EnvironmentId,
+    EnvironmentRecord, Error, Evidence, HostComponent, InstalledPackage, Layer, Lookup, Operation,
+    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, PackageSelector,
+    Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -60,6 +63,68 @@ impl<'a> Router<'a> {
         })
     }
 
+    /// Every environment that answers.
+    pub fn environments(&self) -> Vec<EnvironmentRecord> {
+        let known = self.backends.iter();
+        known
+            .flat_map(|backend| backend.environments().unwrap_or_default())
+            .collect()
+    }
+
+    /// The sources that environments bring themselves, with the backend that manages them.
+    pub fn native_sources(&self) -> BTreeMap<SourceId, String> {
+        let known = self.backends.iter().flat_map(|backend| {
+            let records = backend.environments().unwrap_or_default();
+            let sources = records.into_iter().flat_map(|record| record.sources);
+            sources.map(|source| (source, backend.id().to_string()))
+        });
+        known.collect()
+    }
+
+    /// Whether asking this environment would start it. Nobody waits for that who only looks
+    /// something up.
+    pub fn is_idle(&self, environment: &EnvironmentId) -> bool {
+        self.bound(environment).is_none_or(|bound| {
+            bound
+                .backend
+                .is_idle(&Target::bind(bound.backend.id(), &bound.record))
+        })
+    }
+
+    fn bound(&self, environment: &EnvironmentId) -> Option<Bound<'a>> {
+        self.backends.iter().find_map(|&backend| {
+            let records = backend.environments().ok()?;
+            let mut records = records.into_iter();
+            let record = records.find(|record| record.environment_id == *environment)?;
+            Some(Bound { backend, record })
+        })
+    }
+
+    /// What one environment has installed, for a request that is not about it alone. With a
+    /// `source`, only the packages that came from it.
+    pub fn installed_in(
+        &self,
+        environment: &EnvironmentId,
+        source: Option<&SourceId>,
+        operation: Operation,
+        progress: Progress,
+    ) -> Result<Vec<InstalledPackage>, Error> {
+        let bound = self.bound(environment).ok_or_else(|| {
+            let cause = Cause::UnknownEnvironment(environment.clone());
+            Error::new(cause, Some(operation))
+        })?;
+        let answer = bound.dispatch(operation, Capability::Inventory, |target| {
+            let mut packages = bound.backend.inventory(target, progress)?;
+            if let Some(source) = source {
+                let names = bound.backend.installed_from(target, source, progress)?;
+                packages.retain(|package| names.contains(&package.name));
+            }
+            packages.sort();
+            Ok(packages)
+        })?;
+        Ok(answer.value)
+    }
+
     pub fn search(
         &self,
         selector: &PackageSelector,
@@ -76,47 +141,20 @@ impl<'a> Router<'a> {
         })
     }
 
-    /// Finds the one candidate that the selector names. A name that fits several is an error,
-    /// because picking one of them would be a guess.
+    /// Every candidate with exactly the name of the selector.
     pub fn info(
         &self,
         selector: &PackageSelector,
         progress: Progress,
-    ) -> Result<Answer<(PackageDetail, Vec<PackageIndex>)>, Error> {
+    ) -> Result<Answer<Lookup<PackageDetail>>, Error> {
         let (bound, request) = self
             .route(selector)
             .map_err(|cause| Error::new(cause, Some(Operation::Info)))?;
-        let Answer { target, value } =
-            bound.dispatch(Operation::Info, Capability::Info, |target| {
-                let lookup = bound.backend.info(target, &request, progress)?;
-                check_sources(lookup.found.iter().map(|found| &found.candidate), &request)?;
-                Ok(lookup)
-            })?;
-        let mut found = value.found;
-        found.sort();
-        if found.len() == 1 {
-            return Ok(Answer {
-                target,
-                value: (found.remove(0), value.indexes),
-            });
-        }
-        let cause = match found.as_slice() {
-            [] => Cause::PackageNotFound(selector.clone()),
-            several => Cause::AmbiguousPackage(
-                several
-                    .iter()
-                    .map(|PackageDetail { candidate, .. }| {
-                        format!(
-                            "{}:{}/{}",
-                            candidate.source_id, candidate.repository, candidate.name
-                        )
-                    })
-                    .collect(),
-            ),
-        };
-        Err(Error {
-            target: Some(Box::new(target)),
-            ..Error::new(cause, Some(Operation::Info))
+        bound.dispatch(Operation::Info, Capability::Info, |target| {
+            let mut lookup = bound.backend.info(target, &request, progress)?;
+            check_sources(lookup.found.iter().map(|found| &found.candidate), &request)?;
+            lookup.found.sort();
+            Ok(lookup)
         })
     }
 
@@ -405,7 +443,13 @@ impl<'a> Router<'a> {
         if let Some(cause) = unanswered {
             return Err(cause);
         }
-        known.retain(|bound| bound.record.owner.scope() == scope.value && serves(bound));
+        known.retain(serves);
+        let in_scope = |bound: &Bound| bound.record.owner.scope() == scope.value;
+        // Nobody chose the default scope, so it does not outweigh a source that somebody named.
+        let is_chosen = scope.origin.layer != Layer::Default;
+        if source.is_none() || is_chosen || known.iter().any(in_scope) {
+            known.retain(in_scope);
+        }
         match known.len() {
             0 => Err(Cause::NoEnvironment(scope.value)),
             1 => Ok(known.remove(0)),
