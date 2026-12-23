@@ -444,7 +444,9 @@ fn refresh(
     if let Some(catalog) = catalog {
         for refreshed in catalog.refresh(&configured) {
             match refreshed {
-                Ok(refreshed) => {
+                Ok(mut refreshed) => {
+                    let id = &refreshed.report.source_id;
+                    refreshed.report.environments = environments_of(id, settings, environments);
                     refreshed.remarks.iter().for_each(|text| progress(text));
                     worked |= refreshed.failure.is_none();
                     failures.extend(refreshed.failure.map(Cause::Source));
