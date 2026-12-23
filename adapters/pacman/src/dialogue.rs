@@ -146,12 +146,41 @@ impl Transcript {
         lines.map_while(|line| line.strip_prefix(":: ")).collect()
     }
 
+    /// The errors since the first `agreed` bytes. pacman reports success even if a script or hook
+    /// failed or could not be started, so any error that it prints after the yes counts.
+    pub fn failed_steps(&self, agreed: usize) -> Vec<String> {
+        let since = self.text.get(agreed..).unwrap_or(&self.text);
+        since
+            .lines()
+            .filter(|line| line.starts_with("error: "))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The configuration files of `warning: /etc/foo installed as /etc/foo.pacnew`.
+    pub fn new_configuration(&self) -> Vec<String> {
+        self.text
+            .lines()
+            .filter_map(|line| line.strip_prefix("warning: "))
+            .filter_map(|line| {
+                let (_, file) = line
+                    .split_once(" installed as ")
+                    .or_else(|| line.split_once(" saved as "))?;
+                [".pacnew", ".pacsave", ".pacorig"]
+                    .iter()
+                    .any(|end| file.ends_with(end))
+                    .then(|| file.to_owned())
+            })
+            .collect()
+    }
+
     /// Whether pacman ended because another program holds its lock. A script of a package that
     /// calls pacman prints the same line, so this means nothing once a transaction has started.
     pub fn found_the_lock_held(&self) -> bool {
-        self.text
-            .lines()
-            .any(|line| line == "error: failed to init transaction (unable to lock database)")
+        self.text.lines().any(|line| {
+            line == "error: failed to init transaction (unable to lock database)"
+                || line == "error: failed to synchronize all databases (unable to lock database)"
+        })
     }
 
     /// Translates an ended conversation that did not reach its goal. It never says that nothing
@@ -161,7 +190,10 @@ impl Transcript {
         for message in self.messages() {
             progress(&format!("pacman: {message}"));
         }
-        if says("invalid or corrupted package") || says(" is invalid or corrupted") {
+        if says("(invalid or corrupted database")
+            || says("invalid or corrupted package")
+            || says(" is invalid or corrupted")
+        {
             BackendFailure::VerificationFailed
         } else if says("(conflicting files)") {
             unknown("conflicting-files")
@@ -217,6 +249,13 @@ pub fn conflict(question: &str) -> Option<(&str, &str)> {
     reason
         .contains(" are in conflict")
         .then_some((new, removed))
+}
+
+/// The two packages of `:: Replace old with extra/new? [Y/n] `, the new one first.
+pub fn replacement(question: &str) -> Option<(&str, &str)> {
+    let names = question.strip_prefix(":: Replace ")?;
+    let (gone, new) = names.strip_suffix("? [Y/n] ")?.split_once(" with ")?;
+    Some((new.split_once('/')?.1, gone))
 }
 
 /// The dependencies that several packages provide, as pacman asked about them.
@@ -282,5 +321,7 @@ mod tests {
             assert_eq!(conflict(question), Some(("new-1-1", "old")));
         }
         assert_eq!(conflict(":: Import PGP key X? [Y/n] "), None);
+        let question = ":: Replace old with extra/new? [Y/n] ";
+        assert_eq!(replacement(question), Some(("new", "old")));
     }
 }
