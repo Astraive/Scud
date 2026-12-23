@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for Podman: notes how it was called and answers from the files beside it.
+here=$(dirname "$0")
+echo "$(id -u) $*" >> "$here/calls"
+env | cut -d= -f1 | sort > "$here/variables"
+case $1 in
+  --version) cat "$here/version" ;;
+  unshare) [ -e "$here/no-namespace" ] && { echo "cannot clone: Operation not permitted" >&2; exit 125; }
+           cat "$here/map" ;;
+  info) sed "s|GRAPH_ROOT|$here|" "$here/info.json" ;;
+  *) echo "unexpected: $*" >&2; exit 125 ;;
+esac

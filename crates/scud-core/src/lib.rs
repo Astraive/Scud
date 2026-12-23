@@ -11,12 +11,14 @@
 mod backend;
 mod digest;
 mod envelope;
+mod environment;
 mod error;
 mod identifier;
 mod inventory;
 mod plan;
 mod receipt;
 mod router;
+mod runtime;
 mod selector;
 mod settings;
 mod source;
@@ -30,9 +32,15 @@ pub use backend::{
 };
 pub use digest::{Digest, DigestError};
 pub use envelope::{Diagnostic, Envelope, Payload, SCHEMA_VERSION, Severity};
+pub use environment::{
+    BaseImage, Environment, EnvironmentError, EnvironmentPayload, EnvironmentState,
+    EnvironmentView, GuestIdentity, ImageDigest, Keyring, OwnedStorage, Repository, Retirement,
+    RootGeneration, StorageKind, Transition,
+};
 pub use error::{Cause, Domain, Error, Retry};
 pub use identifier::{
-    BackendId, EnvironmentId, IdentifierError, PackageName, RepositoryName, SourceId,
+    BackendId, EnvironmentId, EnvironmentName, IdentifierError, PackageName, RepositoryName,
+    RequestId, SourceId,
 };
 pub use inventory::{
     Change, ChangeCause, ChangeKind, Difference, Inventory, Observation, ObservedPackage,
@@ -45,6 +53,10 @@ pub use plan::{
 };
 pub use receipt::{Completion, Ending, Outcome, OutcomeState, Receipt};
 pub use router::{Answer, Router};
+pub use runtime::{
+    ContainerCycle, HostKind, HostReport, IdMapping, ObservedRoot, RootState, RuntimeProblem,
+    RuntimeReport, StorageReport,
+};
 pub use selector::{PackageSelector, Relation, SelectorError, VersionConstraint};
 pub use settings::{
     Application, EffectiveSettings, Layer, LayerSettings, Origin, OverriddenSetting, RefusedSource,
@@ -57,5 +69,8 @@ pub use source::{
     SourceProblem, SourceReport, SourceReview, SourceSwitch, Trust, cpu,
 };
 pub use status::Status;
-pub use target::{EnvironmentRecord, Generation, Owner, Scope, Target, TargetIdentity};
+pub use target::{
+    EnvironmentRecord, Generation, Owner, Scope, Target, TargetIdentity, Userland,
+    UserlandRepository,
+};
 pub use timestamp::Timestamp;

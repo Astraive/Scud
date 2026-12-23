@@ -89,6 +89,16 @@ identifier!(
     "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
 );
 identifier!(
+    /// The name that a person gave an environment. It can move to another one; the ID cannot.
+    EnvironmentName, "environment name", is_id_char,
+    "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
+);
+identifier!(
+    /// Names one attempt to create an environment, so that repeating it creates nothing new.
+    RequestId, "request ID", is_id_char,
+    "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
+);
+identifier!(
     /// A package source, such as `arch`. It is also the prefix in `arch:jq`.
     SourceId, "source ID", is_id_char,
     "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"

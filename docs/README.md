@@ -11,5 +11,10 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 - [Update decision](decisions/scud-nat-008.md): how Scud updates the whole system, and why never a part of it
 - [Catalog decision](decisions/scud-cat-001.md): how Scud trusts and reads the package lists of other distributions
 - [Inventory record decision](decisions/scud-nat-004.md)
+- [Environment record decision](decisions/scud-root-001.md): IDs, names, generations and storage
+- [Container runtime decision](decisions/scud-runtime-001.md): Podman's command line, without root
+- [Root bootstrap decision](decisions/scud-root-003.md): approved images and the way to a usable root
+- [Root use decision](decisions/scud-root-004.md): how programs run in a root, and when it may be stopped or removed
+- [Environment package decision](decisions/scud-root-005.md): how Scud plans and applies a change with APT
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)

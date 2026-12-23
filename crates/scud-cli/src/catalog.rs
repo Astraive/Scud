@@ -8,10 +8,10 @@ use std::{
 use scud_catalog::{Catalog, Looked};
 use scud_core::{
     CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
-    EffectiveSettings, Envelope, EnvironmentId, Error, Freshness, InstalledInstance,
-    InstalledPackage, MissingEnvironment, Operation, PackageCandidate, PackageDetail, PackageIndex,
-    PackageSelector, Payload, PendingPlan, Placement, Router, Routing, SourceFailure, SourceId,
-    SourceReport, TargetIdentity, Trust, cpu,
+    EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness,
+    InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
+    PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Router, Routing,
+    SourceFailure, SourceId, SourceReport, TargetIdentity, Trust, cpu,
 };
 
 use crate::{
@@ -78,7 +78,7 @@ impl<T> Hit<T> {
 struct Scope<'a> {
     router: Router<'a>,
     settings: &'a EffectiveSettings,
-    environments: Vec<(EnvironmentId, BTreeSet<SourceId>)>,
+    environments: Vec<EnvironmentRecord>,
     catalog: Option<Catalog<'a>>,
     /// Whether the environment is asked.
     native: bool,
@@ -432,9 +432,9 @@ fn scope<'a>(
     let environments = router.environments();
     let native: BTreeSet<_> = environments
         .iter()
-        .flat_map(|(_, sources)| sources.clone())
+        .flat_map(|environment| environment.sources.clone())
         .collect();
-    let catalog = sources::catalog(settings, &native, directory, context)?;
+    let catalog = sources::catalog(settings, &environments, directory, context)?;
     let configured: Vec<_> = catalog.iter().flat_map(Catalog::ids).cloned().collect();
     let asked = |id: &SourceId| {
         selector.source.as_ref().is_none_or(|source| source == id)
@@ -450,7 +450,11 @@ fn scope<'a>(
     let has_environment = settings.environment.is_some();
     let chosen: Vec<_> = configured.into_iter().filter(asked).collect();
     let explicit = selector.source.is_some() || !named.is_empty();
-    let only_configured = explicit && !native.iter().any(asked) && !chosen.is_empty();
+    // Without a named environment, one of another scope is not asked.
+    let is_asked = |environment: &EnvironmentRecord| {
+        environment.owner.scope() == settings.scope.value && environment.sources.iter().any(asked)
+    };
+    let only_configured = explicit && !environments.iter().any(is_asked) && !chosen.is_empty();
     Ok(Scope {
         native: has_environment || !only_configured,
         configured: if has_environment { Vec::new() } else { chosen },
@@ -494,7 +498,15 @@ impl Scope<'_> {
         if self.native {
             match native(&self.router, progress) {
                 Ok((target, records, indexes)) => {
-                    let sources = self.sources_of(&target.environment_id);
+                    let own =
+                        |one: &&EnvironmentRecord| one.environment_id == target.environment_id;
+                    let record = self.environments.iter().find(own);
+                    let sources = record.map(|one| one.sources.clone()).unwrap_or_default();
+                    let userland = record.and_then(|one| one.userland.as_ref());
+                    let origin = userland.map_or((None, None), |userland| {
+                        let distribution = userland.distribution.clone();
+                        (Some(distribution), Some(userland.release.clone()))
+                    });
                     for source in sources.iter().filter(|source| {
                         selector
                             .source
@@ -508,11 +520,10 @@ impl Scope<'_> {
                             &self.environments,
                         ));
                     }
-                    found.extend(
-                        records
-                            .into_iter()
-                            .map(|record| (record, target.backend.to_string(), None, None, None)),
-                    );
+                    found.extend(records.into_iter().map(|record| {
+                        let ecosystem = target.backend.to_string();
+                        (record, ecosystem, true, origin.clone(), None, None)
+                    }));
                     answers.indexes = indexes;
                     answers.target = Some(target);
                 }
@@ -555,16 +566,19 @@ impl Scope<'_> {
                 (
                     convert(record),
                     report.ecosystem.clone(),
-                    Some(origin.clone()),
+                    false,
+                    origin.clone(),
                     digest,
                     unfit,
                 )
             }));
-            answers.sources.push(report);
+            answers.sources.push(SourceReport {
+                environments: self.environments_of(id),
+                ..report
+            });
         }
         let mut installed = BTreeMap::new();
-        for (record, ecosystem, origin, sha256, unfit) in found {
-            let is_native = origin.is_none();
+        for (record, ecosystem, is_native, origin, sha256, unfit) in found {
             let placement = self.placement(
                 candidate(&record),
                 ecosystem,
@@ -584,34 +598,28 @@ impl Scope<'_> {
         Ok(answers)
     }
 
-    fn sources_of(&self, environment: &EnvironmentId) -> BTreeSet<SourceId> {
-        let found = self.environments.iter().find(|(id, _)| id == environment);
-        found
-            .map(|(_, sources)| sources.clone())
-            .unwrap_or_default()
-    }
-
     fn environments_of(&self, source: &SourceId) -> Vec<EnvironmentId> {
-        sources::environments_of(source, &self.environments)
+        sources::environments_of(source, self.settings, &self.environments)
     }
 
     fn placement(
         &self,
         candidate: &PackageCandidate,
         ecosystem: String,
-        origin: Option<(Option<String>, Option<String>)>,
+        (distribution, release): (Option<String>, Option<String>),
         artifact_sha256: Option<Digest>,
         operation: Operation,
         known: &mut BTreeMap<EnvironmentId, Option<Vec<InstalledPackage>>>,
     ) -> Placement {
-        let (distribution, release) = origin.unwrap_or_default();
         let cpu = cpu(&candidate.arch);
         let environments = self.environments_of(&candidate.source_id);
         let mut installed = Some(Vec::new());
         for id in &environments {
             let packages = known.entry(id.clone()).or_insert_with(|| {
-                let answer = self.router.installed_in(id, None, operation, &mut |_| {});
-                answer.ok()
+                // A lookup starts no root only to ask it.
+                let is_idle = self.router.is_idle(id);
+                let ask = || self.router.installed_in(id, None, operation, &mut |_| {});
+                (!is_idle).then(ask)?.ok()
             });
             let Some(packages) = packages else {
                 // One environment without an answer leaves the question open.

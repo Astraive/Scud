@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendFailure, BackendId, Blocker, Capability, Component, EnvironmentId, IdentifierError,
-    Operation, Origin, PackageName, PackageSelector, Scope, SelectorError, SettingsError,
-    SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
+    BackendFailure, BackendId, Blocker, Capability, Component, EnvironmentError, EnvironmentId,
+    IdentifierError, Operation, Origin, PackageName, PackageSelector, Scope, SelectorError,
+    SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -134,6 +134,8 @@ pub enum Cause {
         backend: BackendId,
         failure: BackendFailure,
     },
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
 }
 
 fn components(changed: &[Component]) -> String {
@@ -275,6 +277,7 @@ impl Cause {
                 Rejected,
                 Retry::Never,
             ),
+            Self::Environment(error) => error.classify(),
             Self::StalePlan(_) => ("stale-plan", Domain::Request, Rejected, Retry::Never),
             Self::PlanBlocked(_) => ("plan-blocked", Domain::Request, Rejected, Retry::Never),
             Self::Unverified(_) => (

@@ -4,9 +4,9 @@ use std::fmt::Display;
 
 use scud_core::{
     Action, ActionCause, CatalogDetail, ChangeCause, Decision, Diagnostic, EffectiveSettings,
-    Envelope, Freshness, InstalledPackage, Inventory, PackageCandidate, PackageIndex, Payload,
-    Placement, Plan, Proposal, Receipt, Routing, Setting, Severity, SourceReport, SourceReview,
-    SourceSwitch, Status, Trust,
+    Envelope, Freshness, InstalledPackage, Inventory, Owner, PackageCandidate, PackageIndex,
+    Payload, Placement, Plan, Proposal, Receipt, Routing, Scope, Setting, Severity, SourceReport,
+    SourceReview, SourceSwitch, Status, Trust,
 };
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
@@ -75,9 +75,13 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
         }
         Some(Payload::Refresh { indexes, sources }) => {
             let mut lines: Vec<_> = sources.iter().map(source_line).collect();
-            if envelope.target.is_some() {
+            if let Some(target) = &envelope.target {
+                let native = match target.owner.scope() {
+                    Scope::User => "",
+                    Scope::System => " The native ones were not changed.",
+                };
                 lines.push(format!(
-                    "Fetched package lists{place}: {}. The native ones were not changed.",
+                    "Fetched package lists{place}: {}.{native}",
                     list_ages(indexes)
                 ));
             }
@@ -107,6 +111,7 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             inventory_lines(inventory, &place, authority)
         }
         Some(Payload::Settings(settings)) => settings_lines(settings),
+        Some(Payload::Environment(payload)) => crate::environments::lines(payload),
         Some(Payload::PendingPlan { pending, routing }) => {
             let detail = &pending.package.detail;
             let size = |size: &Option<String>| size.clone().unwrap_or_else(|| "unknown".to_owned());
@@ -150,8 +155,10 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
                 let package = plan.package.as_ref();
                 let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
                 lines.push(format!(
-                    "To apply exactly this plan: scud {}{package} --plan {}",
-                    plan.change, plan.id
+                    "To apply exactly this plan: scud {}{package}{} --plan {}",
+                    plan.change,
+                    environment_option(plan),
+                    plan.id
                 ));
             }
             lines
@@ -435,6 +442,14 @@ pub fn decision(decision: Decision) -> &'static str {
     }
 }
 
+/// What leads a later command to the same environment. The machine's own packages need nothing.
+fn environment_option(plan: &Plan) -> String {
+    match plan.target.owner {
+        Owner::System => String::new(),
+        Owner::User { .. } => format!(" --env {}", plan.target.environment_id),
+    }
+}
+
 /// The whole plan and the question whether to apply it.
 pub fn question(plan: &Plan) -> String {
     let lines: String = plan_lines(plan)
@@ -481,7 +496,9 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         format!(
             "Signatures: {} {}",
             source.repository,
-            if source.signature_required {
+            if source.release_signed {
+                "has a trusted one on its release, which names the digest of every package"
+            } else if source.signature_required {
                 "needs one by a trusted key for every package"
             } else {
                 "does not need one"
