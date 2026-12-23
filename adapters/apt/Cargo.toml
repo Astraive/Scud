@@ -13,5 +13,8 @@ scud-core.workspace = true
 scud-runtime.workspace = true
 scud-store.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

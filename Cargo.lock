@@ -639,6 +639,7 @@ dependencies = [
  "scud-core",
  "scud-runtime",
  "scud-store",
+ "tempfile",
 ]
 
 [[package]]
