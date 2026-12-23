@@ -37,7 +37,7 @@ Nothing else fetches or changes a list. `scud search`, `scud info`, `scud list`,
 | A foreign package needs an old version, several packages provide a new dependency, or something is protected or unsigned | The plan is blocked and has no way around it. Not even the rest is updated. Somebody settles it and asks for a new plan. |
 | A package takes the place of an installed one, by `replaces` or by a conflict | The plan shows the removal and its successor. The approval covers it. |
 | pacman put a new configuration file beside a changed one | The update succeeds with the warning `configuration-pending`. The receipt keeps the file names, so `scud history` still shows them. |
-| A script or hook failed, although pacman reports a success | `needs-repair`. The missing step may be the one that builds the boot image. |
+| A script or hook failed or could not be started, although pacman reports a success | `needs-repair`. Every error that pacman prints after the approval counts. The missing step may be the one that builds the boot image. |
 | pacman ended between the lists and the packages | `not-applied`, with a note that the lists may be the new ones. Installations are refused until the update is made. `scud update` offers it again. |
 | pacman ended between two packages | `needs-repair` with every difference. The next `scud update` plans the rest. |
 
@@ -55,6 +55,6 @@ Nothing else fetches or changes a list. `scud search`, `scud info`, `scud list`,
 ## Limits
 
 - **Arch announces manual steps on its website.** Scud does not read them. Look at <https://archlinux.org/news/> before an update.
-- pacman does not say which script or hook failed. Its log has what it printed.
+- pacman does not always say which script or hook failed. Its log has what it printed.
 - pacman releases its lock for a moment between the lists and the transaction. Another program could start in between; Scud notices any difference before it says yes.
 - There is no automatic way back. Coordinated recovery and several environments at once belong to a later milestone.

@@ -19,6 +19,8 @@ Target = scud-*
 When = PostTransaction
 Exec = /usr/bin/false
 """
+# pacman does not run a hook without its dependency, and reports a success all the same.
+UNMET_HOOK = FAILING_HOOK.replace("Exec = /usr/bin/false", "Depends = scud-nowhere\nExec = /usr/bin/true")
 WAITING_HOOK = """[Trigger]
 Operation = Upgrade
 Type = Package
@@ -53,9 +55,9 @@ class Mirror(Lab):
     def offer(self):
         self.sh("cd /srv/lab; repo-add -q lab.db.tar.gz *.pkg.tar.zst; touch -d @$(date +%s) lab.db.tar.gz")
 
-    def refresh(self):
+    def refresh(self, **options):
         # The other repositories are Arch's own, at the pinned date.
-        result = self.scud("sources", "refresh", network=True)
+        result = self.scud("sources", "refresh", network=True, **options)
         expect(result["status"] == "success", "scud sources refresh fetches the lists")
         return {index["repository"]: index["publishedAt"] for index in result["payload"]["indexes"]}
 
@@ -104,7 +106,8 @@ def lists(root):
     before, installed, own = fingerprint(root), lab.installed(), lab.lists()
     old = {i["repository"]: i["publishedAt"] for i in lab.scud("search", "scud-lib")["payload"]["indexes"]}
     expect(lab.scud("sources", "refresh", user=TESTER)["code"] == "permission-denied", "fetching lists needs root")
-    new = lab.refresh()
+    # An administrator with a strict umask still fetches for everybody. A preview by another user follows below.
+    new = lab.refresh(user=("sh", "-c", 'umask 077; exec "$@"', "sh"))
     print(json.dumps({"pacman": old, "fetched": new}, indent=2))
     expect(new["lab"] >= old["lab"] and lab.lists(fetched(root)) != own, "the fetched lists are newer")
     expect({name: value for name, value in lab.lists(fetched(root)).items() if name != "lab"}
@@ -138,6 +141,16 @@ def lists(root):
     expect(lab.preview(user=TESTER) == plan, "an ordinary user gets the same plan")
     expect((fingerprint(root), lab.installed()) == (before, installed), "no preview changed a native file")
     print(enter(root, "/opt/scud", "update", "--dry-run").stdout)
+
+    config = root / "etc/pacman.conf"
+    plain = config.read_text()
+    config.write_text(plain.replace("[lab]\n", "[lab]\nUsage = Search Install Upgrade\n"))
+    lab.refresh()
+    result = lab.scud("update")
+    blocker = result["payload"]["plan"]["blockers"][0]
+    expect(result["code"] == "plan-blocked" and "its `Usage`" in blocker["message"],
+           f"a repository that pacman never synchronizes is named: {blocker['message']}")
+    config.write_text(plain)
 
 
 def interventions(root):
@@ -221,7 +234,21 @@ def applies(root):
     # The mirror moves on between the approval and the change.
     lab.package("scud-unrelated", "2-1")
     lab.offer()
-    before, log = lab.installed(), lab.log()
+    before, own = lab.installed(), lab.lists()
+    # Another program takes the lock after Scud's last look, just before the real pacman wants it.
+    pacman, real, lock = root / "usr/bin/pacman", root / "usr/bin/pacman.real", root / "var/lib/pacman/db.lck"
+    pacman.rename(real)
+    pacman.write_text('#!/bin/sh\ncase "$*" in *" -Syyu"*) touch /var/lib/pacman/db.lck ;; esac\nexec /usr/bin/pacman.real "$@"\n')
+    pacman.chmod(0o755)
+    busy = lab.scud("update", "--plan", plan["id"], "--wait", "1")
+    print(json.dumps(busy["payload"]["receipt"]["outcome"], indent=2))
+    expect((busy["exit"], busy["code"]) == (7, "backend-busy") and lock.exists()
+           and busy["payload"]["receipt"]["outcome"]["state"] == "not-applied"
+           and (lab.lists(), lab.installed()) == (own, before),
+           f"pacman finds its lock held: its lists and packages stay as they are: {busy['diagnostics'][0]['message']}")
+    lock.unlink()
+    real.rename(pacman)
+    log = lab.log()
     result = lab.update(plan)
     receipt = result["payload"]["receipt"]
     print(json.dumps(receipt | {"plan": "as above"}, indent=2))
@@ -266,20 +293,21 @@ def applies(root):
            and lab.lists() == lab.lists(fetched(root)), "pacman has the new lists")
     expect(lab.approve("install", "scud-fresh")["status"] == "success", "and the new package can be installed")
 
-    heading("Update: a hook fails")
     (root / "etc/pacman.d/hooks").mkdir(exist_ok=True)
-    (root / "etc/pacman.d/hooks/zz-failing.hook").write_text(FAILING_HOOK)
-    lab.package("scud-unrelated", "3-1")
-    lab.offer()
-    lab.refresh()
-    result = lab.update(lab.preview())
-    receipt = result["payload"]["receipt"]
-    print(json.dumps({key: receipt[key] for key in ("completion", "outcome")}, indent=2))
-    expect(receipt["completion"]["succeeded"] and lab.installed()["scud-unrelated"][0] == "3-1",
-           "pacman reported a success, and the package is there")
-    expect((result["exit"], result["code"]) == (6, "needs-repair")
-           and "a script or hook failed" in receipt["outcome"]["problems"][0],
-           f"the failed hook keeps it from being one: {receipt['outcome']['problems'][0]}")
+    for version, hook, text in (("3-1", FAILING_HOOK, "command failed to execute correctly"),
+                                ("4-1", UNMET_HOOK, "unable to run hook zz-last.hook: could not satisfy dependencies")):
+        heading(f"Update: {text}")
+        (root / "etc/pacman.d/hooks/zz-last.hook").write_text(hook)
+        lab.package("scud-unrelated", version)
+        lab.offer()
+        lab.refresh()
+        result = lab.update(lab.preview())
+        receipt = result["payload"]["receipt"]
+        print(json.dumps({key: receipt[key] for key in ("completion", "outcome")}, indent=2))
+        expect(receipt["completion"]["succeeded"] and lab.installed()["scud-unrelated"][0] == version,
+               "pacman reported a success, and the package is there")
+        expect((result["exit"], result["code"]) == (6, "needs-repair") and text in receipt["outcome"]["problems"][0],
+               f"the hook keeps it from being one: {receipt['outcome']['problems'][0]}")
 
 
 def interrupted(root):
