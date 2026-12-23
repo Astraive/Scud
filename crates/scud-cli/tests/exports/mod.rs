@@ -86,7 +86,7 @@ impl Shell {
             .to_owned()
     }
 
-    fn installed(&self, name: &str) -> Vec<String> {
+    pub fn installed(&self, name: &str) -> Vec<String> {
         let listed = self.ask(&format!("list --env {name}"));
         let packages = listed["payload"]["packages"].as_array().unwrap().iter();
         packages

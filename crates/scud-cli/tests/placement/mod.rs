@@ -280,3 +280,17 @@ fn whoever_accepts_one_proposal_at_once_gets_one_environment() {
     assert_eq!(created.count(), 1, "{calls:?}");
     assert_eq!(shell.registry().read().unwrap().views().len(), 1);
 }
+
+#[test]
+fn a_person_is_asked_about_the_environment_and_then_about_the_package() {
+    let mut shell = Shell::with_source(&[]);
+    shell.answer = Some(true);
+    let (end, text, errors) = shell.start(&LINE.split(' ').collect::<Vec<_>>(), true);
+    assert_eq!(end, End::Status(Status::Success), "{errors}");
+    assert!(text.contains("jq") && text.contains("succeeded"), "{text}");
+    // The last question was the one about the package.
+    let asked = shell.asked.lock().unwrap().clone();
+    assert!(asked.contains("Apply this plan?"), "{asked}");
+    assert_eq!(shell.world().applied.load(Relaxed), 1);
+    assert_eq!(shell.installed("ubuntu-24.04"), ["dpkg", "jq"]);
+}
