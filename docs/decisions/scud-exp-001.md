@@ -24,9 +24,10 @@ The list lies beside the operations and belongs to whoever may write those: root
 | Rule | Reason |
 | --- | --- |
 | An export has a random ID, a name, its files with their SHA-256, and a provider: environment, generation, source, package, architecture, version and the path of the program. | Everything that decides what starts is in one record, and none of it in the file. |
-| One name has one provider. The claim is made under a lock, and before any file is written. | Of two at once, one gets it and the other one learns who has it. |
+| One name has one provider. A lock is held from the claim until the files are in place, and the claim is recorded before the first one. | Of two at once, one gets it and the other one learns who has it. After a crash, the record says what is missing. |
 | A new file is put in place in one step that fails if there is any other file. | Nothing that Scud did not write is ever replaced, however late it appears. |
-| A file is deleted only if it still has the recorded SHA-256 and no other export has it. | An edited file is somebody's work. |
+| A file is deleted only if it still has the recorded SHA-256 and no other export has it. Whatever else is in its place stays and is named, and does not keep the export or another one from being retired. | An edited file is somebody's work. |
+| An export that is made again gets its new files before the old ones go. If that fails, the old ones come back. | What worked before still works. |
 | The name says where the program is from, such as `jq-ubuntu-24.04`. A name that the user's shell finds already needs `--override`. | The host's own command stays what it was, unless the user decides otherwise. |
 | Only what the package installs in a directory for commands is offered, and a desktop entry only if it starts such a command. | A helper in `/usr/lib` is not meant to be started by people. |
 
@@ -44,7 +45,8 @@ Scud writes an entry of its own instead of copying the package's one.
 - `Exec` is taken apart by the rules of the specification and put together again. One code for files or addresses is passed on. Anything that Scud does not know refuses the whole entry, and nothing in it is ever run to find out.
 - **Only entries with `Terminal=true` are accepted.** An environment has no access to the screen, so any other program could not show its window.
 - The icon has to be a square PNG of up to 1 MiB. It is copied under a name made from its content, so two entries can share it. Otherwise the entry has `application-x-executable`, which icon themes bring themselves.
-- A new entry changes no default. That is a decision of its own, in the user's `mimeapps.list`. The line of before is kept and comes back when the export goes, unless the user has changed it since.
+- The ID of an entry in one of the system's directories (`XDG_DATA_DIRS`) is refused, also with `--override`, and so is its form with subdirectories. The new entry would take that program out of the menu, and open all files that it opens now.
+- A new entry changes no default. That is a decision of its own, in the user's `mimeapps.list`. The line of before is kept and comes back when the export goes, unless the user has changed it since. If that line names another export that is gone by then, the line which that one had replaced comes back instead.
 
 ## Limits
 
