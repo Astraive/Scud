@@ -1,8 +1,6 @@
 //! Which environment a package of a configured source goes into, and how a missing one is made.
 //! The source is a signed one of this test, read by the real `curl` and `gpgv`.
 
-use std::sync::atomic::Ordering::Relaxed;
-
 use scud_core::{Digest, EnvironmentState};
 
 use super::*;

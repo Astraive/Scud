@@ -28,7 +28,7 @@ fn jq() -> Offer {
 
 impl Shell {
     /// Two environments of one distribution, and packages for both.
-    fn with_world() -> Self {
+    pub fn with_world() -> Self {
         let mut shell = Self::new();
         let owner = Owner::User { uid: 1000 };
         let registry = EnvironmentRegistry::new(shell.path("user"), owner, "test");

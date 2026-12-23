@@ -1495,8 +1495,39 @@
     "receipt": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["operationId", "requester", "plan", "approval", "evidence", "startedAt", "completion", "outcome"],
+      "required": [
+        "operationId", "requester", "plan", "approval", "evidence", "startedAt", "completion", "outcome", "events"
+      ],
       "properties": {
+        "events": {
+          "description": "What happened, in order. Empty when nothing was recorded, and in older records.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "transactionId", "requestId", "environmentId", "generation", "plan", "ordinal", "state", "at",
+              "authority"
+            ],
+            "properties": {
+              "transactionId": { "type": "string" },
+              "requestId": { "$ref": "#/$defs/id" },
+              "environmentId": { "$ref": "#/$defs/id" },
+              "generation": { "type": ["integer", "null"], "minimum": 0 },
+              "plan": { "$ref": "#/$defs/planId" },
+              "ordinal": { "type": "integer", "minimum": 1 },
+              "state": {
+                "enum": ["planned", "verified", "applied", "reconciled", "finalized", "repair-required"]
+              },
+              "at": { "$ref": "#/$defs/time" },
+              "authority": {
+                "type": "object",
+                "required": ["kind"],
+                "properties": { "kind": { "enum": ["user", "backend", "scud"] } }
+              }
+            }
+          }
+        },
         "operationId": {
           "description": "Null when nothing had to change and nothing was recorded.",
           "type": ["string", "null"]

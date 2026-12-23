@@ -165,10 +165,16 @@ def first(host, routing):
     expect(plan["target"]["environmentId"] == host.ids["play"] and {one["name"]: one["misfits"] for one in fits}
            == {"play": [], "work": ["access"]}, "it goes into the root that reaches nothing of the user")
     expect(changed(before, host.now()) == set(), "a preview changes nothing")
-    done = host.scud(f"{line} --plan {plan['id']}")
+    line = f"{line} --plan {plan['id']} --request slice"
+    done = host.scud(line)
     receipt = done["payload"]["receipt"]
     print(f"     operation {receipt['operationId']}: {receipt['outcome']['state']}")
+    for event in receipt["events"]:
+        print(f"       {event['ordinal']}. {event['state']} at {event['at']}, by {event['authority']}")
     during = host.now()
+    again = host.scud(line)
+    expect(again["status"] == "unchanged" and again["payload"]["receipt"] == receipt and host.now() == during,
+           "the same request again has the recorded answer and changes nothing")
     added, gone = lines(before, during, "play")
     planned = {(one["name"], one["afterVersionRaw"]) for one in plan["actions"]}
     found = {(line.split()[0].split(":")[0], line.split()[1]) for line in added if not line.startswith("manual ")}
@@ -222,6 +228,17 @@ def first(host, routing):
 
 def directory(host):
     heading("The directory of the caller")
+    plan = host.scud("install jq --env work --dry-run")["payload"]["plan"]["id"]
+    done = host.scud(f"install jq --env work --plan {plan} --request slice")
+    events = done["payload"]["receipt"]["events"]
+    expect(done["status"] == "success" and [one["ordinal"] for one in events] == [1, 2, 3, 4, 5]
+           and {one["environmentId"] for one in events} == {host.ids["work"]},
+           "the same request in this root is another operation, with a complete history of its own")
+    host.lab.scud("rebuild work")
+    old = host.scud(f"install jq --env work --plan {plan} --request slice")
+    expect(old["codes"] == ["request-already-used"], "for the next generation of the root it is no answer")
+    host.roots["work"] = host.lab.environment("work")["generations"][1]["root"]
+    host.scud("sources refresh --env work")
     host.change("install jq --env work")
     export = host.export("jq --env work --as code-jq")[1]
     print(json.dumps({"export": export["id"], "provider": export["provider"]}, indent=2))
