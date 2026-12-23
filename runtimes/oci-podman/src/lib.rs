@@ -4,8 +4,13 @@
 //! It gets a short list of environment variables, so that neither `CONTAINER_HOST` nor another
 //! setting of the shell sends it to a different machine or storage. Where Podman can answer in
 //! JSON, Scud reads that, and an answer without an expected field is an error.
+//!
+//! The user's `containers.conf` can give every container devices, capabilities or the user's own
+//! environment. So Scud's containers do not see that file, and each one is checked from outside
+//! when it is created and from inside when it is started.
 
 mod command;
+mod exposure;
 mod probe;
 mod storage;
 
@@ -71,6 +76,7 @@ struct Inspected {
     config: Labelled,
     state: State,
     mounts: Vec<Mount>,
+    bounding_caps: Vec<String>,
     host_config: HostConfig,
 }
 
@@ -98,7 +104,6 @@ struct Mount {
 #[serde(rename_all = "PascalCase")]
 struct HostConfig {
     privileged: bool,
-    cap_add: Vec<IgnoredAny>,
     devices: Vec<IgnoredAny>,
     network_mode: String,
     pid_mode: String,
@@ -170,6 +175,17 @@ impl Podman {
         Ok(Some(volume.owner().map(str::to_owned)))
     }
 
+    fn remove_with(&self, name: &str, owner: &str, options: &[&str]) -> Result<()> {
+        match self.container(name)? {
+            None => Ok(()),
+            Some(found) if found.config.owner() == Some(owner) => self
+                .podman(["rm"].iter().chain(options).chain([&name]))?
+                .success()
+                .map(drop),
+            Some(_) => Err(not_ours(name)),
+        }
+    }
+
     fn exists(&self, kind: &str, name: &str) -> Result<bool> {
         self.podman([kind, "exists", name])?.yes_or_no()
     }
@@ -209,31 +225,6 @@ fn check_image(found: &Image, approved: &BaseImage) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-/// What a new container has of the host although nobody asked for it.
-fn exposures(found: &Inspected, asked: &Container) -> Vec<String> {
-    let host = &found.host_config;
-    let mut exposed = Vec::new();
-    for (is_exposed, what) in [
-        (host.privileged, "all privileges"),
-        (!host.cap_add.is_empty(), "additional capabilities"),
-        (!host.devices.is_empty(), "devices of the host"),
-        (host.network_mode == "host", "the host's network"),
-        (host.pid_mode == "host", "the host's processes"),
-        (host.ipc_mode == "host", "the host's shared memory"),
-        (host.uts_mode == "host", "the host's name"),
-    ] {
-        if is_exposed {
-            exposed.push(what.to_owned());
-        }
-    }
-    let unexpected = found.mounts.iter().filter(|mount| {
-        let home = mount.r#type == "volume" && mount.destination == "/home";
-        !home || mount.name.as_deref() != asked.home
-    });
-    exposed.extend(unexpected.map(|mount| format!("a mount at {}", mount.destination)));
-    exposed
 }
 
 impl Runtime for Podman {
@@ -300,18 +291,19 @@ impl Runtime for Podman {
                 found.image
             )));
         }
-        let exposed = exposures(&found, container);
-        if !exposed.is_empty() {
-            return Err(EnvironmentError::Runtime(format!(
-                "Podman's own settings give the container {}",
-                exposed.join(", ")
-            )));
-        }
+        exposure::refuse(exposure::from_outside(&found, container))?;
         Ok(found.id)
     }
 
     fn start(&self, name: &str) -> Result<()> {
-        self.podman(["start", name])?.success().map(drop)
+        self.podman(["start", name])?.success()?;
+        let checked = exposure::from_inside(|command| self.run(name, command));
+        let checked = checked.and_then(exposure::refuse);
+        if checked.is_err() {
+            // What was found matters more than a stop that fails.
+            let _ = self.stop(name);
+        }
+        checked
     }
 
     fn stop(&self, name: &str) -> Result<()> {
@@ -330,14 +322,25 @@ impl Runtime for Podman {
     }
 
     fn remove(&self, name: &str, owner: &str) -> Result<()> {
-        match self.container(name)? {
-            None => Ok(()),
-            Some(found) if found.config.owner() == Some(owner) => self
-                .podman(["rm", "--force", "--time=0", name])?
-                .success()
-                .map(drop),
-            Some(_) => Err(not_ours(name)),
-        }
+        self.remove_with(name, owner, &[])
+    }
+
+    fn discard(&self, name: &str, owner: &str) -> Result<()> {
+        self.remove_with(name, owner, &["--force", "--time=0"])
+    }
+
+    fn abandoned(&self, owner: &str) -> Result<Vec<String>> {
+        let label = format!("label={OWNER_LABEL}={owner}");
+        let names = self.podman([
+            "ps",
+            "--all",
+            "--filter",
+            &label,
+            // Longer than Scud uses a container that is not a root.
+            "--filter=until=10m",
+            "--format={{.Names}}",
+        ])?;
+        Ok(names.success()?.lines().map(str::to_owned).collect())
     }
 
     fn remove_volume(&self, name: &str, owner: &str) -> Result<()> {

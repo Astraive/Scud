@@ -10,7 +10,7 @@ use scud_core::{
     Payload, RequestId, Retirement, Retry, RootGeneration, RuntimeReport, Scope, Severity,
     SourceId, Status, TargetIdentity, Timestamp, Transition,
 };
-use scud_runtime::{ApprovedImages, Environments, Order, Runtime, prove};
+use scud_runtime::{ApprovedImages, Environments, Leftover, Order, Runtime, prove};
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
 use crate::{Arguments, Context, VERSION};
@@ -111,6 +111,7 @@ struct Done {
     status: Status,
     target: Option<TargetIdentity>,
     payload: EnvironmentPayload,
+    leftovers: Vec<Leftover>,
 }
 
 impl Done {
@@ -119,6 +120,7 @@ impl Done {
             status: Status::Success,
             target,
             payload,
+            leftovers: Vec::new(),
         }
     }
 
@@ -126,6 +128,7 @@ impl Done {
         environment: EnvironmentView,
         transitions: Vec<Transition>,
         removed: Option<Retirement>,
+        leftovers: Vec<Leftover>,
     ) -> Self {
         let status = match transitions.is_empty() {
             true => Status::Unchanged,
@@ -139,6 +142,7 @@ impl Done {
         };
         Self {
             status,
+            leftovers,
             ..Self::new(target, payload)
         }
     }
@@ -157,6 +161,7 @@ pub fn run(
             let payload = Payload::Environment(Box::new(done.payload));
             let mut envelope = Envelope::success(operation, done.target, payload);
             envelope.status = done.status;
+            envelope.diagnostics = done.leftovers.iter().map(warning).collect();
             Ok(envelope)
         }
         // Every reason on its own, so that a program can react to it.
@@ -179,6 +184,19 @@ fn diagnostic(problem: &scud_core::RuntimeProblem) -> Diagnostic {
         domain: Domain::Capability,
         retry: Retry::Never,
         message: problem.message.clone(),
+    }
+}
+
+fn warning(leftover: &Leftover) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Warning,
+        code: "cleanup-failed".to_owned(),
+        domain: Domain::Backend,
+        retry: Retry::Safe,
+        message: format!(
+            "the unfinished root of {} could not be removed yet: {}",
+            leftover.environment, leftover.reason
+        ),
     }
 }
 
@@ -286,7 +304,12 @@ fn execute(
             };
             permitted(settings, &order.distribution)?;
             let built = environments.build(&order, progress)?;
-            Ok(Done::changed(built.environment, built.transitions, None))
+            Ok(Done::changed(
+                built.environment,
+                built.transitions,
+                None,
+                built.leftovers,
+            ))
         }
         Command::Rebuild { target, request } => {
             let request_id = request_id(request.as_deref())?;
@@ -313,14 +336,19 @@ fn execute(
             };
             permitted(settings, &order.distribution)?;
             let built = environments.build(&order, progress)?;
-            Ok(Done::changed(built.environment, built.transitions, None))
+            Ok(Done::changed(
+                built.environment,
+                built.transitions,
+                None,
+                built.leftovers,
+            ))
         }
         Command::Rename { target, name } => {
             let target = own(target)?.identity();
             let transition = registry.rename(&target, &name.parse()?)?;
             let id = target.environment_id.as_str();
             let view = resolve(&[registry.read()?], id, None)?;
-            Ok(Done::changed(view, vec![transition], None))
+            Ok(Done::changed(view, vec![transition], None, Vec::new()))
         }
         Command::Remove { target, yes } => {
             let view = own(target)?;
@@ -335,8 +363,13 @@ fn execute(
                 };
                 return Ok(Done::new(Some(target), payload));
             }
-            let (view, transitions, removed) = environments.remove(&target, progress)?;
-            Ok(Done::changed(view, transitions, Some(removed)))
+            let removed = environments.remove(&target, progress)?;
+            Ok(Done::changed(
+                removed.environment,
+                removed.transitions,
+                Some(removed.retirement),
+                removed.leftovers,
+            ))
         }
     }
 }

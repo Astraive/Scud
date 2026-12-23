@@ -3,7 +3,9 @@
 
 use std::{
     collections::BTreeMap,
-    fs, panic,
+    fs,
+    os::unix::fs::PermissionsExt,
+    panic,
     path::PathBuf,
     sync::Mutex,
     thread,
@@ -35,6 +37,12 @@ struct Held {
     /// The call that fails, or stops the whole command.
     fails_at: Option<&'static str>,
     dies_at: Option<&'static str>,
+    /// The only containers whose removal by force fails.
+    stuck: Vec<String>,
+    /// Somebody starts a container right before the runtime is told to remove it.
+    starts_late: bool,
+    /// Runs before a root is recorded as ready.
+    before_promotion: Option<Box<dyn Fn() + Send>>,
     problems: Vec<RuntimeProblem>,
     os_release: Option<&'static str>,
     sources: Option<String>,
@@ -139,6 +147,9 @@ impl Runtime for StandIn {
 
     fn stop(&self, name: &str) -> Result<(), EnvironmentError> {
         self.call("stop", name)?;
+        if let Some(act) = self.held().before_promotion.take() {
+            act();
+        }
         self.held().containers.get_mut(name).unwrap().1 = "exited".to_owned();
         Ok(())
     }
@@ -183,10 +194,37 @@ impl Runtime for StandIn {
 
     fn remove(&self, name: &str, owner: &str) -> Result<(), EnvironmentError> {
         self.call("remove", name)?;
+        let mut held = self.held();
+        let late = held.starts_late;
+        if let Some((found, state)) = held.containers.get_mut(name) {
+            assert_eq!(found, owner);
+            if late {
+                *state = "running".to_owned();
+            }
+            // As `podman rm` without `--force` does.
+            if ["running", "paused"].contains(&state.as_str()) {
+                return Err(EnvironmentError::Runtime(format!("{name} is {state}")));
+            }
+        }
+        held.containers.remove(name);
+        Ok(())
+    }
+
+    fn discard(&self, name: &str, owner: &str) -> Result<(), EnvironmentError> {
+        self.call("discard", name)?;
+        if self.held().stuck.iter().any(|stuck| stuck == name) {
+            return Err(EnvironmentError::Runtime(format!("{name} is stuck")));
+        }
         if let Some((found, _)) = self.held().containers.remove(name) {
             assert_eq!(found, owner);
         }
         Ok(())
+    }
+
+    fn abandoned(&self, owner: &str) -> Result<Vec<String>, EnvironmentError> {
+        let held = self.held();
+        let owned = held.containers.iter().filter(|(_, (o, _))| o == owner);
+        Ok(owned.map(|(name, _)| name.clone()).collect())
     }
 
     fn remove_volume(&self, name: &str, owner: &str) -> Result<(), EnvironmentError> {
@@ -670,13 +708,120 @@ fn a_root_that_runs_is_not_removed() {
     let environment = &created["payload"]["environment"];
     let root = environment["generations"][0]["root"].as_str().unwrap();
     shell.runtime.start(root).unwrap();
-    assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
-    assert_eq!(
-        shell.json("inspect dev")["payload"]["environment"],
-        *environment
-    );
+    // A paused root has processes too.
+    for state in ["running", "paused"] {
+        shell.runtime.held().containers.get_mut(root).unwrap().1 = state.to_owned();
+        assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+        assert_eq!(
+            shell.json("inspect dev")["payload"]["environment"],
+            *environment,
+            "{state}"
+        );
+    }
     shell.runtime.stop(root).unwrap();
     assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+#[test]
+fn a_root_that_is_started_at_the_last_moment_is_not_removed() {
+    let shell = Shell::new();
+    let created = shell.create("dev");
+    let root = &created["payload"]["environment"]["generations"][0]["root"];
+    let root = root.as_str().unwrap();
+    shell.runtime.held().starts_late = true;
+    assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+    assert_eq!(shell.runtime.held().containers[root].1, "running");
+    // The removal had begun, so nothing uses the environment any more. It can be finished.
+    shell.runtime.held().starts_late = false;
+    shell.runtime.stop(root).unwrap();
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+    assert!(shell.runtime.held().containers.is_empty());
+}
+
+#[test]
+fn a_cleanup_that_fails_only_stops_its_own_environment() {
+    let shell = Shell::new();
+    shell.create("other");
+    shell.runtime.held().dies_at = Some("start");
+    let line = "create dev --distro ubuntu --release 24.04";
+    assert!(panic::catch_unwind(panic::AssertUnwindSafe(|| shell.run(line))).is_err());
+    shell.runtime.held().dies_at = None;
+    let dev = shell.json("inspect dev")["payload"]["environment"].clone();
+    let root = dev["generations"][0]["root"].as_str().unwrap().to_owned();
+    shell.runtime.held().stuck.push(root.clone());
+
+    let id = dev["environmentId"].as_str().unwrap();
+    for line in [
+        "create third --distro ubuntu --release 24.04",
+        "rebuild other",
+        "remove third --yes",
+    ] {
+        let result = shell.json(line);
+        assert_eq!(result["status"], "success", "{line}");
+        let [warning] = &result["diagnostics"].as_array().unwrap()[..] else {
+            panic!("{line}: not one warning")
+        };
+        assert_eq!(
+            (&warning["code"], &warning["severity"]),
+            (&json!("cleanup-failed"), &json!("warning"))
+        );
+        assert!(warning["message"].as_str().unwrap().contains(id));
+    }
+    // A command about that environment says why it cannot go on.
+    assert_eq!(
+        shell.create("dev")["diagnostics"][0]["code"],
+        "runtime-failed"
+    );
+    assert_eq!(shell.code("rebuild dev"), "runtime-failed");
+    assert_eq!(
+        shell.json("inspect dev")["payload"]["environment"]["state"],
+        "provisioning"
+    );
+    assert!(shell.runtime.held().containers.contains_key(&root));
+
+    shell.runtime.held().stuck.clear();
+    assert_eq!(shell.create("dev")["status"], "success");
+    assert!(!shell.runtime.held().containers.contains_key(&root));
+}
+
+/// Without the right to read a directory, `rename` in it works and syncing it does not. Root may
+/// always read it, so the test needs another user.
+#[test]
+fn a_root_that_became_ready_is_kept_when_the_disk_does_not_confirm_it() {
+    if rustix::process::geteuid().is_root() {
+        println!("not run as root");
+        return;
+    }
+    let shell = Shell::new();
+    let records = shell.path("user");
+    let set = |path: &std::path::Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let closed = records.clone();
+    shell.runtime.held().before_promotion = Some(Box::new(move || set(&closed, 0o300)));
+    let created = shell.create("dev");
+    set(&records, 0o700);
+    assert_eq!(
+        created["diagnostics"][0]["code"],
+        "environment-record-unusable"
+    );
+    let environment = &shell.json("inspect dev")["payload"]["environment"];
+    assert_eq!(environment["state"], "ready");
+    let root = environment["generations"][0]["root"].as_str().unwrap();
+    assert_eq!(shell.runtime.held().containers[root].1, "exited");
+    assert_eq!(shell.json("rebuild dev")["status"], "success");
+}
+
+#[test]
+fn a_check_removes_what_an_interrupted_one_left() {
+    let shell = Shell::new();
+    shell.runtime.held().dies_at = Some("start");
+    assert!(panic::catch_unwind(panic::AssertUnwindSafe(|| shell.run("doctor --cycle"))).is_err());
+    shell.runtime.held().dies_at = None;
+    assert_eq!(shell.runtime.held().containers.len(), 1);
+    shell.create("dev");
+    assert_eq!(shell.json("doctor --cycle")["status"], "success");
+    assert_eq!(shell.runtime.held().containers.len(), 1, "only the root");
 }
 
 #[test]

@@ -1,9 +1,11 @@
 """What Scud and Podman have to agree on, on any machine that is ready to hold environments."""
 import json
+from pathlib import Path
 import shlex
 import time
 
 LABEL = "io.github.astraive.scud.owner"
+IMAGES = Path(__file__).resolve().parents[2] / "crates/scud-runtime/images.json"
 CREATE = "create {} --distro ubuntu --release 24.04"
 # What belongs to the host's package manager and its trust. No environment may touch it.
 HOST_FILES = ("/etc/apt", "/usr/share/keyrings", "/var/lib/dpkg/status", "/etc/pacman.d", "/var/lib/pacman/local",
@@ -95,15 +97,23 @@ def interfaces(lab):
     print(f"     the API's socket {ready} by itself")
     questions = "{{.Version.Version}} {{.Host.Security.Rootless}} {{.Store.GraphRoot}} {{.Store.GraphDriverName}}"
     command = lab.text(f"podman info --format '{questions}'").split()
-    api = json.loads(lab.text("""version=$(podman version --format '{{.Client.APIVersion}}')
+    image = json.loads(IMAGES.read_text())["images"][0]
+    [inspected] = json.loads(lab.text(f"podman image inspect {image['origin']}@{image['indexDigest']}"))
+    api, api_image = map(json.loads, lab.text(f"""version=$(podman version --format '{{{{.Client.APIVersion}}}}')
         socket=$(mktemp -d)/podman.sock
         podman system service --time 5 unix://$socket > /dev/null 2>&1 &
         until test -S $socket; do sleep 0.1; done
-        curl --silent --fail --unix-socket $socket http://podman/v$version/libpod/info; wait"""))
+        for path in info images/{inspected['Id']}/json; do
+            curl --silent --fail --unix-socket $socket http://podman/v$version/libpod/$path | tr -d '\\n'; echo
+        done; wait""").splitlines())
     answer = [api["version"]["Version"], str(api["host"]["security"]["rootless"]).lower(),
               api["store"]["graphRoot"], api["store"]["graphDriverName"]]
     print(f"     command line: {command}\n     API: {answer}")
-    expect(command == answer, "a service that is started for one question gives the same answer")
+    expect(command == answer, "a service that is started for two questions gives the same answer")
+    fields = ("Id", "RepoDigests", "Architecture", "Os")
+    print(json.dumps({field: inspected[field] for field in fields}, indent=2))
+    expect(all(inspected[field] == api_image[field] for field in fields),
+           "and the same identity for the approved image")
 
 
 def whole_life(lab):
@@ -157,6 +167,11 @@ def whole_life(lab):
     held = lab.held()
     expect(lab.scud("remove dev --yes")["codes"] == ["environment-not-ready"] and lab.held() == held,
            "a root that runs is not removed")
+    lab.text(f"podman pause {second['root']}")
+    expect(lab.scud("remove dev --yes")["codes"] == ["environment-not-ready"] and lab.held() == held
+           and lab.text(f"podman inspect --format '{{{{.State.Status}}}}' {second['root']}") == "paused",
+           "nor is one that is paused")
+    lab.text(f"podman unpause {second['root']}")
     lab.text(f"podman stop --time 0 {second['root']}")
     late = lab.scud("remove dev --generation 1 --yes")
     expect(late["codes"] == ["stale-generation"] and lab.held() == held, "the old generation removes nothing")

@@ -30,6 +30,24 @@ pub struct Built {
     pub environment: EnvironmentView,
     /// Empty when an earlier command had already carried out the same request.
     pub transitions: Vec<Transition>,
+    /// What an earlier command left behind in other environments and is still there, and why.
+    pub leftovers: Vec<Leftover>,
+}
+
+/// An unfinished root that could not be removed. The next command tries again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    pub environment: EnvironmentId,
+    pub reason: String,
+}
+
+/// What an environment lost when it was removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub environment: EnvironmentView,
+    pub transitions: Vec<Transition>,
+    pub retirement: Retirement,
+    pub leftovers: Vec<Leftover>,
 }
 
 impl Environments<'_> {
@@ -42,7 +60,17 @@ impl Environments<'_> {
         let approved = self
             .images
             .select(&order.distribution, &order.release, &order.arch)?;
-        self.settle(progress)?;
+        let own = match &order.place {
+            Place::New(name) => {
+                let views = self.registry.read()?.views();
+                let mut views = views.into_iter();
+                views
+                    .find(|view| view.name.as_ref() == Some(name))
+                    .map(|view| view.environment.environment_id)
+            }
+            Place::Successor(target) => Some(target.environment_id.clone()),
+        };
+        let leftovers = self.settle(own.as_ref(), progress)?;
         let report = self.runtime.probe();
         let Some(version) = report.version.clone().filter(|_| report.is_ready()) else {
             return Err(EnvironmentError::RuntimeNotReady(Box::new(report)));
@@ -60,12 +88,15 @@ impl Environments<'_> {
         };
         let (lock, allocated) = match self.registry.allocate(&order.place, root)? {
             Allocation::New(lock, transition) => (lock, transition),
-            Allocation::Existing(id, _) => return self.earlier(&id, &order.request_id),
+            Allocation::Existing(id, _) => {
+                return self.earlier(&id, &order.request_id, leftovers);
+            }
         };
         match self.fill(&lock, &approved, progress) {
             Ok(promoted) => Ok(Built {
                 environment: self.view(lock.environment())?,
                 transitions: vec![allocated, promoted],
+                leftovers,
             }),
             Err(error) => {
                 progress("Building the root failed. Removing what there is of it.");
@@ -104,36 +135,57 @@ impl Environments<'_> {
     }
 
     /// Removes everything that belongs only to a root under construction and records the failure.
-    fn discard(&self, lock: &RootLock, reason: &str) -> Result<Transition> {
+    /// A root that the record already calls ready is somebody's: writing the record can fail after
+    /// the new one is in place.
+    fn discard(&self, lock: &RootLock, reason: &str) -> Result<()> {
         let staging = self.registry.staging(lock)?;
+        if staging.state != EnvironmentState::Provisioning {
+            return Ok(());
+        }
         let owner = staging.environment.as_str();
-        self.runtime.remove(&staging.root, owner)?;
+        self.runtime.discard(&staging.root, owner)?;
         for volume in &staging.unused_volumes {
             self.runtime.remove_volume(volume, owner)?;
         }
-        self.registry.fail(lock, reason)
+        self.registry.fail(lock, reason).map(drop)
     }
 
     /// Cleans up after commands that were killed. It never touches a root that somebody works on.
-    pub fn settle(&self, progress: &mut dyn FnMut(&str)) -> Result<Vec<Transition>> {
-        self.registry
-            .interrupted()?
-            .into_iter()
-            .map(|(lock, state)| {
-                let id = lock.environment();
-                if state == EnvironmentState::Provisioning {
-                    progress(&format!("Removing the unfinished root of {id}"));
-                    self.discard(&lock, "the command that built it was interrupted")
-                } else {
-                    progress(&format!("{id} was interrupted while it was changed"));
-                    self.registry.advance(&lock, EnvironmentState::NeedsRepair)
-                }
-            })
-            .collect()
+    /// What cannot be cleaned up only stops a command that is about the same environment.
+    fn settle(
+        &self,
+        own: Option<&EnvironmentId>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<Leftover>> {
+        let mut leftovers = Vec::new();
+        for (lock, state) in self.registry.interrupted()? {
+            let id = lock.environment();
+            let settled = if state == EnvironmentState::Provisioning {
+                progress(&format!("Removing the unfinished root of {id}"));
+                self.discard(&lock, "the command that built it was interrupted")
+            } else {
+                progress(&format!("{id} was interrupted while it was changed"));
+                let advanced = self.registry.advance(&lock, EnvironmentState::NeedsRepair);
+                advanced.map(drop)
+            };
+            match settled {
+                Err(error) if own != Some(id) => leftovers.push(Leftover {
+                    environment: id.clone(),
+                    reason: error.to_string(),
+                }),
+                settled => settled?,
+            }
+        }
+        Ok(leftovers)
     }
 
     /// The result of an earlier command with the same request. If that one still runs, this waits.
-    fn earlier(&self, id: &EnvironmentId, request: &RequestId) -> Result<Built> {
+    fn earlier(
+        &self,
+        id: &EnvironmentId,
+        request: &RequestId,
+        leftovers: Vec<Leftover>,
+    ) -> Result<Built> {
         self.registry.wait(id)?;
         let view = self.view(id)?;
         let mut roots = view.environment.generations.iter();
@@ -147,6 +199,7 @@ impl Environments<'_> {
             _ => Ok(Built {
                 environment: view,
                 transitions: Vec::new(),
+                leftovers,
             }),
         }
     }
@@ -156,27 +209,43 @@ impl Environments<'_> {
         &self,
         target: &TargetIdentity,
         progress: &mut dyn FnMut(&str),
-    ) -> Result<(EnvironmentView, Vec<Transition>, Retirement)> {
-        self.settle(progress)?;
+    ) -> Result<Removed> {
+        let leftovers = self.settle(Some(&target.environment_id), progress)?;
         let lock = self.registry.claim(target)?;
         let id = lock.environment();
+        // Somebody may have started one with the runtime itself.
+        let in_use = |root: &str| -> Result<bool> {
+            let state = self.runtime.state(root)?;
+            Ok(!["absent", "created", "stopped", "exited"].contains(&state.as_str()))
+        };
+        let refused = || EnvironmentError::NotReady {
+            environment: id.clone(),
+            state: EnvironmentState::Running,
+        };
         for root in &self.registry.read()?.retirement(id)?.roots {
-            // Somebody may have started it with the runtime itself.
-            if self.runtime.state(root)? == "running" {
-                return Err(EnvironmentError::NotReady {
-                    environment: id.clone(),
-                    state: EnvironmentState::Running,
-                });
+            if in_use(root)? {
+                return Err(refused());
             }
         }
         let started = self.registry.begin_removal(&lock)?;
         let retirement = self.registry.read()?.retirement(id)?;
         for root in &retirement.roots {
             progress(&format!("Removing {root}"));
-            self.runtime.remove(root, id.as_str())?;
+            if let Err(error) = self.runtime.remove(root, id.as_str()) {
+                // It was started since. The removal can be finished once it is stopped.
+                return Err(match in_use(root) {
+                    Ok(true) => refused(),
+                    _ => error,
+                });
+            }
         }
         let finished = self.registry.finish_removal(&lock)?;
-        Ok((self.view(id)?, vec![started, finished], retirement))
+        Ok(Removed {
+            environment: self.view(id)?,
+            transitions: vec![started, finished],
+            retirement,
+            leftovers,
+        })
     }
 
     fn view(&self, id: &EnvironmentId) -> Result<EnvironmentView> {
@@ -185,8 +254,12 @@ impl Environments<'_> {
     }
 }
 
+/// The owner of the containers that only prove something.
+const CYCLE: &str = "cycle";
+
 /// Creates a container from an approved image, looks at it, removes it again and reports what the
-/// runtime said at every step. Whatever happens, it tries to leave nothing behind.
+/// runtime said at every step. Whatever happens, it tries to leave nothing behind, and it removes
+/// what an earlier one left that was killed.
 pub fn prove(
     runtime: &dyn Runtime,
     approved: &ApprovedImage,
@@ -197,11 +270,15 @@ pub fn prove(
         .map_err(|error| EnvironmentError::Runtime(error.to_string()))?;
     let digits: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     let name = format!("scud-cycle-{digits}");
+    for old in runtime.abandoned(CYCLE)? {
+        progress(&format!("Removing {old}, which an earlier check left"));
+        runtime.discard(&old, CYCLE)?;
+    }
     runtime.acquire(&approved.image, progress)?;
     let cycle = (|| {
         let container_id = runtime.create(&Container {
             name: &name,
-            owner: &name,
+            owner: CYCLE,
             image: &approved.image,
             home: None,
         })?;
@@ -228,7 +305,7 @@ pub fn prove(
             states,
         })
     })();
-    let removed = runtime.remove(&name, &name);
+    let removed = runtime.discard(&name, CYCLE);
     let mut cycle = cycle?;
     removed?;
     cycle.states.push(runtime.state(&name)?);

@@ -99,7 +99,7 @@ An environment is a root of another distribution in a container of the user. Scu
 | `scud env inspect <environment>` | One environment with all its generations. |
 | `scud env rebuild <environment>` | A new root from the approved image as the next generation. `/home` stays, and so does the old root until the environment is removed. |
 | `scud env rename <environment> <name>` | Another name. The ID stays. |
-| `scud env remove <environment>` | What a removal would take away. With `--yes` it is removed. A root that runs is not. |
+| `scud env remove <environment>` | What a removal would take away. With `--yes` it is removed. A root that runs or is paused is not. |
 
 - An environment is named by its name or its ID, not with `--env`. `--scope` chooses between a name in user scope and the same one in system scope. Scud changes user scope only.
 - `--generation <number>` makes `rebuild`, `rename` and `remove` go on only if that is still the current generation.
@@ -154,7 +154,8 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `image-not-approved` | There is no approved image for this distribution, release and architecture. |
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
-| `runtime-failed` | Podman ended with an error. |
+| `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
+| `cleanup-failed` | Warning: the unfinished root of another environment could not be removed yet. |
 | `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
 | `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |

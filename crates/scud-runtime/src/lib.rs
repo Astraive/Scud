@@ -9,7 +9,7 @@ mod environments;
 mod guest;
 mod image;
 
-pub use environments::{Built, Environments, Order, mapped_ids, prove};
+pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
 pub use image::{ApprovedImage, ApprovedImages};
 
 use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
@@ -41,6 +41,7 @@ pub trait Runtime {
     /// unprivileged, with nothing of the host in it.
     fn create(&self, container: &Container) -> Result<String>;
 
+    /// Starts it, and stops it again if something of the host can be reached from inside.
     fn start(&self, name: &str) -> Result<()>;
 
     fn stop(&self, name: &str) -> Result<()>;
@@ -51,8 +52,16 @@ pub trait Runtime {
     /// The runtime's own word for the container's state, or `absent`.
     fn state(&self, name: &str) -> Result<String>;
 
-    /// Removes a container if it exists and has this owner.
+    /// Removes a container if it exists and has this owner. The runtime itself refuses one that
+    /// has processes, so that nobody can start it between a look at it and its removal.
     fn remove(&self, name: &str, owner: &str) -> Result<()>;
+
+    /// Like [`remove`](Self::remove), but also ends its processes. Only for a root that never was
+    /// finished.
+    fn discard(&self, name: &str, owner: &str) -> Result<()>;
+
+    /// The containers with this owner that are older than any command could still need them.
+    fn abandoned(&self, owner: &str) -> Result<Vec<String>>;
 
     /// Removes a volume if it exists and has this owner.
     fn remove_volume(&self, name: &str, owner: &str) -> Result<()>;

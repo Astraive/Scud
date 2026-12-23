@@ -20,10 +20,20 @@ impl Podman {
         &self,
         arguments: impl IntoIterator<Item = S>,
     ) -> Result<Reply> {
-        let output = Command::new(&self.program)
+        let arguments: Vec<S> = arguments.into_iter().collect();
+        let mut command = Command::new(&self.program);
+        command.env_clear();
+        // The user's `containers.conf` may say how images are downloaded, such as through a proxy.
+        // It has no say about containers.
+        if arguments
+            .first()
+            .is_none_or(|first| first.as_ref() != "pull")
+        {
+            command.env("CONTAINERS_CONF", "/dev/null");
+        }
+        let output = command
             // Podman reads the current directory and fails when it may not.
             .current_dir("/")
-            .env_clear()
             .env("LC_ALL", "C")
             .env(
                 "PATH",

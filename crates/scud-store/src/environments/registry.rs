@@ -78,6 +78,7 @@ pub enum Allocation {
 pub struct Staging {
     pub environment: EnvironmentId,
     pub generation: Generation,
+    pub state: EnvironmentState,
     pub root: String,
     /// The environment's data volumes, but only while it never had a usable root. Nobody can have
     /// put anything there.
@@ -258,6 +259,7 @@ impl EnvironmentRegistry {
         Ok(Staging {
             environment: lock.environment.clone(),
             generation: lock.generation,
+            state: root.state,
             root: root.root.clone(),
             unused_volumes: match never_usable {
                 true => environment.data_volumes.clone(),

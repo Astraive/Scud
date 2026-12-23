@@ -5,7 +5,12 @@
 //! the images. `SCUD_TEST_IMAGES` and `SCUD_TEST_IMPOSTOR` name other image lists than the
 //! approved one and `fixtures/impostor.json`.
 
-use std::{env, fs, process::Command, thread, time::SystemTime};
+use std::{
+    env, fs,
+    process::Command,
+    thread,
+    time::{Duration, SystemTime},
+};
 
 use scud_core::{
     EnvironmentError, EnvironmentState, EnvironmentView, InstalledPackage, Owner, Timestamp,
@@ -299,4 +304,105 @@ fn another_digest_or_owner_is_refused() {
         "a volume of someone else is not used"
     );
     podman(&["volume", "rm", &name]);
+}
+
+/// What a `containers.conf` can give every container, and how Scud names it.
+const HOSTILE: [(&str, &str); 10] = [
+    ("devices = [\"/dev/fuse\"]", "in /dev fuse"),
+    (
+        "default_capabilities = [\"CHOWN\", \"SETUID\", \"SYS_ADMIN\"]",
+        "the capability CAP_SYS_ADMIN",
+    ),
+    (
+        "seccomp_profile = \"unconfined\"",
+        "system calls without a filter",
+    ),
+    ("env_host = true", "the variables"),
+    ("env = [\"TOKEN=secret\"]", "the variables TOKEN"),
+    ("volumes = [\"/etc:/mnt/etc:ro\"]", "a mount at /mnt/etc"),
+    ("netns = \"host\"", "the host's network"),
+    ("pidns = \"host\"", "the host's processes"),
+    ("ipcns = \"host\"", "the host's shared memory"),
+    ("utsns = \"host\"", "the host's name"),
+];
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn the_settings_of_the_user_give_a_container_nothing() {
+    let image = approved().any(env::consts::ARCH).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join("containers");
+    fs::create_dir(&settings).unwrap();
+    let write = |lines: &[&str]| {
+        let text = format!("[containers]\n{}\n", lines.join("\n"));
+        fs::write(settings.join("containers.conf"), text).unwrap();
+    };
+    // Podman finds the file where it looks for the user's settings. Scud's containers do not.
+    write(&HOSTILE.map(|(line, _)| line));
+    let adapter = Podman::default().with_variable("XDG_CONFIG_HOME", home.path());
+    let cycle = prove(&adapter, &image, &mut |_| {}).unwrap();
+    assert_eq!(cycle.states, ["created", "running", "exited", "absent"]);
+
+    // If Podman followed such a setting anyway, Scud would notice each of them.
+    let forced = adapter.with_variable("CONTAINERS_CONF", settings.join("containers.conf"));
+    for (line, expected) in HOSTILE {
+        write(&[line]);
+        let refused = prove(&forced, &image, &mut |_| {}).unwrap_err().to_string();
+        println!("{line}: {refused}");
+        assert!(refused.contains(expected), "{line}: {refused}");
+        assert!(!refused.contains("secret"), "{refused}");
+    }
+
+    // No option of Podman turns this file off, and Podman does not report what it mounts.
+    let home = tempfile::tempdir().unwrap();
+    let settings = home.path().join(".config/containers");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("mounts.conf"), "/etc/pam.d:/run/pam.d\n").unwrap();
+    let data = podman(&["info", "--format", "{{.Store.GraphRoot}}"]);
+    let data = data.strip_suffix("/containers/storage").unwrap();
+    let adapter = Podman::default()
+        .with_variable("HOME", home.path())
+        .with_variable("XDG_DATA_HOME", data);
+    let refused = prove(&adapter, &image, &mut |_| {})
+        .unwrap_err()
+        .to_string();
+    println!("mounts.conf: {refused}");
+    assert!(refused.contains("mounts at /run/pam.d"), "{refused}");
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
+fn a_container_with_processes_is_not_removed() {
+    let image = approved().any(env::consts::ARCH).unwrap().image;
+    let adapter = Podman::default();
+    adapter.acquire(&image, &mut |_| {}).unwrap();
+    let name = format!("scud-test-running-{}", std::process::id());
+    adapter
+        .create(&Container {
+            name: &name,
+            owner: "one",
+            image: &image,
+            home: None,
+        })
+        .unwrap();
+    adapter.start(&name).unwrap();
+    let refused = adapter.remove(&name, "one");
+    println!("{refused:?}");
+    assert!(refused.is_err());
+    assert_eq!(adapter.state(&name).unwrap(), "running");
+    podman(&["pause", &name]);
+    let refused = adapter.remove(&name, "one");
+    println!("{refused:?}");
+    assert!(refused.is_err());
+    assert_eq!(adapter.state(&name).unwrap(), "paused");
+    podman(&["unpause", &name]);
+    // It is too young to be something that a killed command left.
+    assert_eq!(adapter.abandoned("one").unwrap(), Vec::<String>::new());
+    thread::sleep(Duration::from_secs(2));
+    let label = "label=io.github.astraive.scud.owner=one";
+    let old = ["ps", "--all", "--filter", label, "--format={{.Names}}"];
+    assert_eq!(podman(&[&old[..], &["--filter=until=1s"]].concat()), name);
+    assert!(adapter.discard(&name, "two").is_err());
+    adapter.discard(&name, "one").unwrap();
+    assert_eq!(adapter.state(&name).unwrap(), "absent");
 }
