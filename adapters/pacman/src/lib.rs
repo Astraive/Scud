@@ -130,6 +130,7 @@ impl PacmanBackend {
                         }
                         _ => InstallReason::Unknown,
                     },
+                    incomplete: None,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

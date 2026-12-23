@@ -582,6 +582,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
+name = "scud-adapter-apt"
+version = "0.0.0"
+dependencies = [
+ "scud-core",
+ "scud-runtime",
+ "scud-store",
+]
+
+[[package]]
 name = "scud-adapter-pacman"
 version = "0.0.0"
 dependencies = [
@@ -610,6 +619,7 @@ dependencies = [
  "clap",
  "jsonschema",
  "rustix",
+ "scud-adapter-apt",
  "scud-adapter-pacman",
  "scud-core",
  "scud-runtime",

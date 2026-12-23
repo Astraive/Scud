@@ -20,19 +20,48 @@ impl<'a> Session<'a> {
         runtime: &'a dyn Runtime,
         target: &TargetIdentity,
     ) -> Result<Self> {
-        let root = |view: scud_core::EnvironmentView| view.environment.root().root.clone();
-        let name = root(registry.read()?.usable(target)?);
+        Self::open_if(registry, runtime, target, EnvironmentState::is_usable)
+    }
+
+    /// Like [`open`](Self::open), also when a change of the root was not finished. For whoever
+    /// wants to find out what became of it.
+    pub fn open_unfinished(
+        registry: &EnvironmentRegistry,
+        runtime: &'a dyn Runtime,
+        target: &TargetIdentity,
+    ) -> Result<Self> {
+        Self::open_if(registry, runtime, target, |state| {
+            let unfinished = [EnvironmentState::Updating, EnvironmentState::NeedsRepair];
+            state.is_usable() || unfinished.contains(&state)
+        })
+    }
+
+    fn open_if(
+        registry: &EnvironmentRegistry,
+        runtime: &'a dyn Runtime,
+        target: &TargetIdentity,
+        accepts: impl Fn(EnvironmentState) -> bool,
+    ) -> Result<Self> {
+        let root = || {
+            let view = registry.read()?.current(target)?;
+            match accepts(view.state) {
+                true => Ok(view.environment.root().root.clone()),
+                false => Err(EnvironmentError::NotReady {
+                    environment: target.environment_id.clone(),
+                    state: view.state,
+                }),
+            }
+        };
+        let name = root()?;
         let lease = registry.lease(&name)?;
         // While this waited for the lease, the root may have been removed or replaced.
-        if root(registry.read()?.usable(target)?) != name {
+        if root()? != name {
             return Err(EnvironmentError::Busy(target.environment_id.clone()));
         }
         Self::start(runtime, name, lease, &target.environment_id)
     }
 
-    /// Starts a root whose record does not say that it can be used, for whoever has the right to
-    /// change it.
-    pub(crate) fn start(
+    fn start(
         runtime: &'a dyn Runtime,
         root: String,
         lease: Lease,

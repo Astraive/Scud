@@ -491,6 +491,7 @@ fn the_backend_is_asked_only_after_the_record_is_locked() {
             arch: "x86_64".into(),
             version_raw: "2.2.1-1".into(),
             reason: InstallReason::Explicit,
+            incomplete: None,
         };
         let now = (UNIX_EPOCH + Duration::from_secs(shell.now)).into();
         slower.record(vec![tree], now, &[]).unwrap();
