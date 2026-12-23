@@ -890,7 +890,7 @@
               "decision": {
                 "enum": [
                   "selected", "native-preferred", "other-repository-first", "ambiguous", "source-disabled",
-                  "source-excluded", "policy-changed", "stale-metadata", "wrong-architecture"
+                  "source-excluded", "policy-changed", "stale-metadata", "wrong-architecture", "host-only"
                 ]
               }
             },
