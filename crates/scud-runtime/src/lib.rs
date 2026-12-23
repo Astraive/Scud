@@ -51,9 +51,6 @@ pub struct Program<'a> {
     /// What it gets besides the image's own variables. Nothing of the caller's environment is
     /// passed on by itself.
     pub variables: Vec<(&'a str, &'a str)>,
-    /// Whether it may look into the processes of every user in the root. That takes all
-    /// capabilities of the root's own user namespace, so only Scud's own scripts get it.
-    pub sees_all: bool,
 }
 
 impl<'a> Program<'a> {
@@ -63,7 +60,6 @@ impl<'a> Program<'a> {
             arguments: arguments.into_iter().collect(),
             directory: "/",
             variables: vec![("LC_ALL", "C")],
-            sees_all: false,
         }
     }
 
@@ -105,8 +101,10 @@ pub trait Runtime: Sync {
     /// unprivileged, with nothing of the host in it.
     fn create(&self, container: &Container) -> Result<String>;
 
-    /// Starts it, and stops it again if something of the host can be reached from inside.
-    fn start(&self, name: &str) -> Result<()>;
+    /// Starts it, and stops it again if anything of the host can be reached from inside but these
+    /// shares. Each of them has to be the directory at its source, with no symbolic link on the
+    /// way to it, because a program can have put one there since the last start.
+    fn start(&self, name: &str, shares: &[Share]) -> Result<()>;
 
     fn stop(&self, name: &str) -> Result<()>;
 
@@ -140,6 +138,10 @@ pub trait Runtime: Sync {
     /// The names of the programs that run in a started container, without the one that only keeps
     /// it alive. Programs that ended and that nobody waited for do not count.
     fn processes(&self, name: &str) -> Result<Vec<String>>;
+
+    /// The number that every process in a started container has on this machine, and whether it was
+    /// started with this variable, as in `NAME=value`. No program of the container answers this.
+    fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>>;
 
     /// The runtime's own word for the container's state, or `absent`.
     fn state(&self, name: &str) -> Result<String>;

@@ -218,6 +218,7 @@ pub fn main(
             uid,
             user_records: data.join("environments"),
             home: env::var_os("HOME").map(PathBuf::from),
+            session: env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
             system_records: "/var/lib/scud/environments".into(),
             user_operations: data.join("operations"),
             input_is_terminal: io::stdin().is_terminal(),
