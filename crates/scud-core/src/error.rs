@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendFailure, BackendId, Capability, EnvironmentId, IdentifierError, Operation, Origin,
-    PackageSelector, Scope, SelectorError, SettingsError, SourceId, Status, TargetIdentity,
+    BackendFailure, BackendId, Capability, EnvironmentError, EnvironmentId, IdentifierError,
+    Operation, Origin, PackageSelector, Scope, SelectorError, SettingsError, SourceId, Status,
+    TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -73,6 +74,8 @@ pub enum Cause {
         backend: BackendId,
         failure: BackendFailure,
     },
+    #[error(transparent)]
+    Environment(#[from] EnvironmentError),
 }
 
 fn join(ids: &[EnvironmentId]) -> String {
@@ -166,6 +169,7 @@ impl Cause {
                 Rejected,
                 Retry::Never,
             ),
+            Self::Environment(error) => error.classify(),
             Self::Backend { failure, .. } => match failure {
                 BackendFailure::Unsupported => (
                     "missing-capability",

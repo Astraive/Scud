@@ -164,7 +164,7 @@ fn backup_path(path: &Path, format: u32) -> PathBuf {
 }
 
 /// Puts new contents in place in one step. The caller holds the lock.
-fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     let new = beside(path, "new");
     let mut file = File::create(&new)?;
     file.write_all(contents)?;
