@@ -146,7 +146,8 @@ impl Runtime for StandIn {
         Ok("c0ffee".to_owned())
     }
 
-    fn start(&self, name: &str) -> Result<(), EnvironmentError> {
+    fn start(&self, name: &str, shares: &[Share]) -> Result<(), EnvironmentError> {
+        assert_eq!(self.held().shares[name], shares);
         self.call("start", name)?;
         self.held().containers.get_mut(name).unwrap().1 = "running".to_owned();
         Ok(())
@@ -251,6 +252,22 @@ impl Runtime for StandIn {
         Ok(self.held().programs.clone())
     }
 
+    /// All of this machine. Only those of the job have its mark.
+    fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>, EnvironmentError> {
+        self.call("find", name)?;
+        let has = |id: u32| {
+            let variables = fs::read(format!("/proc/{id}/environ")).unwrap_or_default();
+            let mut variables = variables.split(|&byte| byte == 0);
+            variables.any(|one| one == variable.as_bytes())
+        };
+        let entries = fs::read_dir("/proc").unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name());
+        Ok(names
+            .filter_map(|name| name.to_str()?.parse().ok())
+            .map(|id| (id, has(id)))
+            .collect())
+    }
+
     fn state(&self, name: &str) -> Result<String, EnvironmentError> {
         self.call("state", name)?;
         let held = self.held();
@@ -351,6 +368,7 @@ impl Shell {
                 uid: self.uid,
                 user_records: self.path("user"),
                 home: Some(self.path("home")),
+                session: None,
                 system_records: self.path("system"),
                 user_operations: self.path("user-operations"),
                 input_is_terminal: terminal,
@@ -837,7 +855,7 @@ fn a_root_that_runs_is_not_removed() {
     let created = shell.create("dev");
     let environment = &created["payload"]["environment"];
     let root = environment["generations"][0]["root"].as_str().unwrap();
-    shell.runtime.start(root).unwrap();
+    shell.runtime.start(root, &[]).unwrap();
     // A paused root has processes too.
     for state in ["running", "paused"] {
         shell.runtime.held().containers.get_mut(root).unwrap().1 = state.to_owned();
@@ -1306,7 +1324,7 @@ fn looking_tells_stopped_from_missing_and_starts_nothing() {
         shell.create(name);
     }
     let (active, gone) = (shell.root("active"), shell.root("gone"));
-    shell.runtime.start(&active).unwrap();
+    shell.runtime.start(&active, &[]).unwrap();
     shell.runtime.held().containers.remove(&gone);
     shell.runtime.held().calls.clear();
     let list = shell.json("list");
@@ -1394,6 +1412,14 @@ fn a_project_is_shared_only_after_a_preview_and_never_replaced_by_more() {
         shell.json("inspect dev")["payload"]["access"],
         preview["payload"]["access"]
     );
+    // Nobody else gets a directory in it, where a program of this one could exchange it.
+    fs::create_dir(project.join("part")).unwrap();
+    let inner = format!(
+        "create second --distro ubuntu --release 24.04 --share project={}/part",
+        project.display()
+    );
+    assert_eq!(shell.code(&inner), "share-refused");
+    fs::remove_dir(project.join("part")).unwrap();
     // A new root gets the same, and none is made if that is not there any more.
     shell.json("rebuild dev");
     assert_eq!(given(&shell.root("dev")), given(&first));

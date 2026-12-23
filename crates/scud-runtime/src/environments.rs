@@ -131,7 +131,7 @@ impl Environments<'_> {
             home: environment.data_volumes.first().map(String::as_str),
             shares: &root.shares,
         })?;
-        self.runtime.start(&root.root)?;
+        self.runtime.start(&root.root, &root.shares)?;
         progress("Looking at it from inside");
         let (guest, inventory) = guest::observe(self.runtime, &root.root, approved)?;
         self.runtime.stop(&root.root)?;
@@ -318,7 +318,7 @@ pub fn prove(
             shares: &[],
         })?;
         let mut states = vec![runtime.state(&name)?];
-        runtime.start(&name)?;
+        runtime.start(&name, &[])?;
         states.push(runtime.state(&name)?);
         let count = |file| {
             let text = runtime.run(&name, &["/usr/bin/cat", file])?;

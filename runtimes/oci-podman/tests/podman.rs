@@ -7,13 +7,14 @@
 
 use std::{
     env, fs,
+    os::unix::fs::{PermissionsExt, symlink},
     process::Command,
     thread,
     time::{Duration, SystemTime},
 };
 
 use scud_core::{
-    EnvironmentError, EnvironmentState, EnvironmentView, InstalledPackage, Owner, Timestamp,
+    EnvironmentError, EnvironmentState, EnvironmentView, InstalledPackage, Owner, Share, Timestamp,
 };
 use scud_runtime::{ApprovedImages, Built, Container, Environments, Order, Runtime, prove};
 use scud_runtime_podman::Podman;
@@ -374,6 +375,74 @@ fn the_settings_of_the_user_give_a_container_nothing() {
 
 #[test]
 #[ignore = "needs rootless Podman"]
+fn a_shared_directory_is_the_one_that_was_meant() {
+    let image = approved().any(env::consts::ARCH).unwrap().image;
+    let directory = tempfile::tempdir().unwrap();
+    let place = fs::canonicalize(directory.path()).unwrap();
+    for name in ["app", "secret"] {
+        fs::create_dir(place.join(name)).unwrap();
+        fs::write(place.join(name).join("name"), name).unwrap();
+    }
+    let exchange = || {
+        fs::rename(place.join("app"), place.join("away")).unwrap();
+        symlink(place.join("secret"), place.join("app")).unwrap();
+    };
+    let restore = || {
+        fs::remove_file(place.join("app")).unwrap();
+        fs::rename(place.join("away"), place.join("app")).unwrap();
+    };
+    let shares = [Share {
+        source: place.join("app").to_str().unwrap().to_owned(),
+        target: "/projects/app".to_owned(),
+        read_only: false,
+    }];
+    let adapter = Podman::default();
+    adapter.acquire(&image, &mut |_| {}).unwrap();
+    let name = format!("scud-test-shared-{}", std::process::id());
+    adapter
+        .create(&Container {
+            name: &name,
+            owner: "one",
+            image: &image,
+            home: None,
+            shares: &shares,
+        })
+        .unwrap();
+    let is_refused = |adapter: &Podman, reason: &str| {
+        let refused = adapter.start(&name, &shares);
+        println!("{refused:?}");
+        let Err(EnvironmentError::ShareRefused(problems)) = refused else {
+            panic!("it started")
+        };
+        assert!(problems[0].contains(reason), "{problems:?}");
+    };
+
+    exchange();
+    is_refused(&adapter, "is not the directory");
+    assert_eq!(adapter.state(&name).unwrap(), "created");
+    restore();
+
+    // Whoever is fast enough does it after the look and before Podman follows the link.
+    let late = place.join("podman");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = start ]; then\n    cd {0} && mv app away && ln -s secret app\nfi\n\
+         exec /usr/bin/podman \"$@\"\n",
+        place.display()
+    );
+    fs::write(&late, script).unwrap();
+    fs::set_permissions(&late, fs::Permissions::from_mode(0o755)).unwrap();
+    is_refused(&Podman::new(&late), "was exchanged");
+    assert_eq!(adapter.state(&name).unwrap(), "exited");
+    restore();
+
+    adapter.start(&name, &shares).unwrap();
+    let read = ["/usr/bin/cat", "/projects/app/name"];
+    assert_eq!(adapter.run(&name, &read).unwrap(), "app");
+    adapter.discard(&name, "one").unwrap();
+}
+
+#[test]
+#[ignore = "needs rootless Podman"]
 fn a_container_with_processes_is_not_removed() {
     let image = approved().any(env::consts::ARCH).unwrap().image;
     let adapter = Podman::default();
@@ -388,7 +457,7 @@ fn a_container_with_processes_is_not_removed() {
             shares: &[],
         })
         .unwrap();
-    adapter.start(&name).unwrap();
+    adapter.start(&name, &[]).unwrap();
     let refused = adapter.remove(&name, "one");
     println!("{refused:?}");
     assert!(refused.is_err());

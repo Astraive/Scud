@@ -1,6 +1,14 @@
 //! What a container has of the host although nobody asked for it.
 
-use scud_core::EnvironmentError;
+use std::{
+    fs, io,
+    os::fd::OwnedFd,
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::fs::{Dir, Mode, OFlags, ResolveFlags, open, openat2};
+use scud_core::{EnvironmentError, Share};
 use scud_runtime::Container;
 
 use crate::{Inspected, Mount, Result};
@@ -46,10 +54,12 @@ const MOUNTS: [&str; 6] = [
 /// The parts of a container that are the kernel's or its own. `/dev` is looked at on its own.
 const OWN_MOUNTS: [&str; 3] = ["/proc", "/sys", "/dev"];
 
-/// Prints four things about the first process, with a separator between them.
-const LOOK: &str = r"set -e
-cat /proc/1/status; printf '\036'; ls /dev; printf '\036'
-cat /proc/1/environ; printf '\036'; cat /proc/1/mountinfo";
+/// What Scud lets every container start. A distribution can hand it to another program, so this is
+/// only the end of the command line.
+const FIRST: &[u8] = b"/usr/bin/sleep\0infinity\0";
+
+/// How long the runtime may need to replace itself with the first program.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 pub fn refuse(exposed: Vec<String>) -> Result<()> {
     match exposed.is_empty() {
@@ -96,23 +106,76 @@ pub fn from_outside(found: &Inspected, asked: &Container) -> Vec<String> {
     exposed
 }
 
-pub fn is_project(mount: &Mount) -> bool {
+fn is_project(mount: &Mount) -> bool {
     mount.r#type == "bind" && mount.destination.starts_with("/projects/")
 }
 
 /// What its first process really has. Podman does not report everything that it adds, such as a
 /// device, a variable or a mount from `mounts.conf`.
-pub fn from_inside(
-    shared: &[&str],
-    run: impl Fn(&[&str]) -> Result<String>,
-) -> Result<Vec<String>> {
-    // These are programs of the image, which was approved by its digest.
-    let text = run(&["/usr/bin/sh", "-c", LOOK])?;
-    let [status, devices, environ, mountinfo] = text.split('\u{1e}').collect::<Vec<_>>()[..] else {
-        return Err(EnvironmentError::Runtime(
-            "the container does not say what it has".to_owned(),
-        ));
+///
+/// The kernel of the machine answers this and no program of the root, because whoever had been in
+/// the root could have replaced that one.
+pub fn of_process(pid: u32, shares: &[Share]) -> Result<Vec<String>> {
+    let read = |file: &str| {
+        let text = fs::read(format!("/proc/{pid}/{file}")).map_err(|error| {
+            EnvironmentError::Runtime(format!("its first process cannot be looked at: {error}"))
+        })?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
     };
+    let started = Instant::now();
+    while !read("cmdline")?.as_bytes().ends_with(FIRST) {
+        if started.elapsed() > PATIENCE {
+            return Err(EnvironmentError::Runtime(
+                "its first process is not the one that Scud asked for".to_owned(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let devices = names(pid, "dev").map_err(|error| {
+        EnvironmentError::Runtime(format!("its devices cannot be looked at: {error}"))
+    })?;
+    found(
+        &read("status")?,
+        &devices,
+        &read("environ")?,
+        &read("mountinfo")?,
+        shares,
+    )
+}
+
+/// The names in a directory of a container, one on each line.
+fn names(pid: u32, directory: &str) -> io::Result<String> {
+    let mut names = String::new();
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+    for entry in Dir::new(open_inside(pid, directory, flags)?)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if ![".", ".."].contains(&name.as_str()) {
+            names += &(name + "\n");
+        }
+    }
+    Ok(names)
+}
+
+/// Opens something as the first process of a container sees it. No link of the container leads
+/// out of it.
+pub fn open_inside(pid: u32, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
+    let root = open(
+        format!("/proc/{pid}/root"),
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let inside = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
+    let flags = flags | OFlags::CLOEXEC;
+    Ok(openat2(root, path, flags, Mode::empty(), inside)?)
+}
+
+fn found(
+    status: &str,
+    devices: &str,
+    environ: &str,
+    mountinfo: &str,
+    shares: &[Share],
+) -> Result<Vec<String>> {
     let mut exposed = Vec::new();
     let field = |name: &str| {
         let value = status.lines().find_map(|line| line.strip_prefix(name));
@@ -145,18 +208,29 @@ pub fn from_inside(
         .map(|variable| variable.split('=').next().unwrap_or_default().to_owned() + "\n")
         .collect();
     unexpected(&variables, &VARIABLES, "the variables");
-    let mounts: String = mountinfo
+    let mounts: Vec<_> = mountinfo
         .lines()
         .filter_map(|line| line.split(' ').nth(4))
-        .filter(|path| {
-            let own = |place: &&str| {
-                let below = path.strip_prefix(*place);
-                below.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            };
-            !OWN_MOUNTS.iter().any(&own)
-        })
-        .map(|path| path.to_owned() + "\n")
+        .filter(|path| !OWN_MOUNTS.iter().any(|own| is_in(path, own)))
         .collect();
-    unexpected(&mounts, &[&MOUNTS[..], shared].concat(), "mounts at");
+    let below = |path: &&str| {
+        let mut shares = shares.iter();
+        shares.any(|share| *path != share.target && is_in(path, &share.target))
+    };
+    let (below, mounts): (Vec<&str>, Vec<_>) = mounts.into_iter().partition(below);
+    if !below.is_empty() {
+        return Err(EnvironmentError::ShareRefused(vec![format!(
+            "something else is mounted below a shared directory, at {}",
+            below.join(" ")
+        )]));
+    }
+    let shared = shares.iter().map(|share| share.target.as_str());
+    let known: Vec<_> = MOUNTS.into_iter().chain(shared).collect();
+    unexpected(&(mounts.join("\n") + "\n"), &known, "mounts at");
     Ok(exposed)
+}
+
+fn is_in(path: &str, place: &str) -> bool {
+    let rest = path.strip_prefix(place);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }

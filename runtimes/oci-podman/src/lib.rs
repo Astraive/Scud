@@ -7,11 +7,12 @@
 //!
 //! The user's `containers.conf` can give every container devices, capabilities or the user's own
 //! environment. So Scud's containers do not see that file, and each one is checked from outside
-//! when it is created and from inside when it is started.
+//! when it is created, and what its first process really has when it is started.
 
 mod command;
 mod exposure;
 mod probe;
+mod sources;
 mod storage;
 
 use std::{
@@ -95,6 +96,8 @@ struct Labelled {
 #[serde(rename_all = "PascalCase")]
 struct State {
     status: String,
+    /// The number that its first process has on this machine, or 0.
+    pid: u32,
 }
 
 #[derive(Deserialize)]
@@ -333,16 +336,18 @@ impl Runtime for Podman {
         Ok(found.id)
     }
 
-    fn start(&self, name: &str) -> Result<()> {
+    fn start(&self, name: &str, shares: &[Share]) -> Result<()> {
+        // Podman follows symbolic links again at every start.
+        let sources = sources::Sources::open(shares)?;
         self.podman(["start", name])?.success()?;
         let checked = self.container(name).and_then(|found| {
-            // Each of them was compared with the request when the container was created.
-            let shared = found.iter().flat_map(|found| &found.mounts);
-            let shared = shared.filter(|mount| exposure::is_project(mount));
-            let shared: Vec<_> = shared.map(|mount| mount.destination.as_str()).collect();
-            exposure::from_inside(&shared, |command| self.run(name, command))
+            let pid = found.map(|found| found.state.pid);
+            let pid = pid.filter(|pid| *pid != 0).ok_or_else(|| {
+                EnvironmentError::Runtime(format!("{name} stopped right after its start"))
+            })?;
+            exposure::refuse(exposure::of_process(pid, shares)?)?;
+            sources.compare(pid)
         });
-        let checked = checked.and_then(exposure::refuse);
         if checked.is_err() {
             // What was found matters more than a stop that fails.
             let _ = self.stop(name);
@@ -355,13 +360,7 @@ impl Runtime for Podman {
     }
 
     fn execute(&self, name: &str, program: &Program) -> Result<Finished> {
-        let options: &[&str] = if program.sees_all {
-            &["--privileged"]
-        } else {
-            &[]
-        };
-        self.podman(exec_arguments(name, program, options))?
-            .finished()
+        self.podman(exec_arguments(name, program, &[]))?.finished()
     }
 
     fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child> {
@@ -394,6 +393,46 @@ impl Runtime for Podman {
                 }
             })
             .collect()
+    }
+
+    fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>> {
+        let text = self.podman(["top", name, "hpid", "state"])?.success()?;
+        let numbers = text.lines().skip(1).filter_map(|line| {
+            let mut words = line.split_whitespace();
+            match (words.next(), words.next()) {
+                // Podman has no number for one that ended and that nobody waited for.
+                (Some("?"), Some("Z")) => None,
+                (number, _) => Some(number.unwrap_or_default().parse()),
+            }
+        });
+        let numbers: Vec<u32> = numbers
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| {
+                EnvironmentError::Runtime("its list of processes is not understood".to_owned())
+            })?;
+        // The variables of another user of the root can only be read in the root's user namespace.
+        // This `grep` is the one of the machine.
+        let file = |number: &u32| format!("/proc/{number}/environ");
+        let fixed = "unshare /usr/bin/grep --files-with-matches --no-messages --null-data";
+        let fixed = fixed
+            .split(' ')
+            .chain(["--line-regexp", "--fixed-strings", "--", variable]);
+        let files = numbers.iter().map(file);
+        let found = self
+            .podman(fixed.map(str::to_owned).chain(files))?
+            .finished()?;
+        if found.code > 2 {
+            return Err(EnvironmentError::Runtime(found.stderr));
+        }
+        Ok(numbers
+            .iter()
+            .map(|number| {
+                (
+                    *number,
+                    found.stdout.lines().any(|line| line == file(number)),
+                )
+            })
+            .collect())
     }
 
     fn state(&self, name: &str) -> Result<String> {
