@@ -208,8 +208,10 @@ def bootstrap(routing):
     expect(named["target"]["environmentId"] == wide["target"]["environmentId"] and named["target"]["generation"] == 1,
            "naming it takes it, in its first generation")
     lab.scud("rebuild wide")
+    routing.scud("sources refresh --env wide")
     stale = routing.scud(f"{line} --env wide --plan {named['payload']['plan']['id']}")
-    expect(stale["codes"] == ["stale-plan"], "after a rebuild that plan is stale")
+    print(f"     {stale['codes']}, now for generation {stale['target']['generation']}")
+    expect(stale["codes"] == ["stale-plan"] and stale["target"]["generation"] == 2, "after a rebuild that plan is stale")
     lab.scud("remove wide --yes")
     lab.text("rm -r ~/scud-place")
 
