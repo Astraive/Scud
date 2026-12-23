@@ -190,12 +190,24 @@ def interruption(work):
     found = work.installed()
     expect(all(found[action["name"]]["versionRaw"] == action["afterVersionRaw"] for action in plan["actions"]),
            "every package has the planned version")
+    expect(work.state() == "ready", "so the environment is ready")
     # DNF's own history knows of the transaction before RPM's database knows of any package.
     begun = f"podman exec {work.root} dnf5 --quiet history list --json 2> /dev/null | grep -q Started"
     _, outcome = interrupt("install emacs-nw", begun, f"podman kill {work.root}")
     expect(outcome["state"] == "needs-repair", "when the whole root stops, nobody calls that finished or untouched")
+    expect(work.state() == "needs-repair" and work.scud("install jq --dry-run")["payload"]["plan"]["blockers"]
+           and work.lab.user("scud exec fedora -- true").returncode == 125, "and nobody can use the environment")
+    again = work.scud_reconcile()
+    print(again["progress"].strip())
+    expect("stopped in the middle" in again["progress"] and work.state() == "needs-repair",
+           "RPM calls every package complete, but a second look does not trust that either")
+    # The way that the documentation names.
+    work.lab.text(f"podman start {work.root} && podman exec {work.root} dnf5 -y --quiet install emacs-nw > /dev/null 2>&1; "
+                  f"podman stop --time 0 {work.root}")
+    work.scud_reconcile()
+    expect("emacs-nw" in work.installed() and work.state() == "ready", "it is a repair to repeat the installation")
     rebuilt = work.lab.scud("rebuild fedora")
-    expect(rebuilt["status"] == "success", "a rebuild gives a clean root in any case")
+    expect(rebuilt["status"] == "success", "a rebuild gives a clean root")
     work.root = rebuilt["payload"]["environment"]["generations"][1]["root"]
     expect(not {"vim-enhanced", "emacs-nw"} & set(work.installed()) and work.state() == "ready", "without the packages of the old one")
 

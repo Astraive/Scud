@@ -188,7 +188,8 @@ impl Backend for DnfBackend<'_> {
     }
 
     fn settle(&self, progress: Progress) -> Result<()> {
-        self.roots.settle(progress, root::installed)
+        self.roots
+            .settle(progress, root::installed, change::has_ended)
     }
 
     fn apply(

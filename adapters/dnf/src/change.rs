@@ -371,7 +371,9 @@ impl DnfBackend<'_> {
             ]);
             root.execute(fixed.into_iter().chain(command), progress)
         };
-        let changed = self.roots.change(target, plan, progress, installed, run)?;
+        let changed = self
+            .roots
+            .change(target, plan, progress, installed, has_ended, run)?;
         let (root, done) = (Root(changed.root), changed.done);
         root.script(r#"rm -rf "$1""#, &[&self.directory], progress)?;
         let printed = format!("{}\n{}", done.stdout, done.stderr);
@@ -379,7 +381,7 @@ impl DnfBackend<'_> {
         // has run.
         if done.code != 0
             && changed.after == changed.before
-            && entry(&root.history(progress)?, operation_id).is_none()
+            && entry(&history(&root, progress)?, operation_id).is_none()
             && (done.code == EXCHANGED || printed.contains("Failed to resolve the transaction"))
         {
             for line in printed.lines().filter(|line| !line.trim().is_empty()) {
@@ -396,7 +398,7 @@ impl DnfBackend<'_> {
         operation_id: &str,
         progress: Progress,
     ) -> Result<Ending> {
-        let history = root.history(progress)?;
+        let history = history(root, progress)?;
         // DNF writes this only after RPM has run every script and trigger.
         Ok(match entry(&history, operation_id) {
             Some(entry) if entry.status == "Ok" => Ending::Ended,
@@ -482,6 +484,7 @@ fn verdicts(text: &str) -> Vec<std::result::Result<(), ()>> {
 
 #[derive(Debug, Deserialize)]
 struct Entry {
+    id: u64,
     command_line: String,
     status: String,
 }
@@ -495,11 +498,21 @@ fn entry<'h>(history: &'h [Entry], operation_id: &str) -> Option<&'h Entry> {
     })
 }
 
-impl Root<'_> {
-    fn history(&self, progress: Progress) -> Result<Vec<Entry>> {
-        let text = self.script("dnf5 --quiet history list --json", &[], progress)?;
-        serde_json::from_str(&text).map_err(|_| malformed())
-    }
+fn history(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<Entry>> {
+    let text = root.script("dnf5 --quiet history list --json", &[], progress)?;
+    serde_json::from_str(&text).map_err(|_| malformed())
+}
+
+/// RPM adds a package to its database after its files, so what stopped in the middle can look
+/// complete there. DNF writes that it starts before RPM does, and how it ended after the last
+/// script. A later transaction that ended is a repair.
+pub fn has_ended(root: &scud_runtime::Root, progress: Progress) -> Result<bool> {
+    Ok(last_has_ended(&history(root, progress)?))
+}
+
+fn last_has_ended(history: &[Entry]) -> bool {
+    let last = history.iter().max_by_key(|entry| entry.id);
+    last.is_none_or(|entry| entry.status != "Started")
 }
 
 fn completion(done: &Finished, printed: &str) -> Completion {
@@ -551,6 +564,20 @@ mod tests {
         assert_eq!(entry(&history, "a-10").unwrap().status, "Ok");
         assert_eq!(entry(&history, "a-1").unwrap().status, "Started");
         assert!(entry(&history, "a").is_none());
+    }
+
+    #[test]
+    fn a_transaction_that_stopped_counts_until_a_later_one_ended() {
+        let entry = |id, status: &str| Entry {
+            id,
+            command_line: String::new(),
+            status: status.to_owned(),
+        };
+        assert!(last_has_ended(&[]));
+        assert!(!last_has_ended(&[entry(2, "Started"), entry(1, "Ok")]));
+        // DNF had an answer from RPM, whatever it was.
+        assert!(last_has_ended(&[entry(2, "Error"), entry(1, "Ok")]));
+        assert!(last_has_ended(&[entry(3, "Ok"), entry(2, "Started")]));
     }
 
     #[test]

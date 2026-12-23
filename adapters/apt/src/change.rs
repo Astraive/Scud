@@ -13,7 +13,7 @@ use crate::{
     AptBackend,
     index::Index,
     query::Record,
-    root::{Progress, Root, installed, malformed, unknown},
+    root::{Progress, Root, has_ended, installed, malformed, unknown},
     solve::{OPTIONS, Selected, Simulation},
 };
 
@@ -314,7 +314,9 @@ impl AptBackend<'_> {
             let words = own.into_iter().chain(OPTIONS);
             root.execute(words.chain(request.iter().map(String::as_str)), progress)
         };
-        let changed = self.roots.change(target, plan, progress, installed, run)?;
+        let changed = self
+            .roots
+            .change(target, plan, progress, installed, has_ended, run)?;
         let (root, done) = (Root(changed.root), changed.done);
         // A script of a package can print anything. But APT opens an entry in its log right before
         // it starts dpkg, so without one no script has run.
