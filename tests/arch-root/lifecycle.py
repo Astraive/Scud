@@ -12,7 +12,19 @@ from arch_root import enter, fingerprint
 
 REPOSITORY = "srv/lab"
 OPERATIONS = "var/lib/scud/operations"
-SLOW = "post_install() {\n  touch /root/started\n  while [ ! -e /root/go ]; do sleep 0.1; done\n}\n"
+WAIT = "touch /root/started\nwhile [ ! -e /root/go ]; do sleep 0.1; done\n"
+SLOW = f"post_install() {{\n{WAIT}}}\n"
+# It calls pacman, which finds its lock held, and puts a directory where scud-late has a file.
+MEDDLING = "post_install() {\n  pacman -S --noconfirm scud-lib\n  mkdir -p /usr/share/scud-late/version/in-the-way\n}\n"
+# Named so that it runs after every hook of Arch.
+LAST_HOOK = """[Trigger]
+Operation = Install
+Type = Package
+Target = scud-*
+[Action]
+When = PostTransaction
+Exec = /root/last-hook
+"""
 
 
 def heading(text):
@@ -54,6 +66,9 @@ class Lab:
         self.package("scud-broken", "1-1", "depend = scud-nowhere")
         self.package("scud-slow", "1-1", "depend = scud-lib", script=SLOW)
         self.package("scud-unrelated", "1-1")
+        self.package("scud-names", "1-1", files={"usr/share/scud-names/Grüße, 世界": "UTF-8\n"})
+        self.package("scud-meddling", "1-1", script=MEDDLING)
+        self.package("scud-late", "1-1", "depend = scud-meddling")
         self.publish()
 
     def sh(self, script, **options):
@@ -72,7 +87,7 @@ class Lab:
         if script:
             (build / ".INSTALL").write_text(script)
         file = f"/{REPOSITORY}/{name}-{version}-any.pkg.tar.zst"
-        self.sh(f"cd /root/build; bsdtar --zstd -cf {file} .PKGINFO $([ ! -e .INSTALL ] || echo .INSTALL) *;"
+        self.sh(f"export LC_ALL=C.UTF-8; cd /root/build; bsdtar --zstd -cf {file} .PKGINFO $([ ! -e .INSTALL ] || echo .INSTALL) *;"
                 f"GNUPGHOME=/root/gnupg gpg -q --batch --yes --detach-sign {file}")
         return file
 
@@ -165,7 +180,10 @@ def previews(root):
     expect(fingerprint(root) == before, "no preview or refusal changed a native file, the lock and log included")
     expect((lab.services(), lab.installed()) == (services, installed), "no service or package changed")
     expect(not (root / "var/lib/scud").exists(), "no preview recorded an operation")
-    print(enter(root, "/opt/scud", "install", "scud-new").stdout)
+    shown = enter(root, "/opt/scud", "install", "scud-new", check=False)
+    print(shown.stdout)
+    expect(shown.returncode == 2 and "Plan: " in shown.stdout and "error[not-approved]" in shown.stderr,
+           "without a terminal, a plan ID or --dry-run the plan is shown and the command fails")
 
 
 def refusals(root):
@@ -279,22 +297,46 @@ def installs(root):
     print(enter(root, "/opt/scud", "history").stdout)
 
 
+def failures(root):
+    heading("Install: file names and a failed transaction")
+    lab = Lab(root)
+    plain = enter(root, "pacman", "-S", "--noconfirm", "scud-names", check=False)
+    expect(plain.returncode != 0 and "scud-names" not in lab.installed(),
+           "control: in the plain C locale pacman cannot unpack a file name that is not ASCII")
+    expect(lab.approve("install", "scud-names")["status"] == "success"
+           and (root / "usr/share/scud-names/Grüße, 世界").read_text() == "UTF-8\n", "Scud installs that package")
+
+    log = lab.log()
+    result = lab.approve("install", "scud-late")
+    receipt = result["payload"]["receipt"]
+    print(json.dumps({k: receipt[k] for k in ("completion", "outcome")}, indent=2))
+    expect("(unable to lock database)" in lab.log()[len(log):] and "transaction failed" in lab.log()[len(log):],
+           "a script called pacman, which found its own lock held, and the transaction failed later")
+    expect((result["exit"], result["code"], receipt["outcome"]["state"]) == (6, "needs-repair", "needs-repair"),
+           "that is not taken for a lock that kept pacman from starting")
+    expect({c["after"]["name"] for c in receipt["outcome"]["changes"]}
+           == {name for name in lab.installed() if name in ("scud-late", "scud-meddling")} != set(),
+           "the receipt has what the failed transaction changed")
+    expect(lab.log()[len(log):].count(f"scud-{receipt['operationId']}-") == 1, "pacman was started once")
+
+
 def interruptions(root):
     heading("Install: interruptions")
     lab = Lab(root)
     plan = lab.plan("install", "scud-slow")["id"]
-    # Everything runs in one namespace, so that pacman can outlive Scud.
+    # Everything runs in one namespace, so that pacman can outlive Scud. The signal goes to the whole
+    # process group, as from Ctrl-C at a terminal.
     script = f"""
-        /opt/scud install scud-slow --plan {plan} --json > /root/first & scud=$!
+        setsid env --default-signal=INT /opt/scud install scud-slow --plan {plan} --json > /root/first & scud=$!
         while [ ! -e /root/started ]; do sleep 0.05; done
-        kill -9 $scud; wait $scud || true
+        kill -INT -$scud; wait $scud && exit 1
         /opt/scud history --json > /root/open
         touch /root/go
         while [ -e /var/lib/pacman/db.lck ]; do sleep 0.05; done
         /opt/scud install scud-other --json --dry-run > /root/preview
         plan=$(jq -r .payload.plan.id /root/preview)
         /opt/scud install scud-other --plan $plan --json > /root/next || true
-        /opt/scud reconcile --json > /root/reconciled
+        /opt/scud reconcile --json > /root/reconciled || true
     """
     lab.sh(script)
 
@@ -303,13 +345,17 @@ def interruptions(root):
 
     [receipt] = read("open")["payload"]["operations"]
     expect((receipt["completion"], receipt["outcome"]) == (None, None) and receipt["approval"]["plan"] == plan,
-           "Scud was killed during the change: its record names the plan and no result")
+           "Scud was interrupted during the change: its record names the plan and no result")
     expect(f"scud-{receipt['operationId']}-" in lab.log(), "pacman's log has the ID of that record")
     expect(read("next")["diagnostics"][0]["code"] == "operation-unresolved" and "scud-other" not in lab.installed(),
            "nothing else starts before somebody has looked")
     [receipt] = read("reconciled")["payload"]["operations"]
-    expect(receipt["outcome"]["state"] == "succeeded" and "scud-slow" in lab.installed(),
-           "pacman finished on its own, and reconciling finds that")
+    print(json.dumps(receipt["outcome"], indent=2))
+    expect("scud-slow" in lab.installed() and "transaction completed" in lab.log(),
+           "the same interrupt did not reach pacman, which finished on its own")
+    [problem] = receipt["outcome"]["problems"]
+    expect(receipt["outcome"]["state"] == "needs-repair" and "last hooks may not have finished" in problem,
+           "reconciling finds every package and still claims no success, because the log cannot show the last hooks")
 
     lab.pacman("-R", "scud-slow")
     lab.sh("rm /root/started /root/go")
@@ -333,6 +379,30 @@ def interruptions(root):
     print(json.dumps(receipt["outcome"], indent=2))
     expect((result["exit"], receipt["outcome"]["state"]) == (6, "needs-repair") and "scud-slow" in lab.installed(),
            "after the administrator removed it: the package is there, but its script did not finish")
+
+    # The same during a hook that runs after pacman has logged the end of the transaction.
+    (root / "etc/pacman.d/hooks").mkdir(exist_ok=True)
+    (root / "etc/pacman.d/hooks/zz-last.hook").write_text(LAST_HOOK)
+    hook = root / "root/last-hook"
+    hook.write_text(f"#!/bin/sh\n{WAIT}touch /root/hook-finished\n")
+    hook.chmod(0o755)
+    lab.sh("rm /root/started /root/go")
+    log = lab.log()
+    plan = lab.plan("install", "scud-other")["id"]
+    lab.sh(f"""
+        /opt/scud install scud-other --plan {plan} --json > /root/first & scud=$!
+        while [ ! -e /root/started ]; do sleep 0.05; done
+        kill -9 $scud; pkill -9 -x pacman; pkill -9 last-hook
+        wait $scud || true
+        rm /var/lib/pacman/db.lck
+        /opt/scud reconcile --json > /root/reconciled || true
+    """)
+    [receipt] = read("reconciled")["payload"]["operations"]
+    print(json.dumps(receipt["outcome"], indent=2))
+    expect("transaction completed" in lab.log()[len(log):] and not (root / "root/hook-finished").exists(),
+           "Scud and pacman were killed in the last hook, after pacman had logged the end of the transaction")
+    expect(receipt["outcome"]["state"] == "needs-repair" and "zz-last.hook" in receipt["outcome"]["problems"][0],
+           f"that is no success, and the hook is named: {receipt['outcome']['problems'][0]}")
 
 
 def removals(root):
@@ -392,7 +462,7 @@ def official(root):
     # The sealed root has jq already, so it goes first.
     expect(lab.approve("remove", "jq")["status"] == "success", "scud remove jq")
     expect(lab.approve("remove", "oniguruma")["status"] == "success", "scud remove oniguruma")
-    shown = enter(root, "/opt/scud", "install", "jq", network=True)
+    shown = enter(root, "/opt/scud", "install", "jq", "--dry-run", network=True)
     print(shown.stdout)
     result = lab.approve("install", "jq", network=True)
     receipt = result["payload"]["receipt"]
@@ -403,4 +473,4 @@ def official(root):
     expect(enter(root, "sh", "-c", "echo '[1,2]' | jq -c 'map(.+1)'").stdout == "[2,3]\n", "jq works")
 
 
-STEPS = (previews, refusals, installs, interruptions, removals, official)
+STEPS = (previews, refusals, installs, failures, interruptions, removals, official)
