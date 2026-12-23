@@ -6,11 +6,11 @@ use clap::Subcommand;
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
     Cause, Diagnostic, Domain, EffectiveSettings, Envelope, EnvironmentError, EnvironmentName,
-    EnvironmentPayload, EnvironmentView, Error, Generation, HostKind, Layer, Operation, Owner,
-    Payload, RequestId, Retirement, Retry, RootGeneration, RuntimeReport, Scope, Severity,
-    SourceId, Status, TargetIdentity, Timestamp, Transition,
+    EnvironmentPayload, EnvironmentState, EnvironmentView, Error, Generation, HostKind, Layer,
+    ObservedRoot, Operation, Owner, Payload, RequestId, Retirement, Retry, RootGeneration,
+    RuntimeReport, Scope, Severity, SourceId, Status, TargetIdentity, Timestamp, Transition,
 };
-use scud_runtime::{ApprovedImages, Environments, Leftover, Order, Runtime, prove};
+use scud_runtime::{ApprovedImages, Environments, Job, Leftover, Order, Runtime, Streams, prove};
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
 use crate::{Arguments, Context, VERSION};
@@ -25,6 +25,26 @@ pub struct Foreign<'a> {
     pub user_records: PathBuf,
     /// Only read.
     pub system_records: PathBuf,
+    /// Whether standard input is a terminal.
+    pub input_is_terminal: bool,
+    /// Whether standard output is a terminal.
+    pub output_is_terminal: bool,
+    /// The name of its type, if it is a plain one.
+    pub terminal_type: Option<String>,
+}
+
+/// `scud exec`
+#[derive(clap::Args)]
+pub struct ExecArguments {
+    #[command(flatten)]
+    target: TargetArguments,
+    /// Connect the program to this terminal. Without it a program never gets one, and it reads
+    /// nothing from yours.
+    #[arg(long)]
+    tty: bool,
+    /// The program and its arguments, after `--`.
+    #[arg(last = true, required = true, value_name = "COMMAND")]
+    command: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -42,6 +62,11 @@ pub enum Command {
         /// Its name or ID.
         #[arg(value_name = "ENVIRONMENT")]
         reference: String,
+    },
+    /// Open a shell in an environment. It starts in `/home`, which outlives the root.
+    Enter {
+        #[command(flatten)]
+        target: TargetArguments,
     },
     /// Create an environment from an approved image.
     Create {
@@ -96,6 +121,7 @@ impl Command {
             Self::Doctor { .. } => Operation::EnvironmentDoctor,
             Self::List => Operation::EnvironmentList,
             Self::Inspect { .. } => Operation::EnvironmentInspect,
+            Self::Enter { .. } => Operation::EnvironmentEnter,
             Self::Create { .. } => Operation::EnvironmentCreate,
             Self::Rebuild { .. } => Operation::EnvironmentRebuild,
             Self::Rename { .. } => Operation::EnvironmentRename,
@@ -207,17 +233,7 @@ fn execute(
     context: &Context,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Done> {
-    if arguments.environment.is_some() {
-        let message = "`--env` chooses where package commands act; name the environment itself";
-        return Err(Cause::Arguments(message.to_owned()));
-    }
-    let foreign = context
-        .foreign
-        .as_ref()
-        .ok_or(EnvironmentError::Unsupported)?;
-    // A scope in the settings chooses between package backends. Only the flag is about these.
-    let chosen = settings.scope.origin.layer == Layer::Invocation;
-    let scope = chosen.then_some(settings.scope.value);
+    let foreign = foreign(arguments, context)?;
     let owner = Owner::User { uid: foreign.uid };
     let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
     let now = || Timestamp::from((context.now)());
@@ -227,27 +243,14 @@ fn execute(
         images: foreign.images,
         now: &now,
     };
-    let snapshots = || -> Result<Vec<Snapshot>> {
-        let system = EnvironmentRegistry::new(&foreign.system_records, Owner::System, VERSION);
-        Ok(vec![registry.read()?, system.read()?])
+    let finder = Finder {
+        foreign,
+        registry: &registry,
+        scope: scope(settings),
     };
-    // Finds an environment that Scud may change, and checks the generation that was named.
-    let own = |asked: &TargetArguments| -> Result<EnvironmentView> {
-        let view = resolve(&snapshots()?, &asked.reference, scope)?;
-        if view.environment.owner != owner {
-            return Err(EnvironmentError::UserScopeOnly.into());
-        }
-        match asked.generation.map(Generation) {
-            Some(asked) if view.environment.current != Some(asked) => {
-                Err(Cause::from(EnvironmentError::StaleGeneration {
-                    environment: view.environment.environment_id,
-                    asked,
-                    current: view.environment.current,
-                }))
-            }
-            _ => Ok(view),
-        }
-    };
+    let scope = finder.scope;
+    let snapshots = || finder.snapshots();
+    let own = |asked: &TargetArguments| finder.own(asked);
 
     match command {
         Command::Doctor { cycle } => {
@@ -272,20 +275,40 @@ fn execute(
             } else if scope == Some(Scope::User) {
                 snapshots.pop();
             }
+            let views: Vec<_> = snapshots.iter().flat_map(Snapshot::views).collect();
+            let current = views
+                .iter()
+                .map(|view| &view.environment)
+                .filter(|environment| environment.owner == owner && environment.current.is_some());
+            let observed = environments.observe(
+                current.map(|environment| (&environment.environment_id, environment.root())),
+            );
             let payload = EnvironmentPayload::List {
-                environments: snapshots.iter().flat_map(Snapshot::views).collect(),
+                environments: views,
                 storage: snapshots.iter().flat_map(Snapshot::storage).collect(),
+                observed,
             };
             Ok(Done::new(None, payload))
         }
         Command::Inspect { reference } => {
             let environment = Box::new(resolve(&snapshots()?, reference, scope)?);
             let target = Some(environment.identity());
+            // Another user's roots cannot be seen from here.
+            let own = &environment.environment;
+            let roots = own.generations.iter().filter(|root| {
+                let gone = [EnvironmentState::Failed, EnvironmentState::Removed];
+                own.owner == owner && !gone.contains(&root.state)
+            });
+            let observed = environments.observe(roots.map(|root| (&own.environment_id, root)));
             Ok(Done::new(
                 target,
-                EnvironmentPayload::Inspect { environment },
+                EnvironmentPayload::Inspect {
+                    environment,
+                    observed,
+                },
             ))
         }
+        Command::Enter { .. } => unreachable!("it was started before"),
         Command::Create {
             name,
             distro,
@@ -374,6 +397,144 @@ fn execute(
     }
 }
 
+fn foreign<'c>(arguments: &Arguments, context: &'c Context) -> Result<&'c Foreign<'c>> {
+    if arguments.environment.is_some() {
+        let message = "`--env` chooses where package commands act; name the environment itself";
+        return Err(Cause::Arguments(message.to_owned()));
+    }
+    let foreign = context.foreign.as_ref();
+    Ok(foreign.ok_or(EnvironmentError::Unsupported)?)
+}
+
+/// A scope in the settings chooses between package backends. Only the flag is about environments.
+fn scope(settings: &EffectiveSettings) -> Option<Scope> {
+    let chosen = settings.scope.origin.layer == Layer::Invocation;
+    chosen.then_some(settings.scope.value)
+}
+
+/// Finds environments by what the command line says.
+struct Finder<'a> {
+    foreign: &'a Foreign<'a>,
+    registry: &'a EnvironmentRegistry,
+    scope: Option<Scope>,
+}
+
+impl Finder<'_> {
+    fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        let system = EnvironmentRegistry::new(&self.foreign.system_records, Owner::System, VERSION);
+        Ok(vec![self.registry.read()?, system.read()?])
+    }
+
+    /// An environment that Scud may use and change, if it still has the generation that was named.
+    fn own(&self, asked: &TargetArguments) -> Result<EnvironmentView> {
+        let view = resolve(&self.snapshots()?, &asked.reference, self.scope)?;
+        let owner = Owner::User {
+            uid: self.foreign.uid,
+        };
+        if view.environment.owner != owner {
+            return Err(EnvironmentError::UserScopeOnly.into());
+        }
+        match asked.generation.map(Generation) {
+            Some(asked) if view.environment.current != Some(asked) => {
+                Err(Cause::from(EnvironmentError::StaleGeneration {
+                    environment: view.environment.environment_id,
+                    asked,
+                    current: view.environment.current,
+                }))
+            }
+            _ => Ok(view),
+        }
+    }
+}
+
+/// Runs a program for `scud exec` and returns its exit code. An error means that it was never
+/// started.
+pub fn exec(
+    asked: &ExecArguments,
+    settings: &EffectiveSettings,
+    arguments: &Arguments,
+    context: &Context,
+) -> std::result::Result<u8, Error> {
+    let start = || {
+        let foreign = foreign(arguments, context)?;
+        let streams = match (asked.tty, foreign.input_is_terminal) {
+            (true, input) if !input || !foreign.output_is_terminal => {
+                return Err(EnvironmentError::TerminalRequired.into());
+            }
+            (true, _) => Streams::Terminal,
+            // Nobody asked for a program that somebody talks to, so it finds the end of its input
+            // instead of a person.
+            (false, true) => Streams::Output,
+            (false, false) => Streams::InputAndOutput,
+        };
+        start(
+            &asked.target,
+            &asked.command,
+            streams,
+            settings,
+            context,
+            foreign,
+        )
+    };
+    start().map_err(|cause| Error::new(cause, Some(Operation::Exec)))
+}
+
+/// Opens a shell for `scud env enter` and returns its exit code.
+pub fn enter(
+    target: &TargetArguments,
+    settings: &EffectiveSettings,
+    arguments: &Arguments,
+    context: &Context,
+) -> std::result::Result<u8, Error> {
+    let start = || {
+        let foreign = foreign(arguments, context)?;
+        if !foreign.input_is_terminal || !foreign.output_is_terminal {
+            return Err(EnvironmentError::TerminalRequired.into());
+        }
+        let shell = ["/bin/bash", "--login"].map(str::to_owned);
+        start(
+            target,
+            &shell,
+            Streams::Terminal,
+            settings,
+            context,
+            foreign,
+        )
+    };
+    start().map_err(|cause| Error::new(cause, Some(Operation::EnvironmentEnter)))
+}
+
+fn start(
+    target: &TargetArguments,
+    command: &[String],
+    streams: Streams,
+    settings: &EffectiveSettings,
+    context: &Context,
+    foreign: &Foreign,
+) -> Result<u8> {
+    let owner = Owner::User { uid: foreign.uid };
+    let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
+    let finder = Finder {
+        foreign,
+        registry: &registry,
+        scope: scope(settings),
+    };
+    let view = finder.own(target)?;
+    let environments = Environments {
+        registry: &registry,
+        runtime: foreign.runtime,
+        images: foreign.images,
+        now: &|| Timestamp::from((context.now)()),
+    };
+    let is_terminal = streams == Streams::Terminal;
+    let job = Job {
+        arguments: command.to_owned(),
+        streams,
+        terminal_type: foreign.terminal_type.clone().filter(|_| is_terminal),
+    };
+    Ok(environments.exec(&view.identity(), &job)?)
+}
+
 /// The source policy covers what an environment consists of, not only single packages.
 fn permitted(settings: &EffectiveSettings, distribution: &SourceId) -> Result<()> {
     match settings.exclusion(distribution) {
@@ -400,25 +561,41 @@ fn request_id(given: Option<&str>) -> Result<RequestId> {
 pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
     match payload {
         EnvironmentPayload::Runtime { runtime } => runtime_lines(runtime),
-        EnvironmentPayload::List { environments, .. } => {
+        EnvironmentPayload::List {
+            environments,
+            observed,
+            ..
+        } => {
             // The record keeps every environment. People care about those that still are something.
             let mut lines: Vec<_> = environments
                 .iter()
                 .filter(|view| view.name.is_some() || !view.environment.data_volumes.is_empty())
-                .map(summary)
+                .map(|view| {
+                    let id = &view.environment.environment_id;
+                    let root = observed.iter().find(|root| root.environment_id == *id);
+                    summary(view)
+                        + &root.map_or_else(String::new, |root| format!("  {}", now(root)))
+                })
                 .collect();
             if lines.is_empty() {
                 lines.push("No environments.".to_owned());
             }
             lines
         }
-        EnvironmentPayload::Inspect { environment } => {
+        EnvironmentPayload::Inspect {
+            environment,
+            observed,
+        } => {
             let mut lines = vec![summary(environment)];
             for volume in &environment.environment.data_volumes {
                 lines.push(format!("  persistent data: {volume}"));
             }
             for root in &environment.environment.generations {
                 lines.extend(root_lines(root));
+                let seen = observed
+                    .iter()
+                    .find(|one| one.generation == root.generation);
+                lines.extend(seen.map(|seen| format!("    right now: {}", now(seen))));
             }
             lines
         }
@@ -428,9 +605,16 @@ pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
         } => {
             let mut lines = vec![summary(environment)];
             lines.extend(retirement_lines("would be removed", retirement));
-            lines.push(
-                "Nothing was changed. Repeat the command with --yes to remove it.".to_owned(),
-            );
+            // The ID, because the name may lead to another environment by then.
+            lines.push(format!(
+                "Nothing was changed. To remove exactly this: scud env remove {}{} --yes",
+                environment.environment.environment_id,
+                environment
+                    .environment
+                    .current
+                    .map(|current| format!(" --generation {}", current.0))
+                    .unwrap_or_default()
+            ));
             lines
         }
         EnvironmentPayload::Changed {
@@ -466,6 +650,14 @@ fn summary(view: &EnvironmentView) -> String {
         environment.owner.scope(),
         environment.environment_id
     )
+}
+
+fn now(root: &ObservedRoot) -> String {
+    let state = format!("root {}", root.state);
+    match root.processes.as_deref() {
+        None | Some([]) => state,
+        Some(programs) => format!("{state} ({})", programs.join(", ")),
+    }
 }
 
 fn root_lines(root: &RootGeneration) -> Vec<String> {

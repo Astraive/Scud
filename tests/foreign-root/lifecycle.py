@@ -186,6 +186,90 @@ def whole_life(lab):
     lab.text(f"podman volume rm {volume}")
 
 
+def programs(lab):
+    heading("Programs in an environment")
+    lab.scud(CREATE.format("tools"))
+    environment = lab.environment("tools")
+    root = environment["generations"][0]["root"]
+    started = f"podman inspect --format '{{{{.State.StartedAt}}}} {{{{.State.Status}}}}' {root}"
+
+    def observed():
+        [seen] = lab.scud("inspect tools")["payload"]["observed"]
+        return seen["state"], sorted(seen["processes"])
+
+    before = lab.text(started)
+    expect(observed() == ("stopped", []) and lab.scud("list")["payload"]["observed"][-1]["state"] == "stopped"
+           and lab.text(started) == before, "looking at a stopped root does not start it")
+
+    # Whatever the host's own shell does with the same program is what Scud has to do.
+    script = "'cat; echo trouble >&2; exit 9'"
+    for name, run in (("host", "sh -c"), ("root", "scud exec tools -- sh -c")):
+        done = lab.user(f"""head -c 3000000 /dev/zero | openssl enc -aes-128-ctr -K 00 -iv 00 2> /dev/null |
+            {run} {script} 2> /tmp/scud-stderr | sha256sum; echo ${{PIPESTATUS[2]}}; cat /tmp/scud-stderr""")
+        print(f"{name}: {done.stdout.split()}")
+        if name == "host":
+            control = done.stdout
+    expect(done.stdout == control and control.split()[2:] == ["9", "trouble"],
+           "three million bytes, the error stream and the exit code are the same as without Scud")
+    words = "'' 'a  b' '*' '$HOME' --json"
+    printed = lab.text(f"scud exec tools -- printf '<%s>' {words}")
+    expect(printed == "<><a  b><*><$HOME><--json>", "every argument arrives as it was given")
+    expect("VERSION_ID=\"24.04\"" in lab.text("scud exec tools -- cat /etc/os-release"), "it is Ubuntu that answers")
+    expect(lab.text("scud exec tools -- sh -c 'pwd; echo $HOME; env | grep -c SCUD_JOB'") == "/home\n/home\n1",
+           "it starts in the volume")
+
+    for arguments, code, reason in (("tools -- no-such-program", 127, "command-not-found"),
+                                    ("tools -- /etc/passwd", 127, "command-not-found"),
+                                    ("nowhere -- true", 125, "target-not-configured"),
+                                    ("tools --generation 2 -- true", 125, "stale-generation")):
+        done = lab.user(f"scud exec --json {arguments}")
+        found = json.loads(done.stdout)["diagnostics"][0]["code"]
+        expect((done.returncode, found) == (code, reason), f"`{arguments}`: {code}, {reason}")
+
+    expect(lab.user("scud exec tools -- tty < /dev/null").stdout == "not a tty\n", "a program gets no terminal by itself")
+    # `script` provides the terminal, which may echo the end of the input before the answer.
+    expect("/dev/pts/" in lab.text("script -qec 'scud exec tools --tty -- tty' /dev/null < /dev/null"),
+           "it gets one that was asked for")
+    expect("not a tty" in lab.user("script -qec 'scud exec tools -- tty' /dev/null < /dev/null").stdout,
+           "also on a terminal it has to be asked for")
+    begun = time.monotonic()
+    asking = lab.text("script -qec 'scud exec tools -- sh -c \"read answer || echo nobody\"' /dev/null < /dev/null")
+    expect(asking.endswith("nobody") and time.monotonic() - begun < 10, "a question that nobody expected does not hang")
+    for command in ("exec tools --tty -- true", "env enter tools"):
+        done = lab.user(f"timeout 10 scud {command} --json < /dev/null" if "enter" in command else
+                        f"timeout 10 scud --json {command} < /dev/null")
+        expect(done.returncode == 125 and "terminal-required" in done.stdout, f"`{command}` needs a terminal and says so")
+    session = lab.user("{ sleep 2; echo 'cat /proc/1/cmdline /etc/hostname; pwd'; sleep 1; echo 'exit 3'; sleep 1; } | "
+                       "script -qec 'scud env enter tools' /dev/null")
+    identity = lab.text(f"podman inspect --format '{{{{.Id}}}}' {root}")[:12]
+    print(session.stdout)
+    expect(session.returncode == 3 and identity in session.stdout, "a session is in the current generation's root")
+    expect(observed() == ("stopped", []), "nothing keeps the root running")
+
+    heading("Jobs that are interrupted")
+    lab.user("setsid nohup scud exec tools -- sleep 300 > /dev/null 2>&1 & until podman top " + root +
+             " comm 2> /dev/null | grep -c sleep | grep -q 2; do sleep 0.1; done")
+    expect(observed() == ("running", ["sleep"]), "one job runs")
+    for sent, script, most in (("INT", "sleep 201 & sleep 202", 9), ("TERM", "sleep 201 & sleep 202", 9),
+                               ("INT", 'trap "" INT TERM; sleep 201; sleep 202', 20)):
+        begun = time.monotonic()
+        lab.user(f"timeout --signal {sent} 3 scud exec tools -- sh -c '{script}'")
+        took = time.monotonic() - begun - 3
+        seen = observed()
+        expect(seen == ("running", ["sleep"]) and took < most,
+               f"{took:.1f} seconds after SIG{sent} all of that job is gone and the other one is not")
+    expect(lab.scud("remove tools --yes")["codes"] == ["environment-not-ready"], "a root with a job is not removed")
+    # Nothing can clean up after this signal, but the next one can tell.
+    lab.user("pkill -KILL -f '^scud exec tools -- sleep 300'; sleep 1")
+    expect(observed() == ("running", ["sleep"]), "a job outlives a Scud that is killed, and it still counts")
+    expect(lab.scud("remove tools --yes")["codes"] == ["environment-not-ready"], "so the root is still not removed")
+    lab.text(f"kill $(podman top {root} hpid args | awk '/sleep 300/ {{print $1}}')")
+    lab.text("scud exec tools -- true")
+    expect(observed() == ("stopped", []), "the next command stops the root that nobody needs any more")
+    lab.scud("remove tools --yes")
+    lab.text(f"podman volume rm {environment['dataVolumes'][0]}")
+
+
 def unapproved(lab):
     heading("An image without approval")
     lab.text("podman image exists docker.io/library/ubuntu:22.04 || podman pull --quiet docker.io/library/ubuntu:22.04")
@@ -261,6 +345,7 @@ def check(lab, kind, technology):
     doctor(lab, kind, technology)
     interfaces(lab)
     whole_life(lab)
+    programs(lab)
     unapproved(lab)
     observers(lab)
     killed(lab)

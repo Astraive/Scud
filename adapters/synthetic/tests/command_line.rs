@@ -14,7 +14,7 @@ use std::{
 };
 
 use scud_adapter_synthetic::SyntheticBackend;
-use scud_cli::{Context, run};
+use scud_cli::{Context, End, run};
 use scud_core::{Envelope, InstallReason, InstalledPackage, Status};
 use scud_store::InventoryStore;
 use serde_json::Value;
@@ -90,7 +90,9 @@ impl Shell {
             .into_iter()
             .chain(line.split_whitespace())
             .map(Into::into);
-        let status = run(arguments, &context, &mut stdout, stderr).unwrap();
+        let End::Status(status) = run(arguments, &context, &mut stdout, stderr).unwrap() else {
+            panic!("no program was started")
+        };
         (status, String::from_utf8(stdout).unwrap())
     }
 
