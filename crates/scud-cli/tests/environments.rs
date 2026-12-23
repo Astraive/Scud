@@ -2,6 +2,7 @@
 //! stop at any of them. What Podman really does is tested in `runtimes/oci-podman`.
 
 mod exports;
+mod placement;
 
 use std::{
     collections::BTreeMap,
@@ -387,7 +388,7 @@ impl Shell {
             programs: "/usr/bin".into(),
             now: &|| UNIX_EPOCH + Duration::from_secs(1_798_000_000),
             operations: self.path("operations"),
-            actor_uid: 1000,
+            actor_uid: self.uid,
             ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: None,
             places: Some(self.places()),
@@ -476,11 +477,15 @@ impl Shell {
     }
 
     fn code(&self, line: &str) -> String {
-        let result = self.json(line);
-        result["diagnostics"][0]["code"]
-            .as_str()
-            .unwrap_or("none")
-            .to_owned()
+        loop {
+            let result = self.json(line);
+            let code = result["diagnostics"][0]["code"].as_str();
+            // A program that another test starts right now has a copy of every open lock for a
+            // moment, also of one that was just dropped.
+            if code != Some("environment-busy") {
+                return code.unwrap_or("none").to_owned();
+            }
+        }
     }
 
     fn create(&self, name: &str) -> Value {
