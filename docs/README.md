@@ -7,6 +7,7 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 - [Command line reference](reference/command-line.md) for the commands on `main`
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
+- [Change decision](decisions/scud-nat-005.md): how Scud plans and applies a change with pacman
 - [Inventory record decision](decisions/scud-nat-004.md)
 - [Environment record decision](decisions/scud-root-001.md): IDs, names, generations and storage
 - [Container runtime decision](decisions/scud-runtime-001.md): Podman's command line, without root

@@ -3,13 +3,20 @@
 //! A request becomes a [`PackageSelector`], [`EffectiveSettings`] decide where it may go, the
 //! [`Router`] binds it to one [`Target`] and dispatches it to that target's [`Backend`], and the
 //! result leaves as an [`Envelope`] whose [`Status`] also fixes the process exit code.
+//!
+//! A change takes a longer way. The backend's [`Proposal`] becomes a [`Plan`] with a [`PlanId`],
+//! an [`Approval`] and [`Evidence`] turn that into an [`AuthorizedPlan`], and only that can be
+//! applied. The [`Receipt`] says what a fresh look at the environment found afterwards.
 
 mod backend;
+mod digest;
 mod envelope;
 mod environment;
 mod error;
 mod identifier;
 mod inventory;
+mod plan;
+mod receipt;
 mod router;
 mod runtime;
 mod selector;
@@ -19,9 +26,10 @@ mod target;
 mod timestamp;
 
 pub use backend::{
-    ApplyOutcome, Backend, BackendFailure, Capability, InstallReason, InstalledPackage, Lookup,
-    Operation, PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
+    Backend, BackendFailure, Capability, InstallReason, InstalledPackage, Lookup, Operation,
+    PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
 };
+pub use digest::{Digest, DigestError};
 pub use envelope::{Diagnostic, Envelope, Payload, SCHEMA_VERSION, Severity};
 pub use environment::{
     BaseImage, Environment, EnvironmentError, EnvironmentPayload, EnvironmentState,
@@ -34,8 +42,15 @@ pub use identifier::{
     RequestId, SourceId,
 };
 pub use inventory::{
-    Change, ChangeCause, ChangeKind, Inventory, Observation, ObservedPackage, Ownership,
+    Change, ChangeCause, ChangeKind, Difference, Inventory, Observation, ObservedPackage,
+    Ownership, differences,
 };
+pub use plan::{
+    Action, ActionCause, Approval, ApprovalMethod, Artifact, AuthorizedPlan, Blocker, BlockerCode,
+    ChangeRequest, Component, Effect, Evidence, Impact, Inputs, Leftovers, NotAuthorized,
+    PackageChange, Plan, PlanId, PlanIdError, Policy, Proposal, SignatureVerdict, SourceTrust,
+};
+pub use receipt::{Completion, Ending, Outcome, OutcomeState, Receipt};
 pub use router::{Answer, Router};
 pub use runtime::{
     ContainerCycle, HostKind, HostReport, IdMapping, RuntimeProblem, RuntimeReport, StorageReport,

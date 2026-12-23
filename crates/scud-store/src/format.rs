@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::reconcile;
 
-/// The format that this version writes. It reads every earlier one.
+/// The format that this version writes. It reads every earlier one. Format 2 has gained values
+/// since it was introduced. That is possible only until a release has written it.
 pub const FORMAT: u32 = 2;
 
 /// One stored inventory.
@@ -69,7 +70,7 @@ pub fn parse(contents: &[u8]) -> Result<Document, Unusable> {
                 observation: Observation {
                     generation: Some(old.generation),
                     observed_at: old.observed_at,
-                    ..reconcile(None, old.packages, old.first_observed_at)
+                    ..reconcile(None, old.packages, old.first_observed_at, &[])
                 },
                 upgraded_from: Some(Upgrade {
                     format: old.format,

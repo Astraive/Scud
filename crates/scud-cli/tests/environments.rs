@@ -224,6 +224,9 @@ impl Shell {
             user_settings: None,
             state: None,
             now: &|| UNIX_EPOCH + Duration::from_secs(1_798_000_000),
+            operations: self.path("operations"),
+            actor_uid: 1000,
+            ask: None,
             width: None,
             foreign: Some(Foreign {
                 runtime: &self.runtime,

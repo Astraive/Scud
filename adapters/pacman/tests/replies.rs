@@ -1,12 +1,13 @@
 //! What the adapter makes of replies, with stand-ins for pacman's programs. `native.rs` asks the
 //! real ones.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::SystemTime};
 
 use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
-    Backend, EffectiveSettings, Error, InstallReason, InstalledPackage, LayerSettings, Retry,
-    Router,
+    Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause, ChangeRequest,
+    Component, EffectiveSettings, Ending, Error, Evidence, InstallReason, InstalledPackage,
+    LayerSettings, Plan, Retry, Router, SignatureVerdict,
 };
 use tempfile::TempDir;
 
@@ -189,14 +190,14 @@ fn an_interrupted_or_partial_inventory_is_an_error() {
     // Another program added a package while pacman was reading.
     replies.set("-Qi.installs", "tree-2.2.1-1");
     let error = replies.installed().unwrap_err();
-    assert_eq!(state(&error), "backend-unavailable");
+    assert_eq!(state(&error), "backend-busy");
     fs::remove_file(path("-Qi.installs")).unwrap();
     fs::remove_dir(path("local/tree-2.2.1-1")).unwrap();
 
     // Another program holds pacman's lock.
     replies.set("db.lck", "");
     let error = replies.installed().unwrap_err();
-    assert_eq!(state(&error), "backend-unavailable");
+    assert_eq!(state(&error), "backend-busy");
 }
 
 #[test]
@@ -234,14 +235,397 @@ fn an_untested_pacman_release_is_refused() {
     assert_eq!(state(&error), "unsupported-pacman-version");
 }
 
-#[test]
-fn nothing_can_be_applied() {
+const PROCEED: &str = ":: Proceed with installation? [Y/n]";
+
+/// Replies for an installation of `jq` with one dependency, up to the question.
+fn installation() -> Replies {
     let replies = Replies::new();
-    let error = replies
-        .ask(|router| router.apply(&"jq".parse().unwrap(), &mut |_| {}))
-        .unwrap_err();
-    assert_eq!(error.cause.code(), "missing-capability");
-    assert!(!replies.directory.path().join("queries").exists());
+    fs::rename(
+        replies.directory.path().join("local/jq-1.8.1-1"),
+        replies.directory.path().join("local/glibc-2.42-1"),
+    )
+    .unwrap();
+    replies.set(
+        "-Qi.out",
+        &JQ.replace("jq", "glibc").replace("1.8.1-1", "2.42-1"),
+    );
+    replies.set("-Ss.out", "core/jq 1.8.1-1\n    JSON\n");
+    replies.set(
+        "-Si.out",
+        "Repository      : core\nName            : jq\n\
+         Version         : 1.8.1-1\nArchitecture    : x86_64\n\n",
+    );
+    replies.set("-S.out", "\nPackages (2) oniguruma-6.9-1  jq-1.8.1-1\n\n");
+    replies.set("-S.ask", PROCEED);
+    let digest = "a".repeat(64);
+    replies.set(
+        "-Sp.out",
+        &format!(
+            "core\toniguruma\t6.9-1\tx86_64\tone.pkg\t{digest}\t10\n\
+             core\tjq\t1.8.1-1\tx86_64\ttwo.pkg\t{digest}\t0\n"
+        ),
+    );
+    replies.set("-Qu.code", "1");
+    replies
+}
+
+impl Replies {
+    fn plan(&self, change: ChangeRequest) -> Result<Plan, Error> {
+        self.ask(|router| router.prepare(change, &"jq".parse().unwrap(), &mut |_| {}))
+    }
+
+    fn blockers(&self, change: ChangeRequest) -> Vec<(BlockerCode, String)> {
+        let plan = self.plan(change).unwrap();
+        assert!(!plan.is_applicable());
+        let blockers = plan.proposal.blockers.into_iter();
+        blockers.map(|found| (found.code, found.message)).collect()
+    }
+
+    /// Applies a plan with a complete approval and evidence.
+    fn apply(&self, plan: Plan) -> Result<(), Error> {
+        let approval = Approval {
+            plan: plan.id.clone(),
+            actor_uid: 0,
+            method: ApprovalMethod::PlanId,
+            approved_at: SystemTime::UNIX_EPOCH.into(),
+        };
+        let artifacts = plan
+            .proposal
+            .actions
+            .iter()
+            .filter_map(|a| a.artifact.clone());
+        let evidence: Vec<_> = artifacts
+            .map(|artifact| Evidence {
+                file_name: artifact.file_name,
+                sha256: artifact.sha256,
+                signature: SignatureVerdict::Trusted,
+            })
+            .collect();
+        let plan = AuthorizedPlan::new(plan, &approval, &evidence).unwrap();
+        self.ask(|router| router.apply(&plan, "test-operation", &mut |_| {}))
+            .map(|completion| assert!(completion.succeeded))
+    }
+
+    /// What pacman was told, one line for each question.
+    fn answers(&self) -> String {
+        fs::read_to_string(self.directory.path().join("answers")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_plan_has_exactly_what_pacman_selected() {
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    let actions: Vec<_> = plan
+        .proposal
+        .actions
+        .iter()
+        .map(|action| (action.name.as_str(), action.reason))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("oniguruma", InstallReason::Dependency),
+            ("jq", InstallReason::Explicit)
+        ]
+    );
+    assert_eq!(plan.proposal.impact.download_bytes, Some(10));
+    assert_eq!(plan.proposal.impact.cached, ["jq"]);
+    assert_eq!(plan.proposal.impact.restart_required, None);
+    // pacman was left without an answer, on a database directory of its own.
+    assert_eq!(replies.answers(), "none\n");
+    let queries = fs::read_to_string(replies.directory.path().join("queries")).unwrap();
+    let rehearsal = queries.lines().find(|line| line.contains(" -S ")).unwrap();
+    assert!(rehearsal.contains(" --dbpath "), "{rehearsal}");
+    assert!(
+        rehearsal.ends_with(" -S --needed -- core/jq"),
+        "{rehearsal}"
+    );
+}
+
+#[test]
+fn an_answer_that_is_not_understood_gives_no_plan() {
+    type Edit = fn(&Replies);
+    let cases: [(Edit, &str); 6] = [
+        (
+            |r| r.set("-S.ask", ":: Import PGP key ABC, \"Somebody\"? [Y/n]"),
+            "unexpected-question",
+        ),
+        (
+            |r| r.set("-S.out", "Packages (3) oniguruma-6.9-1  jq-1.8.1-1\n"),
+            "malformed-package-record",
+        ),
+        (|r| r.set("-S.out", ""), "malformed-package-record"),
+        (
+            // One package more than the list of files has.
+            |r| {
+                r.set(
+                    "-S.out",
+                    "Packages (3) other-1-1  oniguruma-6.9-1  jq-1.8.1-1\n",
+                )
+            },
+            "inconsistent-transaction",
+        ),
+        (
+            |r| {
+                r.set("-Sp.out", "core\tjq\t1.8.1-1\tx86_64\ttwo.pkg\tshort\t0\n");
+            },
+            "malformed-package-record",
+        ),
+        (
+            |r| {
+                fs::remove_file(r.directory.path().join("-S.ask")).unwrap();
+                r.set("-S.err", "error: something new\n");
+                r.set("-S.code", "1");
+            },
+            "pacman-error",
+        ),
+    ];
+    for (change, expected) in cases {
+        let replies = installation();
+        change(&replies);
+        let error = replies.plan(ChangeRequest::Install).unwrap_err();
+        assert_eq!(state(&error), expected);
+        assert!(!replies.answers().contains('y'));
+    }
+}
+
+#[test]
+fn a_repository_without_required_signatures_blocks_the_plan() {
+    let replies = installation();
+    replies.set("SigLevel.core", "PackageOptional\nPackageTrustedOnly\n");
+    let blockers = replies.blockers(ChangeRequest::Install);
+    assert_eq!(blockers[0].0, BlockerCode::UnsignedSource);
+    replies.set("SigLevel.core", "PackageRequired\nPackageTrustAll\n");
+    replies.blockers(ChangeRequest::Install);
+}
+
+#[test]
+fn a_system_behind_its_package_lists_blocks_the_plan() {
+    let replies = installation();
+    // An ignored package is the administrator's own choice.
+    replies.set("-Qu.out", "linux 6.1-1 -> 6.2-1 [ignored]\n");
+    replies.set("-Qu.code", "0");
+    assert!(
+        replies
+            .plan(ChangeRequest::Install)
+            .unwrap()
+            .is_applicable()
+    );
+    replies.set("-Qu.out", "glibc 2.42-1 -> 2.43-1\nzlib 1-1 -> 1-2\n");
+    let [(code, message)] = &replies.blockers(ChangeRequest::Install)[..] else {
+        panic!("one blocker");
+    };
+    assert_eq!(*code, BlockerCode::PartialUpgrade);
+    assert!(message.contains("pacman -Syu"), "{message}");
+}
+
+#[test]
+fn a_removal_that_pacman_does_not_explain_gives_no_plan() {
+    let replies = Replies::new();
+    replies.set("-R.out", "Packages (1) jq-1.8.1-1\n\n");
+    replies.set("-R.ask", ":: Do you want to remove these packages? [Y/n]");
+    let plan = replies.plan(ChangeRequest::Remove).unwrap();
+    assert!(plan.is_applicable());
+
+    let path = |name: &str| replies.directory.path().join(name);
+    // Something else would go too.
+    replies.set("-R.out", "Packages (2) jq-1.8.1-1  other-1-1\n\n");
+    let error = replies.plan(ChangeRequest::Remove).unwrap_err();
+    assert_eq!(state(&error), "unexpected-removal");
+    // pacman cannot say who needs the package.
+    fs::remove_file(path("-R.ask")).unwrap();
+    replies.set("-R.out", "");
+    replies.set("-R.code", "1");
+    let failed = "error: failed to prepare transaction (could not satisfy dependencies)\n";
+    for unexplained in ["", failed, &format!("{failed}:: something new\n")] {
+        replies.set("-R.err", unexplained);
+        let error = replies.plan(ChangeRequest::Remove).unwrap_err();
+        assert_eq!(state(&error), "pacman-error", "{unexplained:?}");
+    }
+    let reason = "removing jq breaks dependency 'jq' required by tool";
+    replies.set("-R.err", &format!("{failed}:: {reason}\n"));
+    assert_eq!(
+        replies.blockers(ChangeRequest::Remove),
+        [(BlockerCode::RequiredBy, reason.to_owned())]
+    );
+}
+
+#[test]
+fn pacman_is_told_to_go_on_only_with_the_authorized_transaction() {
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    let digest = plan.id.clone();
+    replies.apply(plan.clone()).unwrap();
+    assert_eq!(replies.answers(), "none\ny\n");
+    let queries = fs::read_to_string(replies.directory.path().join("queries")).unwrap();
+    let real = queries
+        .lines()
+        .find(|line| line.contains(" -S ") && !line.contains("--dbpath"))
+        .unwrap();
+    // pacman logs this line, and it names the operation.
+    assert!(real.contains("scud-test-operation-"), "{real}");
+
+    type Edit = fn(&Replies);
+    let cases: [(Edit, &[Component]); 5] = [
+        (
+            |r| r.set("-S.out", "Packages (1) jq-1.8.1-1\n"),
+            &[Component::Proposal],
+        ),
+        (
+            |r| {
+                r.set(
+                    "-S.ask",
+                    ":: old-1-1 and jq-1.8.1-1 are in conflict. Remove jq? [y/N]",
+                )
+            },
+            &[Component::Proposal],
+        ),
+        (
+            |r| r.set("sync/core.db", "a newer list"),
+            &[Component::PackageLists],
+        ),
+        (
+            |r| r.set("configuration", "[options]\nIgnorePkg = linux\n"),
+            &[Component::Authority],
+        ),
+        (
+            |r| {
+                r.set(
+                    "-Qi.out",
+                    &JQ.replace("jq", "glibc").replace("1.8.1-1", "2.43-1"),
+                )
+            },
+            &[Component::Installed],
+        ),
+    ];
+    for (change, expected) in cases {
+        let replies = installation();
+        let plan = replies.plan(ChangeRequest::Install).unwrap();
+        assert_eq!(plan.id, digest);
+        // It changes after the last check that Scud makes without the lock.
+        change(&replies);
+        let error = replies.apply(plan).unwrap_err();
+        let Cause::StalePlan(components) = &*error.cause else {
+            panic!("{error}");
+        };
+        assert_eq!(components, expected);
+        assert_eq!(replies.answers(), "none\nnone\n");
+    }
+
+    // pacman asks without holding its lock.
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    replies.set("unlocked", "");
+    let error = replies.apply(plan).unwrap_err();
+    assert_eq!(state(&error), "unlocked-transaction");
+    assert!(!replies.answers().contains('y'));
+}
+
+#[test]
+fn after_the_yes_no_failure_claims_that_nothing_changed() {
+    // A script of an installed package called pacman, and then another package failed.
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    replies.set(
+        "-S.fails",
+        "error: failed to init transaction (unable to lock database)\n\
+         error: failed to commit transaction (failed to retrieve some files)\n",
+    );
+    let error = replies.apply(plan.clone()).unwrap_err();
+    assert_eq!(state(&error), "pacman-error");
+    // It was asked once and not a second time under the same approval.
+    assert_eq!(replies.answers(), "none\ny\n");
+
+    // Before the yes, only pacman's own line means that its lock is held.
+    let replies = installation();
+    fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
+    replies.set("-S.code", "1");
+    replies.set(
+        "-S.err",
+        "error: something else (unable to lock database)\n",
+    );
+    let error = replies.apply(plan).unwrap_err();
+    assert_eq!(error.cause.code(), "stale-plan");
+}
+
+#[test]
+fn an_installed_dependency_keeps_its_reason_and_says_so() {
+    let replies = installation();
+    replies.set("-S.out", " there is nothing to do\n");
+    fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
+    replies.set(
+        "-Qi.out",
+        &JQ.replace(
+            "Explicitly installed",
+            "Installed as a dependency for another package",
+        ),
+    );
+    let mut told = Vec::new();
+    let plan = replies.ask(|router| {
+        router.prepare(
+            ChangeRequest::Install,
+            &"jq".parse().unwrap(),
+            &mut |text| {
+                told.push(text.to_owned());
+            },
+        )
+    });
+    assert!(plan.unwrap().proposal.nothing_to_do);
+    assert!(told[0].starts_with("jq is installed as a dependency and stays one."));
+}
+
+#[test]
+fn the_end_of_an_operation_is_found_in_the_log() {
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    let ending = |id: &str| replies.ask(|router| router.ending(&plan, id)).unwrap();
+    replies.set(
+        "pacman.log",
+        "[time] [PACMAN] Running 'pacman --config /tmp/scud-A-1-x/pacman.conf -S -- core/jq'\n\
+         [time] [ALPM] transaction started\n\
+         [time] [PACMAN] Running 'pacman --config /tmp/scud-A-11-y/pacman.conf -S -- core/jq'\n\
+         [time] [ALPM] transaction started\n\
+         [time] [ALPM] running 'before.hook'...\n\
+         [time] [ALPM] transaction completed\n\
+         [time] [ALPM] running '90-mkinitcpio-install.hook'...\n\
+         [time] [ALPM-SCRIPTLET] ==> Building image\n\
+         [time] [ALPM] running 'zz last.hook'...\n",
+    );
+    // The completion belongs to the next one.
+    assert_eq!(ending("A-1"), Ending::Missing);
+    // pacman logs that a hook starts, and nothing when it has ended.
+    let hooks = ["90-mkinitcpio-install.hook", "zz last.hook"].map(str::to_owned);
+    assert_eq!(
+        ending("A-11"),
+        Ending::Logged {
+            hooks: hooks.into()
+        }
+    );
+    // pacman was never started for it.
+    assert_eq!(ending("A-2"), Ending::Missing);
+}
+
+#[test]
+fn a_transaction_that_ended_badly_has_no_success() {
+    for (name, contents, expected) in [
+        ("-S.code", "1", "unknown-backend-state"),
+        (
+            "-S.err",
+            "error: failed to init transaction (unable to lock database)\n",
+            "backend-busy",
+        ),
+    ] {
+        let replies = installation();
+        let plan = replies.plan(ChangeRequest::Install).unwrap();
+        replies.set(name, contents);
+        if name == "-S.err" {
+            fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
+            replies.set("-S.code", "1");
+        }
+        let error = replies.apply(plan).unwrap_err();
+        assert_eq!(error.cause.code(), expected);
+    }
 }
 
 #[test]

@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
 use crate::{
-    ApplyOutcome, Backend, BackendFailure, Capability, Cause, EffectiveSettings, EnvironmentRecord,
-    Error, InstalledPackage, Lookup, Operation, PackageCandidate, PackageDetail, PackageIndex,
-    PackageRequest, PackageSelector, SourceId, StateCode, Target, TargetIdentity,
+    AuthorizedPlan, Backend, BackendFailure, Capability, Cause, ChangeRequest, Completion,
+    Component, EffectiveSettings, Ending, EnvironmentRecord, Error, Evidence, InstalledPackage,
+    Lookup, Operation, PackageCandidate, PackageChange, PackageDetail, PackageIndex,
+    PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -118,17 +119,145 @@ impl<'a> Router<'a> {
         })
     }
 
-    pub fn apply(
+    /// Asks the native solver what a change would do. Nothing changes.
+    ///
+    /// Of several repositories with the requested name, the first one counts: their order is the
+    /// native package manager's own preference.
+    pub fn prepare(
         &self,
+        change: ChangeRequest,
         selector: &PackageSelector,
         progress: Progress,
-    ) -> Result<Answer<ApplyOutcome>, Error> {
+    ) -> Result<Plan, Error> {
+        let operation = change.into();
         let (bound, request) = self
             .route(selector)
-            .map_err(|cause| Error::new(cause, Some(Operation::Apply)))?;
-        bound.dispatch(Operation::Apply, Capability::Apply, |target| {
-            bound.backend.apply(target, &request, progress)
-        })
+            .and_then(|routed| match (change, selector) {
+                (ChangeRequest::Install, _)
+                | (
+                    ChangeRequest::Remove,
+                    PackageSelector {
+                        repository: None,
+                        version: None,
+                        ..
+                    },
+                ) => Ok(routed),
+                _ => Err(Cause::Arguments(
+                    "name the installed package alone, without a repository or version".to_owned(),
+                )),
+            })
+            .map_err(|cause| Error::new(cause, Some(operation)))?;
+        let package = match change {
+            ChangeRequest::Remove => PackageChange::Remove(request.name.clone()),
+            ChangeRequest::Install => {
+                let Answer { target, value } =
+                    bound.dispatch(operation, Capability::Info, |target| {
+                        let lookup = bound.backend.info(target, &request, progress)?;
+                        let found = lookup.found.iter().map(|found| &found.candidate);
+                        check_sources(found, &request)?;
+                        Ok(lookup.found.into_iter().next())
+                    })?;
+                let found = value.ok_or_else(|| Error {
+                    target: Some(Box::new(target)),
+                    ..Error::new(Cause::PackageNotFound(selector.clone()), Some(operation))
+                })?;
+                PackageChange::Install(found.candidate)
+            }
+        };
+        let Answer { target, value } =
+            bound.dispatch(operation, Capability::Prepare, |target| {
+                let proposal = bound.backend.prepare(target, &package, progress)?;
+                // No effect at all has to be something that the backend states.
+                let explained = if proposal.actions.is_empty() {
+                    proposal.nothing_to_do || !proposal.blockers.is_empty()
+                } else {
+                    !proposal.nothing_to_do
+                };
+                if !explained {
+                    return Err(BackendFailure::Unknown(StateCode::new(
+                        "unexplained-proposal",
+                    )));
+                }
+                Ok(proposal)
+            })?;
+        Ok(Plan::new(
+            change,
+            selector.to_string(),
+            target,
+            Policy::new(request.sources),
+            value,
+        ))
+    }
+
+    /// Fetches the files of a plan and has the native package manager check them.
+    pub fn verify(&self, plan: &Plan, progress: Progress) -> Result<Vec<Evidence>, Error> {
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Verify, |target| {
+                bound.backend.verify(target, plan, progress)
+            })
+            .map(|answer| answer.value)
+    }
+
+    /// The installed packages in the environment of a plan.
+    pub fn observe(&self, plan: &Plan, progress: Progress) -> Result<Vec<InstalledPackage>, Error> {
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Inventory, |target| {
+                bound.backend.inventory(target, progress)
+            })
+            .map(|answer| answer.value)
+    }
+
+    /// What the native log says about the end of an operation.
+    pub fn ending(&self, plan: &Plan, operation_id: &str) -> Result<Ending, Error> {
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Reconcile, |target| {
+                bound.backend.ending(target, operation_id)
+            })
+            .map(|answer| answer.value)
+    }
+
+    /// The only way to a mutation.
+    pub fn apply(
+        &self,
+        authorized: &AuthorizedPlan,
+        operation_id: &str,
+        progress: Progress,
+    ) -> Result<Completion, Error> {
+        let plan = authorized.plan();
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Apply, |target| {
+                bound
+                    .backend
+                    .apply(target, authorized, operation_id, progress)
+            })
+            .map(|answer| answer.value)
+    }
+
+    /// The environment that a plan names, if its backend still reports it unchanged.
+    fn bind_plan(&self, plan: &Plan) -> Result<Bound<'a>, Error> {
+        let fail = |cause| Error::new(cause, Some(plan.change.into()));
+        for &backend in self.backends {
+            if *backend.id() != plan.target.backend {
+                continue;
+            }
+            let records = backend.environments().map_err(|failure| {
+                fail(Cause::Backend {
+                    backend: backend.id().clone(),
+                    failure,
+                })
+            })?;
+            for record in records {
+                let bound = Bound { backend, record };
+                if *Target::bind(backend.id(), &bound.record).identity() == plan.target {
+                    return Ok(bound);
+                }
+            }
+        }
+        Err(fail(Cause::StalePlan(vec![Component::Proposal])))
     }
 
     fn route(&self, selector: &PackageSelector) -> Result<(Bound<'a>, PackageRequest), Cause> {
@@ -235,6 +364,15 @@ impl<'a> Router<'a> {
     }
 }
 
+impl From<ChangeRequest> for Operation {
+    fn from(change: ChangeRequest) -> Self {
+        match change {
+            ChangeRequest::Install => Self::Install,
+            ChangeRequest::Remove => Self::Remove,
+        }
+    }
+}
+
 /// The request limits the sources. A backend that ignores the limit is not trusted.
 fn check_sources<'c>(
     mut found: impl Iterator<Item = &'c PackageCandidate>,
@@ -272,6 +410,7 @@ impl Bound<'_> {
                     backend: self.backend.id().clone(),
                     capability,
                 },
+                BackendFailure::Stale(components) => Cause::StalePlan(components),
                 failure => Cause::Backend {
                     backend: self.backend.id().clone(),
                     failure,

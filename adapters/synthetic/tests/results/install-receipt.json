@@ -1,0 +1,175 @@
+{
+  "schemaVersion": 1,
+  "operation": "install",
+  "status": "success",
+  "target": {
+    "environmentId": "native",
+    "name": "Lab",
+    "backend": "synthetic",
+    "scope": "system",
+    "generation": 1
+  },
+  "payload": {
+    "receipt": {
+      "operationId": "20261223T042640Z-1",
+      "plan": {
+        "id": "1-44ba4e5a-fcc43808-5f645d37-c31391953f4126d79980a68194948f32bd8c41a0d19f674d4ec6dc2022dd7465",
+        "change": "install",
+        "package": "jq",
+        "target": {
+          "environmentId": "native",
+          "name": "Lab",
+          "backend": "synthetic",
+          "scope": "system",
+          "generation": 1
+        },
+        "policy": {
+          "revision": 1,
+          "sources": [
+            "arch"
+          ]
+        },
+        "inputs": {
+          "authority": {
+            "configurationSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "synthetic": "1"
+          },
+          "installed": "fcc43808a384b0df0a146da0e1d1ca7028651780173687c7925f1162f8413460",
+          "packageLists": {
+            "extra": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          }
+        },
+        "nothingToDo": false,
+        "actions": [
+          {
+            "effect": "install",
+            "cause": {
+              "kind": "dependency"
+            },
+            "name": "oniguruma",
+            "arch": "x86_64",
+            "beforeVersionRaw": null,
+            "afterVersionRaw": "6.9.10-1",
+            "reason": "dependency",
+            "artifact": {
+              "sourceId": "arch",
+              "repository": "extra",
+              "fileName": "oniguruma.pkg",
+              "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          {
+            "effect": "install",
+            "cause": {
+              "kind": "requested"
+            },
+            "name": "jq",
+            "arch": "x86_64",
+            "beforeVersionRaw": null,
+            "afterVersionRaw": "1.8.1-1",
+            "reason": "explicit",
+            "artifact": {
+              "sourceId": "arch",
+              "repository": "extra",
+              "fileName": "jq.pkg",
+              "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          },
+          {
+            "effect": "remove",
+            "cause": {
+              "kind": "replaced-by",
+              "name": "jq"
+            },
+            "name": "old-jq",
+            "arch": "x86_64",
+            "beforeVersionRaw": "1.6-1",
+            "afterVersionRaw": null,
+            "reason": "explicit",
+            "artifact": null
+          }
+        ],
+        "trust": [
+          {
+            "repository": "extra",
+            "checks": [
+              "PackageRequired",
+              "PackageTrustedOnly"
+            ],
+            "signatureRequired": true
+          }
+        ],
+        "blockers": [],
+        "requiresRoot": true,
+        "impact": {
+          "downloadBytes": 1000,
+          "cached": [
+            "oniguruma"
+          ],
+          "installedChangeRaw": "+1.20 MiB",
+          "services": null,
+          "restartRequired": null
+        },
+        "leftovers": null
+      },
+      "approval": {
+        "plan": "1-44ba4e5a-fcc43808-5f645d37-c31391953f4126d79980a68194948f32bd8c41a0d19f674d4ec6dc2022dd7465",
+        "actorUid": 0,
+        "method": "plan-id",
+        "approvedAt": "2026-12-23T04:26:40Z"
+      },
+      "evidence": [
+        {
+          "fileName": "oniguruma.pkg",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "signature": "trusted"
+        },
+        {
+          "fileName": "jq.pkg",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "signature": "trusted"
+        }
+      ],
+      "startedAt": "2026-12-23T04:26:40Z",
+      "completion": {
+        "succeeded": true,
+        "messages": []
+      },
+      "outcome": {
+        "state": "succeeded",
+        "observedAt": "2026-12-23T04:26:40Z",
+        "changes": [
+          {
+            "before": null,
+            "after": {
+              "name": "jq",
+              "arch": "x86_64",
+              "versionRaw": "1.8.1-1",
+              "reason": "explicit"
+            }
+          },
+          {
+            "before": null,
+            "after": {
+              "name": "oniguruma",
+              "arch": "x86_64",
+              "versionRaw": "6.9.10-1",
+              "reason": "dependency"
+            }
+          },
+          {
+            "before": {
+              "name": "old-jq",
+              "arch": "x86_64",
+              "versionRaw": "1.6-1",
+              "reason": "explicit"
+            },
+            "after": null
+          }
+        ],
+        "problems": []
+      }
+    }
+  },
+  "diagnostics": []
+}

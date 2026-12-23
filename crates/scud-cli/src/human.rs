@@ -3,8 +3,9 @@
 use std::fmt::Display;
 
 use scud_core::{
-    Diagnostic, EffectiveSettings, Envelope, InstalledPackage, Inventory, PackageCandidate,
-    PackageDetail, PackageIndex, Payload, Setting, Severity,
+    Action, ActionCause, ChangeCause, Diagnostic, EffectiveSettings, Envelope, InstalledPackage,
+    Inventory, PackageCandidate, PackageDetail, PackageIndex, Payload, Plan, Proposal, Receipt,
+    Setting, Severity,
 };
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
@@ -66,6 +67,24 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
         }
         Some(Payload::Settings(settings)) => settings_lines(settings),
         Some(Payload::Environment(payload)) => crate::environments::lines(payload),
+        Some(Payload::Plan { plan }) => {
+            let mut lines = plan_lines(plan);
+            lines.push("Preview only. Nothing was changed.".to_owned());
+            if plan.is_applicable() {
+                lines.push(format!(
+                    "To apply exactly this plan: scud {} '{}' --plan {}",
+                    plan.change, plan.package, plan.id
+                ));
+            }
+            lines
+        }
+        Some(Payload::Receipt { receipt }) => receipt_lines(receipt),
+        Some(Payload::History { operations }) if operations.is_empty() => {
+            vec!["No operations.".to_owned()]
+        }
+        Some(Payload::History { operations }) => {
+            operations.iter().flat_map(receipt_lines).collect()
+        }
         None => Vec::new(),
     };
     lines.iter().map(|line| plain(line) + "\n").collect()
@@ -126,6 +145,178 @@ fn detail_lines(package: &PackageDetail) -> Vec<String> {
     lines
 }
 
+/// The whole plan and the question whether to apply it.
+pub fn question(plan: &Plan) -> String {
+    let lines: String = plan_lines(plan)
+        .iter()
+        .map(|line| plain(line) + "\n")
+        .collect();
+    lines + "Apply this plan? [y/N] "
+}
+
+fn plan_lines(plan: &Plan) -> Vec<String> {
+    let Proposal {
+        actions,
+        trust,
+        blockers,
+        impact,
+        leftovers,
+        requires_root,
+        ..
+    } = &plan.proposal;
+    let mut lines = vec![format!(
+        "{} {} in {}, planned by {}:",
+        plan.change, plan.package, plan.target.environment_id, plan.target.backend
+    )];
+    lines.extend(
+        actions
+            .iter()
+            .map(|action| format!("  {}", action_line(action))),
+    );
+    if actions.is_empty() {
+        lines.push("  no complete set of changes".to_owned());
+    }
+    lines.extend(trust.iter().map(|source| {
+        format!(
+            "Signatures: {} {}",
+            source.repository,
+            if source.signature_required {
+                "needs one by a trusted key for every package"
+            } else {
+                "does not need one"
+            }
+        )
+    }));
+    let unknown = || "unknown".to_owned();
+    if !actions.is_empty() {
+        let cached = match impact.cached.as_slice() {
+            [] => String::new(),
+            names => format!(", {} already in the cache", names.join(", ")),
+        };
+        let download = impact.download_bytes;
+        lines.extend([
+            format!(
+                "Download: {}{cached}",
+                download.map_or_else(unknown, |bytes| format!("{bytes} bytes"))
+            ),
+            format!(
+                "Installed size: {}",
+                impact
+                    .installed_change_raw
+                    .as_ref()
+                    .map_or_else(unknown, |size| format!("{size}, rounded"))
+            ),
+            format!(
+                "Services that start or restart: {}",
+                match &impact.services {
+                    None => unknown(),
+                    Some(names) if names.is_empty() => "none".to_owned(),
+                    Some(names) => names.join(", "),
+                }
+            ),
+            format!(
+                "Restart needed: {}",
+                match impact.restart_required {
+                    None => "unknown",
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                }
+            ),
+        ]);
+    }
+    if let Some(leftovers) = leftovers {
+        for (label, names) in [
+            ("Not needed afterwards, but kept", &leftovers.unneeded),
+            (
+                "Changed configuration, kept under another name",
+                &leftovers.kept_configuration,
+            ),
+        ] {
+            let names = match names {
+                None => unknown(),
+                Some(names) if names.is_empty() => continue,
+                Some(names) => names.join(", "),
+            };
+            lines.push(format!("{label}: {names}"));
+        }
+    }
+    lines.extend(
+        blockers
+            .iter()
+            .map(|blocker| format!("Blocked: {}", blocker.message)),
+    );
+    if *requires_root {
+        lines.push("Permission: applying it needs root".to_owned());
+    }
+    lines.push(format!("Plan: {}", plan.id));
+    lines
+}
+
+fn action_line(action: &Action) -> String {
+    let versions: Vec<_> = [&action.before_version_raw, &action.after_version_raw]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    let origin = action.artifact.as_ref().map_or_else(String::new, |found| {
+        format!("{}:{}/", found.source_id, found.repository)
+    });
+    let cause = match &action.cause {
+        ActionCause::Requested => "requested".to_owned(),
+        ActionCause::Dependency => "dependency".to_owned(),
+        ActionCause::ReplacedBy { name } => format!("replaced by {name}"),
+    };
+    format!(
+        "{} {origin}{} {} {}, {cause}",
+        action.effect,
+        action.name,
+        versions.join(" -> "),
+        action.arch
+    )
+}
+
+fn receipt_lines(receipt: &Receipt) -> Vec<String> {
+    let plan = &receipt.plan;
+    let mut lines = vec![format!(
+        "{} {} in {}: {}",
+        plan.change,
+        plan.package,
+        plan.target.environment_id,
+        receipt
+            .outcome
+            .as_ref()
+            .map_or_else(|| "outcome not known".to_owned(), |o| o.state.to_string())
+    )];
+    let state = |package: &Option<InstalledPackage>| {
+        package.as_ref().map_or_else(
+            || "absent".to_owned(),
+            |package| format!("{} {}", package.version_raw, package.reason),
+        )
+    };
+    if let Some(outcome) = &receipt.outcome {
+        lines.extend(outcome.changes.iter().filter_map(|change| {
+            let package = change.after.as_ref().or(change.before.as_ref())?;
+            Some(format!(
+                "  {} {}: {} -> {}",
+                package.name,
+                package.arch,
+                state(&change.before),
+                state(&change.after)
+            ))
+        }));
+        lines.extend(outcome.problems.iter().map(|text| format!("  {text}")));
+    }
+    if let Some(completion) = &receipt.completion {
+        let messages = completion.messages.iter();
+        lines.extend(messages.map(|text| format!("  {}: {text}", plan.target.backend)));
+    }
+    lines.push(match &receipt.operation_id {
+        Some(id) => format!("  operation {id}, started at {}", receipt.started_at),
+        None => "  not recorded".to_owned(),
+    });
+    lines
+}
+
 fn inventory_lines(inventory: &Inventory, place: &str, authority: &str) -> Vec<String> {
     let observation = &inventory.observation;
     let generation = observation.generation.map_or_else(
@@ -151,7 +342,7 @@ fn inventory_lines(inventory: &Inventory, place: &str, authority: &str) -> Vec<S
     }));
     if !observation.changes.is_empty() {
         lines.push(format!(
-            "Changed outside Scud, first seen at {}:",
+            "Changed since the generation before, first seen at {}:",
             observation.first_observed_at
         ));
     }
@@ -164,7 +355,11 @@ fn inventory_lines(inventory: &Inventory, place: &str, authority: &str) -> Vec<S
     lines.extend(observation.changes.iter().filter_map(|change| {
         let package = change.after.as_ref().or(change.before.as_ref())?;
         Some(format!(
-            "  {} {} {}: {} -> {}",
+            "  {}{} {} {}: {} -> {}",
+            match change.cause {
+                ChangeCause::External => "outside Scud, ",
+                ChangeCause::Operation => "by Scud, ",
+            },
             change.kind,
             package.name,
             package.arch,

@@ -1,8 +1,10 @@
 //! The command line over the synthetic adapter, in one process so that calls can be counted.
 
+mod lifecycle;
 mod support;
 
 use std::{
+    cell::RefCell,
     fs,
     io::{self, Write},
     path::PathBuf,
@@ -23,6 +25,12 @@ struct Shell {
     directory: TempDir,
     now: u64,
     width: Option<usize>,
+    actor: u32,
+    /// What the user answers when asked. Without one nobody can be asked.
+    answer: Option<bool>,
+    /// How long that takes.
+    thinks_for: Duration,
+    asked: RefCell<String>,
 }
 
 struct Ran {
@@ -38,6 +46,10 @@ impl Shell {
             directory: tempfile::tempdir().unwrap(),
             now: 1_798_000_000,
             width: None,
+            actor: 0,
+            answer: None,
+            thinks_for: Duration::ZERO,
+            asked: RefCell::default(),
         }
     }
 
@@ -57,12 +69,20 @@ impl Shell {
 
     fn run_with(&self, line: &str, stderr: &mut dyn Write) -> (Status, String) {
         let mut stdout = Vec::new();
+        let ask = |question: &str| {
+            question.clone_into(&mut self.asked.borrow_mut());
+            thread::sleep(self.thinks_for);
+            self.answer.unwrap()
+        };
         let context = Context {
             backends: &[&self.backend],
             system_settings: &self.settings("system.toml"),
             user_settings: Some(self.settings("user.toml")),
             state: Some(self.directory.path().join("state")),
             now: &|| UNIX_EPOCH + Duration::from_secs(self.now),
+            operations: self.settings("operations"),
+            actor_uid: self.actor,
+            ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: self.width,
             foreign: None,
         };
@@ -156,7 +176,7 @@ fn refused_requests_never_reach_the_backend() {
     for (line, code) in [
         ("search jq --force", "invalid-arguments"),
         ("search", "invalid-arguments"),
-        ("install jq", "invalid-arguments"),
+        ("frobnicate jq", "invalid-arguments"),
         ("search jq --scope everything", "invalid-arguments"),
         ("search Ubuntu:jq", "invalid-selector"),
         ("search jq --env /mnt/root", "invalid-identifier"),
@@ -471,7 +491,7 @@ fn the_backend_is_asked_only_after_the_record_is_locked() {
             reason: InstallReason::Explicit,
         };
         let now = (UNIX_EPOCH + Duration::from_secs(shell.now)).into();
-        slower.record(vec![tree], now).unwrap();
+        slower.record(vec![tree], now, &[]).unwrap();
         assert_eq!(overlapping.join().unwrap(), Status::Success);
         asked.recv().unwrap();
     });

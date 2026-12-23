@@ -3,7 +3,8 @@ use std::{collections::BTreeSet, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendId, EnvironmentRecord, PackageName, RepositoryName, SourceId, Target, Timestamp,
+    AuthorizedPlan, BackendId, Completion, Component, Ending, EnvironmentRecord, Evidence,
+    PackageChange, PackageName, Plan, Proposal, RepositoryName, SourceId, Target, Timestamp,
     VersionConstraint,
 };
 
@@ -15,7 +16,10 @@ pub enum Operation {
     Inventory,
     Search,
     Info,
-    Apply,
+    Install,
+    Remove,
+    History,
+    Reconcile,
     EnvironmentDoctor,
     EnvironmentList,
     EnvironmentInspect,
@@ -144,13 +148,6 @@ pub struct InstalledPackage {
     pub reason: InstallReason,
 }
 
-/// What a completed mutation did. `Unchanged` is something the backend states, never a default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApplyOutcome {
-    Changed,
-    Unchanged,
-}
-
 /// Why a backend could not do what it was asked. Adapters translate native errors into this and
 /// use [`BackendFailure::Unknown`] for everything they do not recognize.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -160,6 +157,12 @@ pub enum BackendFailure {
     /// The package authority could not be reached, so nothing was attempted.
     #[error("is unavailable")]
     Unavailable,
+    /// Another program holds the native lock. Nothing was attempted.
+    #[error("is busy with another change")]
+    Busy,
+    /// The environment is not the one that the plan was made for. Nothing was changed.
+    #[error("found another state than the plan was made for")]
+    Stale(Vec<Component>),
     #[error("refused access")]
     PermissionDenied,
     #[error("could not verify an artifact")]
@@ -232,13 +235,47 @@ pub trait Backend {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Lookup<PackageDetail>, BackendFailure>;
 
-    /// The only method that may change anything. Read-only adapters keep this default.
+    /// What the native solver would do. It changes nothing, downloads nothing and takes no lock.
+    /// An answer that it does not fully understand is an error.
+    fn prepare(
+        &self,
+        _target: &Target,
+        _change: &PackageChange,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Proposal, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// Downloads the plan's files into the native cache and has the native package manager check
+    /// them. It changes no installed package. The evidence covers every file that passed.
+    fn verify(
+        &self,
+        _target: &Target,
+        _plan: &Plan,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<Evidence>, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// What the native log says about the end of an operation. Asked when Scud itself was
+    /// interrupted and never heard the result, so the answer is never [`Ending::Reported`].
+    fn ending(&self, _target: &Target, _operation_id: &str) -> Result<Ending, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// The only method that may change installed packages. It holds the native lock, checks once
+    /// more that the native solver still selects exactly the plan, and only then lets it go on.
+    /// `operation_id` has to reach the native log.
+    ///
+    /// Any error may have come after a change, except [`BackendFailure::Busy`] and
+    /// [`BackendFailure::Stale`].
     fn apply(
         &self,
         _target: &Target,
-        _request: &PackageRequest,
+        _plan: &AuthorizedPlan,
+        _operation_id: &str,
         _progress: &mut dyn FnMut(&str),
-    ) -> Result<ApplyOutcome, BackendFailure> {
+    ) -> Result<Completion, BackendFailure> {
         Err(BackendFailure::Unsupported)
     }
 }

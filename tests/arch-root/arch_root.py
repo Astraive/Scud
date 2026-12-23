@@ -23,7 +23,11 @@ mount --bind "$root" "$root"
 mount -t proc proc "$root/proc"
 mount --rbind /dev "$root/dev"
 mount -t tmpfs tmp "$root/tmp"
-exec chroot "$root" /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C "$@"
+# Not chroot: in one, the kernel refuses new user namespaces, which a preview without root needs.
+cd "$root"
+pivot_root . .
+umount -l .
+exec /usr/bin/env -i PATH=/usr/bin HOME=/root LC_ALL=C "$@"
 """
 
 

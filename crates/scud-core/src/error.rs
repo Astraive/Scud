@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendFailure, BackendId, Capability, EnvironmentError, EnvironmentId, IdentifierError,
-    Operation, Origin, PackageSelector, Scope, SelectorError, SettingsError, SourceId, Status,
-    TargetIdentity,
+    BackendFailure, BackendId, Blocker, Capability, Component, EnvironmentError, EnvironmentId,
+    IdentifierError, Operation, Origin, PackageSelector, Scope, SelectorError, SettingsError,
+    SourceId, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -69,6 +69,31 @@ pub enum Cause {
         backend: BackendId,
         capability: Capability,
     },
+    #[error("the plan is out of date: {} changed; look at the new plan and approve that one", components(.0))]
+    StalePlan(Vec<Component>),
+    #[error("the plan cannot be applied: {}", messages(.0))]
+    PlanBlocked(Vec<Blocker>),
+    #[error("these files have no complete proof of origin: {}", .0.join(", "))]
+    Unverified(Vec<String>),
+    #[error("nobody approved the plan")]
+    NotApproved,
+    #[error("this change needs root; run the same command as root")]
+    RootRequired,
+    #[error("the outcome of operation {0} is not known; run `scud reconcile` first")]
+    Unresolved(String),
+    #[error("operation {id} did not end as planned: {}", .problems.join("; "))]
+    NotAsPlanned {
+        id: String,
+        changed: bool,
+        problems: Vec<String>,
+    },
+    #[error("another Scud operation is running")]
+    OperationRunning,
+    #[error("there is no operation {0}")]
+    UnknownOperation(String),
+    /// Without its record an operation may not start.
+    #[error("the record of operations cannot be used: {0}")]
+    Journal(String),
     #[error("backend `{backend}` {failure}")]
     Backend {
         backend: BackendId,
@@ -76,6 +101,19 @@ pub enum Cause {
     },
     #[error(transparent)]
     Environment(#[from] EnvironmentError),
+}
+
+fn components(changed: &[Component]) -> String {
+    let names: Vec<_> = changed.iter().map(Component::to_string).collect();
+    names.join(" and ")
+}
+
+fn messages(blockers: &[Blocker]) -> String {
+    let messages: Vec<_> = blockers
+        .iter()
+        .map(|blocker| blocker.message.as_str())
+        .collect();
+    messages.join("; ")
 }
 
 fn join(ids: &[EnvironmentId]) -> String {
@@ -170,7 +208,44 @@ impl Cause {
                 Retry::Never,
             ),
             Self::Environment(error) => error.classify(),
+            Self::StalePlan(_) => ("stale-plan", Domain::Request, Rejected, Retry::Never),
+            Self::PlanBlocked(_) => ("plan-blocked", Domain::Request, Rejected, Retry::Never),
+            Self::Unverified(_) => (
+                "verification-failed",
+                Domain::Policy,
+                VerificationFailed,
+                Retry::Never,
+            ),
+            Self::NotApproved => ("not-approved", Domain::Request, Rejected, Retry::Never),
+            Self::RootRequired => (
+                "permission-denied",
+                Domain::Policy,
+                Unauthorized,
+                Retry::Never,
+            ),
+            Self::Unresolved(_) => (
+                "operation-unresolved",
+                Domain::Store,
+                Failed,
+                Retry::AfterReconcile,
+            ),
+            Self::NotAsPlanned { changed: true, .. } => (
+                "needs-repair",
+                Domain::Backend,
+                Partial,
+                Retry::AfterReconcile,
+            ),
+            Self::NotAsPlanned { changed: false, .. } => {
+                ("not-applied", Domain::Backend, Failed, Retry::Safe)
+            }
+            Self::OperationRunning => ("backend-busy", Domain::Store, Failed, Retry::Safe),
+            Self::UnknownOperation(_) => {
+                ("unknown-operation", Domain::Request, Rejected, Retry::Never)
+            }
+            Self::Journal(_) => ("journal-unusable", Domain::Store, Failed, Retry::Safe),
             Self::Backend { failure, .. } => match failure {
+                BackendFailure::Stale(_) => ("stale-plan", Domain::Request, Rejected, Retry::Never),
+                BackendFailure::Busy => ("backend-busy", Domain::Backend, Failed, Retry::Safe),
                 BackendFailure::Unsupported => (
                     "missing-capability",
                     Domain::Capability,
