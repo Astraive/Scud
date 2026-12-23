@@ -10,7 +10,7 @@ use std::{
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, BackendFailure, Blocker, BlockerCode,
-    Completion, Component, Digest, Effect, Evidence, Impact, Inputs, InstallReason,
+    Completion, Component, Digest, Effect, Ending, Evidence, Impact, Inputs, InstallReason,
     InstalledPackage, Leftovers, PackageCandidate, PackageName, Plan, Proposal, SignatureVerdict,
     SourceTrust,
 };
@@ -84,6 +84,15 @@ impl PacmanBackend {
         let target = format!("{}/{}", wanted.repository, wanted.name);
         let rehearsal = self.rehearse(&database, &install_arguments(&target), progress)?;
         if rehearsal.transcript.has_nothing_to_do() {
+            if installed.iter().any(|package| {
+                package.name == wanted.name && package.reason == InstallReason::Dependency
+            }) {
+                progress(&format!(
+                    "{} is installed as a dependency and stays one. `pacman -D --asexplicit {0}` \
+                     marks it as wanted.",
+                    wanted.name
+                ));
+            }
             proposal.nothing_to_do = true;
             return Ok(proposal);
         }
@@ -296,7 +305,11 @@ impl PacmanBackend {
             }
         })?;
         if !transcript.succeeded() {
-            return Err(transcript.failure(progress));
+            return Err(if transcript.found_the_lock_held() {
+                BackendFailure::Busy
+            } else {
+                transcript.failure(progress)
+            });
         }
         let caches = self.programs.configuration(&["CacheDir"], progress)?;
         artifacts
@@ -390,12 +403,15 @@ impl PacmanBackend {
             return Err(failure);
         }
         if !agreed {
-            return Err(match transcript.failure(progress) {
-                BackendFailure::Busy => BackendFailure::Busy,
-                // It ended before the question, so nothing has changed.
-                _ => BackendFailure::Stale(vec![Component::Proposal]),
+            // It ended before the question, so nothing has changed.
+            return Err(if transcript.found_the_lock_held() {
+                BackendFailure::Busy
+            } else {
+                transcript.failure(progress);
+                BackendFailure::Stale(vec![Component::Proposal])
             });
         }
+        // From here on no failure may say that nothing has changed. Only a look can.
         if transcript.succeeded() {
             Ok(Completion {
                 succeeded: true,
@@ -407,20 +423,27 @@ impl PacmanBackend {
     }
 
     /// Looks for the end of the transaction that a command line with this operation started.
-    /// pacman runs its last hooks after it has logged that, so it says nothing about those.
-    pub(crate) fn log_has_completion(&self, operation_id: &str) -> Result<bool, BackendFailure> {
+    /// pacman runs its last hooks after it has logged that, and logs only their start.
+    pub(crate) fn logged_ending(&self, operation_id: &str) -> Result<Ending, BackendFailure> {
         let log = self.programs.configuration(&["LogFile"], &mut |_| {})?;
         let log = fs::read(log.trim_end_matches('\n')).map_err(failed)?;
         let log = String::from_utf8_lossy(&log);
         let mark = format!("{TEMPORARY_PREFIX}{operation_id}-");
         let starts = |line: &&str| line.contains(" [PACMAN] Running '");
         // Without that command line, Scud ended before it could start pacman.
-        Ok(log
+        let mut lines = log
             .lines()
             .skip_while(|line| !(starts(line) && line.contains(&mark)))
             .skip(1)
-            .take_while(|line| !starts(line))
-            .any(|line| line.ends_with(" [ALPM] transaction completed")))
+            .take_while(|line| !starts(line));
+        if !lines.any(|line| line.ends_with(" [ALPM] transaction completed")) {
+            return Ok(Ending::Missing);
+        }
+        let hooks = lines
+            .filter_map(|line| line.split_once(" [ALPM] running '")?.1.strip_suffix("'..."))
+            .map(str::to_owned)
+            .collect();
+        Ok(Ending::Logged { hooks })
     }
 
     /// Compares the prepared transaction and everything it depends on with the plan.
