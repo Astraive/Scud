@@ -50,7 +50,7 @@ Scud writes an entry of its own instead of copying the package's one.
 
 ## Limits
 
-- **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. Programs start in `/home` there, whatever the directory of the caller is. An editor that is opened with a file gets its path and finds nothing under it. Translating directories is SCUD-LAUNCH-003.
+- **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. A program starts in the directory of its caller if that is in a shared one, and in `/home` otherwise. Its arguments stay as they are, so a file has to be named relative to that directory: an editor that is opened with a complete path of the host finds nothing under it.
 - **Programs with windows cannot be exported.**
 - Only environments have exports. A package of the host needs none.
 - The record is per user. There are no exports for all users of a machine.
