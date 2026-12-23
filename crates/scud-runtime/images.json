@@ -11,6 +11,7 @@
           "arch": "x86_64",
           "packageArch": "amd64",
           "manifestDigest": "sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a",
+          "downloadBytes": 29795825,
           "repositories": [
             {
               "uri": "http://archive.ubuntu.com/ubuntu/",
@@ -46,6 +47,7 @@
           "arch": "aarch64",
           "packageArch": "arm64",
           "manifestDigest": "sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563",
+          "downloadBytes": 28967716,
           "repositories": [
             {
               "uri": "http://ports.ubuntu.com/ubuntu-ports/",
@@ -78,6 +80,7 @@
           "arch": "x86_64",
           "packageArch": "amd64",
           "manifestDigest": "sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f",
+          "downloadBytes": 49503992,
           "repositories": [
             {
               "uri": "http://deb.debian.org/debian",
@@ -106,6 +109,7 @@
           "arch": "aarch64",
           "packageArch": "arm64",
           "manifestDigest": "sha256:419b787bd9e8f8f0228a16dfcac9bf92cdeb73516777577dd78d8d2525af146c",
+          "downloadBytes": 49868065,
           "repositories": [
             {
               "uri": "http://deb.debian.org/debian",
@@ -143,6 +147,7 @@
           "arch": "x86_64",
           "packageArch": "amd64",
           "manifestDigest": "sha256:2cf8b1e7f851a3833ff7a336b78a3e7b889c5f40519309b0b74507c87680066a",
+          "downloadBytes": 54337751,
           "repositories": [
             {
               "uri": "http://http.kali.org/kali/",
@@ -166,6 +171,7 @@
           "arch": "aarch64",
           "packageArch": "arm64",
           "manifestDigest": "sha256:955cad74189e6f10e67660ff40b81b33f8ae42557e131e5ef1364c17e820de96",
+          "downloadBytes": 53287199,
           "repositories": [
             {
               "uri": "http://http.kali.org/kali/",
@@ -198,6 +204,7 @@
           "arch": "x86_64",
           "packageArch": "x86_64",
           "manifestDigest": "sha256:c43c5abe084915c80171952dfd28c7e1d24a3e5346c33b41e0585edb62c24256",
+          "downloadBytes": 74725447,
           "repositories": [
             {
               "uri": "https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64",
@@ -229,6 +236,7 @@
           "arch": "aarch64",
           "packageArch": "aarch64",
           "manifestDigest": "sha256:ff9f162005b6fcf25bc9884b14a06ee0413e223bedb75809f6c1674420687d52",
+          "downloadBytes": 70524986,
           "repositories": [
             {
               "uri": "https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=aarch64",

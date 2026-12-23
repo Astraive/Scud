@@ -1,8 +1,9 @@
 """Check Scud's environments with the Podman of this disposable machine:
 
-    python3 tests/foreign-root/run_host.py [distributions]
+    python3 tests/foreign-root/run_host.py [distributions|routes]
 
-With `distributions`, only the environments that are not Ubuntu's are checked.
+With `distributions`, only the environments that are not Ubuntu's are checked, and with `routes`, only packages that both
+the host and an environment have.
 
 Needs `scud` on the PATH, rootless Podman, skopeo, strace and sudo. It creates two more users and a small disk, so run
 it only on a machine that is thrown away, such as a GitHub runner.
@@ -78,7 +79,7 @@ def pins():
                 expect(digest(manifest) == platform["manifestDigest"], "and so is what that leads to")
                 size = sum(layer["size"] for layer in json.loads(manifest)["layers"])
                 print(f"     its layers have {size} bytes")
-                expect(platform.get("downloadBytes") in (None, size), "a proposal states no other size")
+                expect(path != IMAGES[0] or platform["downloadBytes"] == size, "a proposal states that size")
                 if platform["arch"] != "x86_64":
                     unbuilt(image, platform)
             now = digest(raw(f"{image['origin']}:{image['tag']}"))
@@ -155,12 +156,14 @@ def main():
     if sys.argv[1:] == ["distributions"]:
         check_distributions(lab)
         return
+    if sys.argv[1:] == ["routes"]:
+        check_routing(lab, native=False)
+        check_slice(lab, native=False)
+        check_exports(lab, native=False)
+        return
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())
     check_packages(lab)
-    check_routing(lab, native=False)
-    check_exports(lab, native=False)
-    check_slice(lab, native=False)
     without_ids(lab)
     few_inodes(lab)
 
