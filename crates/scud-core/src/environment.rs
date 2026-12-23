@@ -3,9 +3,9 @@ use std::{fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendId, Domain, EnvironmentId, EnvironmentName, Generation, InstalledPackage, Owner,
-    RequestId, Retry, RuntimeProblem, RuntimeReport, Scope, SourceId, Status, TargetIdentity,
-    Timestamp,
+    BackendId, Domain, EnvironmentId, EnvironmentName, Generation, InstalledPackage, ObservedRoot,
+    Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope, SourceId, Status,
+    TargetIdentity, Timestamp,
 };
 
 /// The digest of an image index or manifest, as registries write it: `sha256:` and 64 digits.
@@ -330,6 +330,8 @@ pub enum EnvironmentPayload {
     List {
         environments: Vec<EnvironmentView>,
         storage: Vec<OwnedStorage>,
+        /// The current root of every environment that has one.
+        observed: Vec<ObservedRoot>,
     },
     /// A removal that nobody agreed to yet.
     Preview {
@@ -344,6 +346,8 @@ pub enum EnvironmentPayload {
     },
     Inspect {
         environment: Box<EnvironmentView>,
+        /// Every root that should exist.
+        observed: Vec<ObservedRoot>,
     },
 }
 
@@ -387,6 +391,12 @@ pub enum EnvironmentError {
         environment: EnvironmentId,
         state: EnvironmentState,
     },
+    #[error("the root of {0} is missing in the container runtime; a rebuild makes a new one")]
+    RootMissing(EnvironmentId),
+    #[error("this needs a terminal for input and output")]
+    TerminalRequired,
+    #[error("there is no program `{0}` that can be started in the root")]
+    CommandNotFound(String),
     #[error("a root that is {from} cannot become {to}")]
     IllegalTransition {
         from: EnvironmentState,
@@ -454,6 +464,9 @@ impl EnvironmentError {
             Self::NotReady { .. } | Self::IllegalTransition { .. } => {
                 ("environment-not-ready", Domain::Target, Rejected, None)
             }
+            Self::RootMissing(_) => ("root-missing", Domain::Target, Rejected, None),
+            Self::TerminalRequired => ("terminal-required", Domain::Request, Rejected, None),
+            Self::CommandNotFound(_) => ("command-not-found", Domain::Request, Rejected, None),
             Self::StorageOwned { .. } => ("storage-already-owned", Domain::Store, Rejected, None),
             Self::Busy(_) => ("environment-busy", Domain::Store, Failed, Some(Retry::Safe)),
             Self::ImageNotApproved { .. } => {

@@ -53,7 +53,8 @@ pub use plan::{
 pub use receipt::{Completion, Ending, Outcome, OutcomeState, Receipt};
 pub use router::{Answer, Router};
 pub use runtime::{
-    ContainerCycle, HostKind, HostReport, IdMapping, RuntimeProblem, RuntimeReport, StorageReport,
+    ContainerCycle, HostKind, HostReport, IdMapping, ObservedRoot, RootState, RuntimeProblem,
+    RuntimeReport, StorageReport,
 };
 pub use selector::{PackageSelector, Relation, SelectorError, VersionConstraint};
 pub use settings::{
