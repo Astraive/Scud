@@ -88,6 +88,12 @@ def foreign(root):
     keyrings(root)
     (root / "etc/scud/settings.toml").write_text(SETTINGS)
     native, installed = fingerprint(root), lab.installed()
+    text = download(f"{LEAP}/repodata/repomd.xml").decode()
+    print(text[:3000])
+    import re
+    primary = re.search(r'href="(repodata/[^"]*primary.xml[^"]*)"', text)[1]
+    data = download(f"{LEAP}/{primary}")
+    print(primary, len(data), data[:8])
     refused = lab.scud("sources", "refresh", user=TESTER)
     expect((refused["exit"], refused["code"]) == (4, "source-not-approved"), "before an approval nothing is fetched")
     approve(lab, "ubuntu-24.04", {UBUNTU_KEY}, TESTER)
