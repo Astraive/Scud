@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 from lifecycle import Failed, Lab, check, expect, heading
-from packages import packages
+from packages import check_packages
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proof"))
 from run_proof import HERE, SSH_PORT, USER_DATA, Machine, Stop, file_sha256, new_overlay  # noqa: E402
@@ -73,7 +73,7 @@ def main():
         print(done.stdout)
         expect(done.returncode == 0, "all of them pass")
         check(lab, "virtual-machine", "kvm")
-        packages(lab)
+        check_packages(lab)
         machine.shut_down()
 
         heading("The same machine without KVM: every instruction is emulated")
