@@ -92,6 +92,7 @@ impl<'a> Root<'a> {
                 ("DEBIAN_FRONTEND", "noninteractive"),
                 ("HOME", "/root"),
             ],
+            sees_all: false,
         };
         self.runtime
             .execute(self.session.root(), &program)

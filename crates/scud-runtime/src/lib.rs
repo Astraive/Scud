@@ -14,7 +14,7 @@ mod session;
 use environments::random_digits;
 
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
-pub use exec::Job;
+pub use exec::{Ended, Job};
 pub use guest::repositories;
 pub use image::{ApprovedImage, ApprovedImages};
 
@@ -45,6 +45,9 @@ pub struct Program<'a> {
     /// What it gets besides the image's own variables. Nothing of the caller's environment is
     /// passed on by itself.
     pub variables: Vec<(&'a str, &'a str)>,
+    /// Whether it may look into the processes of every user in the root. That takes all
+    /// capabilities of the root's own user namespace, so only Scud's own scripts get it.
+    pub sees_all: bool,
 }
 
 impl<'a> Program<'a> {
@@ -54,6 +57,7 @@ impl<'a> Program<'a> {
             arguments: arguments.into_iter().collect(),
             directory: "/",
             variables: vec![("LC_ALL", "C")],
+            sees_all: false,
         }
     }
 
