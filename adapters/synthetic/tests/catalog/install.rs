@@ -523,3 +523,33 @@ fn disabling_a_source_names_what_came_from_it_in_a_root() {
     assert_eq!(switch["dependants"].as_array().unwrap().len(), 1);
     assert_eq!(switch["dependants"][0]["name"], "jq-doc");
 }
+
+/// A root uses the kernel of the host and never boots.
+#[test]
+fn a_part_of_the_machine_goes_into_no_root() {
+    let key = Key::new();
+    let shell = with_guests(&key, &["work"], &listed());
+    let mut published = noble();
+    published.pages[0].1 += &package("linux-image-generic", "6.8.0-31.31", "Section: kernel\n");
+    sources(&shell, &key, &[("ubuntu-24.04", published)]);
+    let refused = shell.json("install ubuntu-24.04:linux-image-generic");
+    assert_eq!(codes(&refused), ["no-eligible-candidate"]);
+    assert_eq!(decisions(&refused), pairs([("ubuntu-24.04", "host-only")]));
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("a part of the machine"), "{message}");
+    for line in [
+        "install grub-efi-amd64 --env work",
+        "install ubuntu:linux-image-generic",
+    ] {
+        let refused = shell.json(line);
+        assert_eq!(codes(&refused), ["host-only-package"], "{line}");
+        assert_eq!(refused["target"]["environmentId"], "work");
+    }
+    // What is installed was looked up for the candidate, and nothing was solved.
+    let mut calls = shell.backend.calls().into_iter();
+    assert!(calls.all(|call| call.operation == scud_core::Capability::Inventory));
+    // It is still found, and a program goes on to the solver.
+    assert_eq!(shell.found("search ubuntu-24.04:linux-image").len(), 1);
+    let plan = shell.json("install ubuntu-24.04:jq --dry-run")["payload"]["plan"].clone();
+    assert_eq!(plan["target"]["environmentId"], "work");
+}

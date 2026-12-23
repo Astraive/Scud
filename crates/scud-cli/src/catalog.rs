@@ -12,7 +12,7 @@ use scud_core::{
     InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
     PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Relation,
     Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
-    VersionConstraint, cpu,
+    VersionConstraint, cpu, host_part,
 };
 
 use crate::{
@@ -70,7 +70,7 @@ impl<T> Hit<T> {
     fn is_shown(&self) -> bool {
         matches!(
             self.unfit,
-            None | Some(Decision::StaleMetadata | Decision::WrongArchitecture)
+            None | Some(Decision::StaleMetadata | Decision::WrongArchitecture | Decision::HostOnly)
         )
     }
 }
@@ -670,11 +670,15 @@ impl Scope<'_> {
                 operation,
                 &mut installed,
             );
+            // It would have to go into an environment.
+            let is_host_only = !is_native && host_part(&candidate(&record).name).is_some();
             let wrong_cpu = placement.cpu_fits == Some(false);
             answers.found.push(Hit {
                 record,
                 is_native,
-                unfit: unfit.or_else(|| wrong_cpu.then_some(Decision::WrongArchitecture)),
+                unfit: unfit
+                    .or_else(|| wrong_cpu.then_some(Decision::WrongArchitecture))
+                    .or_else(|| is_host_only.then_some(Decision::HostOnly)),
                 placement,
             });
         }

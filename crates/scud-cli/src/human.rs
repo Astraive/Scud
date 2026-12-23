@@ -439,6 +439,7 @@ pub fn decision(decision: Decision) -> &'static str {
         }
         Decision::StaleMetadata => "the metadata of its source is too old; refresh it",
         Decision::WrongArchitecture => "it is for another CPU",
+        Decision::HostOnly => "it is a part of the machine, which no environment has",
     }
 }
 
