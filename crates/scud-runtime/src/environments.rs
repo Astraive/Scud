@@ -1,8 +1,8 @@
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
     ContainerCycle, EnvironmentError, EnvironmentId, EnvironmentState, EnvironmentView, IdMapping,
-    ObservedRoot, RequestId, Retirement, RootGeneration, RootState, SourceId, TargetIdentity,
-    Timestamp, Transition,
+    ObservedRoot, RequestId, Retirement, RootGeneration, RootState, Share, SourceId,
+    TargetIdentity, Timestamp, Transition,
 };
 use scud_store::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot};
 
@@ -24,6 +24,7 @@ pub struct Order {
     pub distribution: SourceId,
     pub release: String,
     pub arch: String,
+    pub shares: Vec<Share>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +87,7 @@ impl Environments<'_> {
             repositories: approved.repositories.clone(),
             backend: self.runtime.backend(),
             backend_version: version,
+            shares: order.shares.clone(),
         };
         let (lock, allocated) = match self.registry.allocate(&order.place, root)? {
             Allocation::New(lock, transition) => (lock, transition),
@@ -127,6 +129,7 @@ impl Environments<'_> {
             owner: environment.environment_id.as_str(),
             image: &approved.image,
             home: environment.data_volumes.first().map(String::as_str),
+            shares: &root.shares,
         })?;
         self.runtime.start(&root.root)?;
         progress("Looking at it from inside");
@@ -312,6 +315,7 @@ pub fn prove(
             owner: CYCLE,
             image: &approved.image,
             home: None,
+            shares: &[],
         })?;
         let mut states = vec![runtime.state(&name)?];
         runtime.start(&name)?;

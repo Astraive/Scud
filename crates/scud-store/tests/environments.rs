@@ -48,6 +48,7 @@ fn new_root(request: &str, image: char) -> NewRoot {
             manifest_digest: digest(image),
         },
         repositories: Vec::new(),
+        shares: Vec::new(),
         backend: "podman".parse().unwrap(),
         backend_version: "4.9.3".to_owned(),
     }

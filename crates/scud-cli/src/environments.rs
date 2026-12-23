@@ -5,14 +5,14 @@ use std::{env, path::PathBuf};
 use clap::Subcommand;
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
-    Cause, Diagnostic, Domain, EffectiveSettings, Envelope, EnvironmentError, EnvironmentId,
-    EnvironmentName, EnvironmentPayload, EnvironmentState, EnvironmentView, Error, Generation,
-    HostKind, Layer, ObservedRoot, Operation, Owner, Payload, RequestId, Retirement, Retry,
-    RootGeneration, RuntimeReport, Scope, Severity, SourceId, Status, TargetIdentity, Timestamp,
-    Transition,
+    Access, Cause, Diagnostic, Domain, EffectiveSettings, Envelope, EnvironmentError,
+    EnvironmentId, EnvironmentName, EnvironmentPayload, EnvironmentState, EnvironmentView, Error,
+    Generation, HostKind, Layer, ObservedRoot, Operation, Owner, Payload, RequestId, Retirement,
+    Retry, RootGeneration, RuntimeReport, Scope, Severity, Share, ShareRequest, SourceId, Status,
+    TargetIdentity, Timestamp, Transition, access,
 };
 use scud_runtime::{
-    ApprovedImages, Ended, Environments, Job, Leftover, Order, Runtime, Streams, prove,
+    ApprovedImages, Ended, Environments, Job, Leftover, Order, Runtime, Sharing, Streams, prove,
 };
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
@@ -26,6 +26,8 @@ pub struct Foreign<'a> {
     /// The user who owns what Scud creates here.
     pub uid: u32,
     pub user_records: PathBuf,
+    /// The user's home, of which nobody gets everything.
+    pub home: Option<PathBuf>,
     /// Only read.
     pub system_records: PathBuf,
     /// Where the package changes of the user's environments are recorded.
@@ -94,6 +96,13 @@ pub enum Command {
         /// Such as `24.04`.
         #[arg(long)]
         release: String,
+        /// Let it see one of your directories: `project=<directory>`, or `project:ro=<directory>`
+        /// to only read it. Without `--yes` this shows what the environment would reach.
+        #[arg(long, value_name = "RESOURCE")]
+        share: Vec<String>,
+        /// Create it with the access that the preview shows.
+        #[arg(long)]
+        yes: bool,
         /// Repeating a command with the same ID creates nothing new.
         #[arg(long, value_name = "ID")]
         request: Option<String>,
@@ -103,6 +112,9 @@ pub enum Command {
     Rebuild {
         #[command(flatten)]
         target: TargetArguments,
+        /// Do not share any directory with it from now on.
+        #[arg(long)]
+        private: bool,
         /// Repeating a command with the same ID creates nothing new.
         #[arg(long, value_name = "ID")]
         request: Option<String>,
@@ -317,10 +329,15 @@ fn execute(
                 own.owner == owner && !gone.contains(&root.state)
             });
             let observed = environments.observe(roots.map(|root| (&own.environment_id, root)));
+            let access = match own.current {
+                Some(_) => access(&own.root().shares),
+                None => Vec::new(),
+            };
             Ok(Done::new(
                 target,
                 EnvironmentPayload::Inspect {
                     environment,
+                    access,
                     observed,
                 },
             ))
@@ -330,19 +347,37 @@ fn execute(
             name,
             distro,
             release,
+            share,
+            yes,
             request,
         } => {
             if scope == Some(Scope::System) {
                 return Err(EnvironmentError::UserScopeOnly.into());
             }
+            let requests = share.iter().map(|text| text.parse());
+            let requests: Vec<ShareRequest> = requests.collect::<std::result::Result<_, _>>()?;
+            let name: EnvironmentName = name.parse()?;
             let order = Order {
                 request_id: request_id(request.as_deref())?,
-                place: Place::New(name.parse::<EnvironmentName>()?),
+                place: Place::New(name.clone()),
                 distribution: distro.parse()?,
                 release: release.clone(),
                 arch: env::consts::ARCH.to_owned(),
+                shares: sharing(foreign).grant(&requests)?,
             };
             permitted(settings, &order.distribution)?;
+            if !order.shares.is_empty() && !yes {
+                let images = foreign.images;
+                images.select(&order.distribution, &order.release, &order.arch)?;
+                let payload = EnvironmentPayload::AccessPreview {
+                    name,
+                    distribution: order.distribution,
+                    release: order.release,
+                    access: access(&order.shares),
+                    shares: order.shares,
+                };
+                return Ok(Done::new(None, payload));
+            }
             let built = environments.build(&order, progress)?;
             Ok(Done::changed(
                 built.environment,
@@ -351,7 +386,11 @@ fn execute(
                 built.leftovers,
             ))
         }
-        Command::Rebuild { target, request } => {
+        Command::Rebuild {
+            target,
+            private,
+            request,
+        } => {
             let request_id = request_id(request.as_deref())?;
             // A repeated request names the generation that it has already replaced.
             let repeated = request.is_some();
@@ -373,7 +412,13 @@ fn execute(
                 distribution: root.distribution.clone(),
                 release: root.release.clone(),
                 arch: root.arch.clone(),
+                shares: match private {
+                    true => Vec::new(),
+                    false => root.shares.clone(),
+                },
             };
+            // The new root sees the same directories or is not built.
+            sharing(foreign).renew(&order.shares)?;
             permitted(settings, &order.distribution)?;
             let built = environments.build(&order, progress)?;
             Ok(Done::changed(
@@ -411,6 +456,14 @@ fn execute(
                 removed.leftovers,
             ))
         }
+    }
+}
+
+fn sharing(foreign: &Foreign) -> Sharing {
+    Sharing {
+        uid: foreign.uid,
+        home: foreign.home.clone(),
+        records: foreign.user_records.clone(),
     }
 }
 
@@ -598,11 +651,36 @@ pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
             }
             lines
         }
+        EnvironmentPayload::AccessPreview {
+            name,
+            distribution,
+            release,
+            shares,
+            access,
+        } => {
+            let mut lines = vec![format!(
+                "{name}  {distribution} {release}  would have access to:"
+            )];
+            lines.extend(access_lines(access));
+            lines.push(NO_MACHINE.to_owned());
+            let shares: Vec<_> = shares.iter().map(share_option).collect();
+            lines.push(format!(
+                "Nothing was created. To create it with exactly this access: scud env create {name} \
+                 --distro {distribution} --release {release} {} --yes",
+                shares.join(" ")
+            ));
+            lines
+        }
         EnvironmentPayload::Inspect {
             environment,
+            access,
             observed,
         } => {
             let mut lines = vec![summary(environment)];
+            if !access.is_empty() {
+                lines.push("  access to:".to_owned());
+                lines.extend(access_lines(access));
+            }
             for volume in &environment.environment.data_volumes {
                 lines.push(format!("  persistent data: {volume}"));
             }
@@ -648,6 +726,27 @@ pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
             lines
         }
     }
+}
+
+/// The boundary of every environment, however little it can reach.
+const NO_MACHINE: &str = "It is no virtual machine: its programs run on the kernel of this one.";
+
+fn access_lines(rows: &[Access]) -> Vec<String> {
+    let line = |row: &Access| {
+        let mark = if row.added { "+" } else { " " };
+        format!("  {mark} {}: {}", row.resource, row.effective)
+    };
+    rows.iter().map(line).collect()
+}
+
+/// The option that asks for the same again, for a shell.
+fn share_option(share: &Share) -> String {
+    let kind = if share.read_only {
+        "project:ro"
+    } else {
+        "project"
+    };
+    format!("--share '{kind}={}'", share.source.replace('\'', r"'\''"))
 }
 
 fn summary(view: &EnvironmentView) -> String {
