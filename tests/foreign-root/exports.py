@@ -269,7 +269,7 @@ def intents(host):
 
     host.change("install ne --env play --for profile:web")
     host.inside("play", "DEBIAN_FRONTEND=noninteractive apt-get remove -y ne 2>&1")
-    [_, lost] = sorted(host.scud("list --env play")["payload"]["intents"], key=lambda one: one["missingSince"] or "")
+    [*_, lost] = sorted(host.scud("list --env play")["payload"]["intents"], key=lambda one: one["missingSince"] or "")
     print(json.dumps(lost, indent=2))
     expect((lost["name"], lost["requester"]) == ("ne", "profile:web") and lost["missingSince"],
            "a package that somebody removed without Scud keeps its request, and is not installed again")
