@@ -142,20 +142,25 @@ def refusals(work):
 
 def replacement(work):
     heading("fedora: a package that takes the place of another one")
-    # Fedora's `wget2-wget` replaces `wget`. The old one is made here, because Fedora does not have it any more.
-    work.inside("""set -e; dnf5 --quiet -y install rpm-build > /dev/null 2>&1; mkdir -p /root/build; cd /root/build
-        printf 'Name: wget\\nVersion: 1\\nRelease: 1\\nSummary: x\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nx\\n%%files\\n' > wget.spec
-        rpmbuild --quiet -bb --define '_topdir /root/build' wget.spec > /dev/null 2>&1; rpm -i --nosignature RPMS/noarch/wget-1-1.noarch.rpm""")
-    print(work.inside("timeout 200 dnf5 --quiet --cacheonly repoquery --queryformat '%{installsize} %{name}|%{obsoletes}\\n' | awk -F'|' 'NF>1 && length($2)>2' | sort -n | head -60; true"))
-    print(json.dumps(work.scud("install wget2-wget --dry-run")["payload"]["plan"]["blockers"]))
-    plan = work.plan("install wget2-wget")
+    # Old versions that Fedora does not have any more. `fonts-filesystem` replaces the first one, and
+    # `wget2-wget` does not go together with the second one.
+    names = "fontpackages-filesystem wget"
+    work.inside(f"""set -e; dnf5 --quiet -y install rpm-build > /dev/null 2>&1; mkdir -p /root/build; cd /root/build
+        for name in {names}; do
+            printf 'Name: %s\\nVersion: 1\\nRelease: 1\\nSummary: x\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nx\\n%%files\\n' $name > $name.spec
+            rpmbuild --quiet -bb --define '_topdir /root/build' $name.spec > /dev/null 2>&1
+        done; rpm -i --nosignature RPMS/noarch/*.rpm""")
+    expect("wget" in work.installed(), "both are installed")
+    expect(work.blocked("install wget2-wget") == {"conflict"}, "what does not go together is in the way")
+    plan = work.plan("install fonts-filesystem")
     gone = [action for action in plan["actions"] if action["effect"] == "remove"]
     print(json.dumps(gone, indent=2))
     expect([(action["name"], action["cause"]) for action in gone]
-           == [("wget", {"kind": "replaced-by", "name": "wget2-wget"})], "the preview names it and the reason")
-    work.change("install wget2-wget")
+           == [("fontpackages-filesystem", {"kind": "replaced-by", "name": "fonts-filesystem"})],
+           "the preview names what is replaced and by what")
+    work.change("install fonts-filesystem")
     left = work.inside("rpm -qa --queryformat '%{NAME}\\n'").splitlines()
-    expect("wget" not in left and "wget2-wget" in left, "RPM did just that")
+    expect("fontpackages-filesystem" not in left and "fonts-filesystem" in left, "RPM did just that")
 
 
 def interruption(work):
@@ -196,5 +201,5 @@ def interruption(work):
 def check_fedora(work, neighbors, round_trip):
     interface(work)
     round_trip(work, neighbors, lambda: native(work))
-    for step in (interruption, replacement, identity, checks, refusals):
+    for step in (replacement, identity, checks, refusals, interruption):
         step(work)
