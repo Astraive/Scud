@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 
+from exports import check_exports
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
 from routing import check_routing
@@ -77,6 +78,7 @@ def main():
         check_packages(lab)
         # The lists of the host's pacman are the pinned ones, fetched with its update.
         check_routing(lab, native=True)
+        check_exports(lab, native=True)
         machine.shut_down()
 
         heading("The same machine without KVM: every instruction is emulated")
