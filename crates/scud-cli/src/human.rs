@@ -4,8 +4,8 @@ use std::fmt::Display;
 
 use scud_core::{
     Action, ActionCause, ChangeCause, Diagnostic, EffectiveSettings, Envelope, InstalledPackage,
-    Inventory, PackageCandidate, PackageDetail, PackageIndex, Payload, Plan, Proposal, Receipt,
-    Setting, Severity,
+    Inventory, Owner, PackageCandidate, PackageDetail, PackageIndex, Payload, Plan, Proposal,
+    Receipt, Scope, Setting, Severity,
 };
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
@@ -59,8 +59,12 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             lines
         }
         Some(Payload::Refresh { indexes }) => vec![format!(
-            "Fetched package lists{place}: {}. The native ones were not changed.",
-            list_ages(indexes)
+            "Fetched package lists{place}: {}.{}",
+            list_ages(indexes),
+            match envelope.target.as_ref().map(|target| target.owner.scope()) {
+                Some(Scope::User) => "",
+                _ => " The native ones were not changed.",
+            }
         )],
         Some(Payload::Inventory(inventory)) => {
             let authority = envelope
@@ -78,8 +82,10 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
                 let package = plan.package.as_ref();
                 let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
                 lines.push(format!(
-                    "To apply exactly this plan: scud {}{package} --plan {}",
-                    plan.change, plan.id
+                    "To apply exactly this plan: scud {}{package}{} --plan {}",
+                    plan.change,
+                    environment_option(plan),
+                    plan.id
                 ));
             }
             lines
@@ -157,6 +163,14 @@ fn detail_lines(package: &PackageDetail) -> Vec<String> {
 }
 
 /// The whole plan and the question whether to apply it.
+/// What leads a later command to the same environment. The machine's own packages need nothing.
+fn environment_option(plan: &Plan) -> String {
+    match plan.target.owner {
+        Owner::System => String::new(),
+        Owner::User { .. } => format!(" --env {}", plan.target.environment_id),
+    }
+}
+
 pub fn question(plan: &Plan) -> String {
     let lines: String = plan_lines(plan)
         .iter()
@@ -202,7 +216,9 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         format!(
             "Signatures: {} {}",
             source.repository,
-            if source.signature_required {
+            if source.release_signed {
+                "has a trusted one on its release, which names the digest of every package"
+            } else if source.signature_required {
                 "needs one by a trusted key for every package"
             } else {
                 "does not need one"

@@ -15,13 +15,14 @@ use std::{
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
+use scud_adapter_apt::AptBackend;
 use scud_core::{
     Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope,
-    EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation,
+    EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation, Owner,
     PackageSelector, Payload, Retry, Router, Scope, SelectorError, Severity, Status, Timestamp,
 };
 use scud_runtime::{ApprovedImages, Runtime};
-use scud_store::{InventoryStore, StoreError, reconcile};
+use scud_store::{EnvironmentRegistry, InventoryStore, StoreError, reconcile};
 
 use change::ChangeOptions;
 
@@ -38,8 +39,8 @@ struct Arguments {
     /// Print one JSON result on standard output.
     #[arg(long, global = true)]
     json: bool,
-    /// Use this environment.
-    #[arg(long = "env", value_name = "ID", global = true)]
+    /// Use this environment, by its name or ID.
+    #[arg(long = "env", value_name = "ENVIRONMENT", global = true)]
     environment: Option<String>,
     /// Look for an environment in this scope.
     #[arg(long, global = true)]
@@ -172,34 +173,45 @@ pub fn main(
 ) -> ExitCode {
     let interactive = io::stdin().is_terminal() && io::stderr().is_terminal();
     let images = ApprovedImages::built_in();
+    let uid = rustix::process::geteuid().as_raw();
+    let foreign = runtime.and_then(|runtime| {
+        let data = xdg("XDG_DATA_HOME", ".local/share")?;
+        Some(Foreign {
+            runtime,
+            images: &images,
+            uid,
+            user_records: data.join("environments"),
+            system_records: "/var/lib/scud/environments".into(),
+            user_operations: data.join("operations"),
+            input_is_terminal: io::stdin().is_terminal(),
+            output_is_terminal: io::stdout().is_terminal(),
+            terminal_type: env::var("TERM").ok().filter(|name| {
+                let plain = |c: char| c.is_ascii_alphanumeric() || "-+._".contains(c);
+                !name.is_empty() && name.chars().all(plain)
+            }),
+        })
+    });
+    let apt = foreign.as_ref().map(|foreign| {
+        let owner = Owner::User { uid };
+        let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
+        AptBackend::new(foreign.runtime, registry)
+    });
+    let mut backends = backends.to_vec();
+    backends.extend(apt.as_ref().map(|apt| apt as &dyn Backend));
     let context = Context {
-        backends,
+        backends: &backends,
         system_settings: system_settings.as_ref(),
         user_settings: xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("settings.toml")),
         state: xdg("XDG_STATE_HOME", ".local/state"),
         now: &SystemTime::now,
         operations: operations.into(),
-        actor_uid: rustix::process::geteuid().as_raw(),
+        actor_uid: uid,
         ask: interactive.then_some(&ask),
         width: tcgetwinsize(io::stdout())
             .ok()
             .map(|size| size.ws_col.into())
             .filter(|columns| *columns > 0),
-        foreign: runtime.and_then(|runtime| {
-            Some(Foreign {
-                runtime,
-                images: &images,
-                uid: rustix::process::geteuid().as_raw(),
-                user_records: xdg("XDG_DATA_HOME", ".local/share")?.join("environments"),
-                system_records: "/var/lib/scud/environments".into(),
-                input_is_terminal: io::stdin().is_terminal(),
-                output_is_terminal: io::stdout().is_terminal(),
-                terminal_type: env::var("TERM").ok().filter(|name| {
-                    let plain = |c: char| c.is_ascii_alphanumeric() || "-+._".contains(c);
-                    !name.is_empty() && name.chars().all(plain)
-                }),
-            })
-        }),
+        foreign,
     };
     match run(
         env::args_os(),
@@ -496,13 +508,22 @@ fn list(
     };
     let now = Timestamp::from((context.now)());
     // Without the journal, a change that Scud made itself looks external.
-    let journal = change::journal(context).entries();
-    let unreadable = journal.as_ref().err().map(store_warning);
-    let operations: Vec<_> = journal
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|entry| entry.receipt.outcome)
-        .collect();
+    let mut unreadable = Vec::new();
+    let mut operations = Vec::new();
+    for records in change::records(context) {
+        match records.journal.entries() {
+            Ok(entries) => operations.extend(
+                entries
+                    .into_iter()
+                    .map(|entry| entry.receipt)
+                    .filter(|receipt| {
+                        receipt.plan.target.environment_id == answer.target.environment_id
+                    })
+                    .filter_map(|receipt| receipt.outcome),
+            ),
+            Err(error) => unreadable.push(store_warning(&error)),
+        }
+    }
     let recorded = recorder.map(|recorder| {
         recorder.and_then(|lock| lock.record(answer.value.clone(), now.clone(), &operations))
     });
@@ -550,11 +571,11 @@ fn effective_settings(
         ScopeArgument::System => Scope::System,
         ScopeArgument::User => Scope::User,
     });
-    let environment = arguments
-        .environment
-        .as_deref()
-        .map(str::parse)
-        .transpose()?;
+    let named = |name: &String| environments::named(name, context.foreign.as_ref()?);
+    let environment = match &arguments.environment {
+        Some(given) => Some(named(given).map_or_else(|| given.parse(), Ok)?),
+        None => None,
+    };
     let mut layers = vec![LayerSettings::read(Layer::System, context.system_settings)?];
     if let Some(path) = &arguments.settings {
         layers.push(LayerSettings::read_required(Layer::User, path)?);

@@ -15,6 +15,7 @@ use environments::random_digits;
 
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
 pub use exec::Job;
+pub use guest::repositories;
 pub use image::{ApprovedImage, ApprovedImages};
 
 pub use session::Session;

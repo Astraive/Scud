@@ -5,10 +5,11 @@ use std::{env, path::PathBuf};
 use clap::Subcommand;
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
-    Cause, Diagnostic, Domain, EffectiveSettings, Envelope, EnvironmentError, EnvironmentName,
-    EnvironmentPayload, EnvironmentState, EnvironmentView, Error, Generation, HostKind, Layer,
-    ObservedRoot, Operation, Owner, Payload, RequestId, Retirement, Retry, RootGeneration,
-    RuntimeReport, Scope, Severity, SourceId, Status, TargetIdentity, Timestamp, Transition,
+    Cause, Diagnostic, Domain, EffectiveSettings, Envelope, EnvironmentError, EnvironmentId,
+    EnvironmentName, EnvironmentPayload, EnvironmentState, EnvironmentView, Error, Generation,
+    HostKind, Layer, ObservedRoot, Operation, Owner, Payload, RequestId, Retirement, Retry,
+    RootGeneration, RuntimeReport, Scope, Severity, SourceId, Status, TargetIdentity, Timestamp,
+    Transition,
 };
 use scud_runtime::{ApprovedImages, Environments, Job, Leftover, Order, Runtime, Streams, prove};
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
@@ -25,12 +26,26 @@ pub struct Foreign<'a> {
     pub user_records: PathBuf,
     /// Only read.
     pub system_records: PathBuf,
+    /// Where the package changes of the user's environments are recorded.
+    pub user_operations: PathBuf,
     /// Whether standard input is a terminal.
     pub input_is_terminal: bool,
     /// Whether standard output is a terminal.
     pub output_is_terminal: bool,
     /// The name of its type, if it is a plain one.
     pub terminal_type: Option<String>,
+}
+
+/// The ID of the user's environment with this name, for package commands.
+pub fn named(name: &str, foreign: &Foreign) -> Option<EnvironmentId> {
+    let owner = Owner::User { uid: foreign.uid };
+    let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
+    let name: EnvironmentName = name.parse().ok()?;
+    // A record that cannot be read is an error of the command that needs it.
+    let mut views = registry.read().ok()?.views().into_iter();
+    views
+        .find(|view| view.name.as_ref() == Some(&name))
+        .map(|view| view.environment.environment_id)
 }
 
 /// `scud exec`
