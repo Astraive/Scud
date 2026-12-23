@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, EnvironmentError, EnvironmentId,
-    IdentifierError, Operation, Origin, PackageSelector, Scope, SelectorError, SettingsError,
-    SourceId, Status, TargetIdentity,
+    HostComponent, IdentifierError, Operation, Origin, PackageSelector, Scope, SelectorError,
+    SettingsError, SourceId, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -62,6 +62,13 @@ pub enum Cause {
     AmbiguousEnvironment(Vec<EnvironmentId>),
     #[error("none of the package lists that were looked through has `{0}`")]
     PackageNotFound(PackageSelector),
+    #[error(
+        "`{package}` is {component}; an environment cannot have it, so install it on the host, without `--env`"
+    )]
+    HostOnly {
+        package: String,
+        component: HostComponent,
+    },
     #[error("more than one package fits: {}; name one of them", .0.join(", "))]
     AmbiguousPackage(Vec<String>),
     #[error("backend `{backend}` does not support `{capability}` for this request")]
@@ -198,6 +205,7 @@ impl Cause {
             Self::PackageNotFound(_) => {
                 ("package-not-found", Domain::Request, Rejected, Retry::Never)
             }
+            Self::HostOnly { .. } => ("host-only", Domain::Capability, Rejected, Retry::Never),
             Self::AmbiguousPackage(_) => {
                 ("package-ambiguous", Domain::Request, Rejected, Retry::Never)
             }
