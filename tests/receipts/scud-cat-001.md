@@ -38,8 +38,8 @@ Every result has the review record of these tickets: `snapshot.revision`, `fetch
 | Ticket | Expected | Observed |
 | --- | --- | --- |
 | INDEX-001 | Another source keeps its generation. | Refreshing one of two sources left every field of the other the same: `each_source_has_a_set_of_its_own`. |
-| INDEX-002 | Repeated records count once, and an incomplete set never becomes current. | One record and one repetition. A truncated list, a record without its fields and a wrong digest left the set of before, and the search kept its two matches. |
-| INDEX-003 | At most two sources at a time, and a timeout is no empty result. | Three sources, one of them sleeping: never more than two `curl` at once. The others worked, `source-timeout` for the slow one, and no warning for the one without a match. |
+| INDEX-002 | Repeated records count once, and an incomplete set never becomes current. | One record and one repetition. A truncated list, a record without its fields and a wrong digest left the set of before, and the search kept its two matches. A set whose list was emptied or deleted on the disk is `unavailable`, and a refresh of the same signed file repaired it: `a_changed_set_on_disk_is_not_believed_and_a_refresh_repairs_it`. |
+| INDEX-003 | At most two sources at a time, and a timeout is no empty result. | Three sources, one of them sleeping: never more than two `curl` at once. The others worked, `source-timeout` for the slow one, and no warning for the one without a match. A first mirror that hangs leaves time for the second. |
 | INDEX-004 | Every filter holds, and no match repeats. | Eight of nine matches in pages of three: the same list as in one piece. An environment that did not answer is not counted as installed. |
 | INDEX-005 | A failure does not reset the age. | Three days later: `fetchedAt` unchanged beside the failed attempt, `retained`. After eight days: `expired`. |
 | INDEX-006 | An offline search starts nothing. | With the repository gone and every program replaced by a counter: two matches with their date, no program started, and contents and dates of all files equal. In the Arch root, the searches ran without a network. |
@@ -52,10 +52,10 @@ Every result has the review record of these tickets: `snapshot.revision`, `fetch
 | --- | --- | --- |
 | SOURCE-001 | An ID has one authority. | Two meanings in one file, in two files, or against an environment stop every command. |
 | SOURCE-002 | The approval names who, what and when, and covers no sibling. | The approved source has user, date and policy. The one beside it was never asked. A no, a look and another revision approved nothing. |
-| SOURCE-003 | A new key ends the old policy. | The old set and approval did not count, metadata by the old key was refused, and the new set names the new revision. The record still has all five events. |
+| SOURCE-003 | A new key ends the old policy. | The old set and approval did not count, metadata by the old key was refused, and the new set names the new revision. The record still has all five events. A date counts only within one authority: an older list is fine for another suite or key, and refused for the same one, also after the repositories changed (`dates_are_compared_within_one_authority`). |
 | SOURCE-004 | Disabling removes nothing. | The packages were the same, each new request was refused with the reason, and the preview listed the packages from that source. In the Arch root it had exactly the names of `pacman -Qqn`. |
 | SOURCE-005 | An equal mirror serves the same set, and one that lags is refused. | The same revision from another address. The older one gave `source-mirror-lags` with both dates. |
-| CAT-003 | The wrong release, an unapproved source and expired metadata are refused, each with its reason. | Eleven cases for Debian's format and six for RPM's |
+| CAT-003 | The wrong release, an unapproved source and expired metadata are refused, each with its reason. | Eleven cases for Debian's format and seven for RPM's, one of them a list without a package for this architecture. Metadata dated a day ahead: `source-metadata-not-yet-valid`. |
 | CAT-003 | Keys do not move between authorities. | pacman did not get Ubuntu's key. A repository signed by a key that pacman trusts was refused for Ubuntu. openSUSE's own copy of its key beside Leap 15.6 has expired and was refused too ([run 51277902404](https://github.com/Astraive/Scud/actions/runs/51277902404)); the test uses the current copy. |
 
 ## Previews

@@ -11,7 +11,7 @@ A source binds an ID to **one authority**: a distribution release, its repositor
 | One ID, one authority. If two settings files, or a file and an environment, give one ID two meanings, every command that uses sources stops with `source-id-reused`. | A package key starts with the source ID. It must never change its meaning silently. |
 | **Nothing is fetched before the user approves the policy.** The policy is everything above, with the SHA-256 of the keyring. Its digest is the revision that an approval names. | Whoever can edit a settings file does not decide what is trusted. |
 | Another key, release or repository is another revision and needs another approval. What was checked under the old one does not count any more. Every earlier decision stays in the record. | A retired key must not prove anything new. |
-| A mirror is not part of the policy. It has to serve metadata of the same release, signed by the same keys, and not older than the set in use. | A mirror that moves is no new authority, and one that lags must not undo an update. |
+| A mirror is not part of the policy. It has to serve metadata of the same release, signed by the same keys, not dated later than now, and not older than the newest that Scud already took from the same release and keys. | A mirror that moves is no new authority, and one that lags must not undo an update. |
 | Keys count for one source. Scud gives exactly that keyring to `gpgv`, and never reads or changes pacman's. | A key that signs for Ubuntu says nothing about Arch, and the other way round. |
 | Approvals and sets belong to one user, below `$XDG_DATA_HOME/scud/sources`. | What one user trusts does not bind root or anybody else. |
 | An approval allows fetching and showing metadata, and choosing from it. | Installing a package always needs the approval of its own plan. |
@@ -28,8 +28,8 @@ pacman's own versions are still compared by its `vercmp`. **Versions of two syst
 ## What a set is
 
 - **It is complete or it is not used.** Every list is compared with the size and SHA-256 or SHA-512 that the signed file names, and every record has to have a name, version, architecture and digest. A repeated record counts once. Two files with one identity refuse the whole set.
-- **One set for each source.** A new one takes the place of the old one in one step. A failed attempt changes nothing but the record of attempts.
-- **Two sources at a time, each with its own time limit.** A slow one does not hold up or damage another, and a timeout is reported as one, not as an empty result.
+- **One set for each source.** A new one takes the place of the old one in one step. A failed attempt changes nothing but the record of attempts. A set whose files were changed on the disk counts as none, and the next refresh replaces it.
+- **Two sources at a time, each with its own time limit.** The mirrors of a source share it, so one that hangs leaves time for the next. A slow one does not hold up or damage another, and a timeout is reported as one, not as an empty result.
 - **Its age is always shown.** `fetched`, `retained` (a later attempt failed), `expired` (over `max_age_days`, or over the end that the metadata states) or `unavailable`. A failed attempt never makes metadata look newer.
 - **Looking something up starts no program and opens no connection.** If a source has no current set, no match is `insufficient-evidence`, not an absent package.
 
@@ -70,4 +70,6 @@ No environment can install such a package yet, so step 1 and 3 end in an **incom
 - Only lists compressed with gzip are read. Debian, Ubuntu and openSUSE Leap have them.
 - Security updates of Ubuntu and Debian are suites of their own (`noble-updates`, `noble-security`), so each is a source of its own.
 - Repositories with a password are not supported, and an address with one is refused.
+- **The age is that of the fetch.** A mirror that serves the same old signed file for years stays `fetched`, and the first fetch accepts any old release with a valid signature, because Ubuntu and openSUSE state no end date. `publishedAt` shows how old it is.
+- **Nothing that is signed names the repository of an `rpm` source.** A mirror can serve another repository of the same distribution, signed by the same keys, and its packages then have the configured repository's name. Scud only refuses a list without a package for this architecture.
 - `expired` depends on this machine's clock.

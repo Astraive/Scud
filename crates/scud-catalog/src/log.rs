@@ -4,13 +4,14 @@
 //! mirror has changed. What counts now follows from reading them in order.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, DirBuilder, File},
     io::{self, ErrorKind, Seek, SeekFrom, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
-use scud_core::{Attempt, Snapshot, SourceApproval, Timestamp};
+use scud_core::{Attempt, Digest, Snapshot, SourceApproval, SourcePolicy, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub const FILE: &str = "log.jsonl";
@@ -47,6 +48,27 @@ pub struct State {
     pub disabled: bool,
     pub fetched: Option<(Timestamp, Snapshot)>,
     pub last_attempt: Option<Attempt>,
+    /// Every policy that was ever approved, by its revision.
+    policies: BTreeMap<Digest, SourcePolicy>,
+    /// The policy and the publication of every set that was ever in use.
+    published: Vec<(Digest, Timestamp)>,
+}
+
+impl State {
+    /// When the newest metadata was published that Scud ever took from the authority that is
+    /// approved now. Another suite or key says nothing about it.
+    pub fn newest(&self) -> Option<&Timestamp> {
+        let policy = &self.approval.as_ref()?.policy;
+        let same = |revision| {
+            let earlier = self.policies.get(revision);
+            earlier.is_some_and(|earlier| earlier.same_authority(policy))
+        };
+        let published = self.published.iter();
+        published
+            .filter(|(revision, _)| same(revision))
+            .map(|(_, at)| at)
+            .max()
+    }
 }
 
 /// The directory of one source. It exists once there is something to record.
@@ -98,6 +120,8 @@ impl SourceLog {
         for event in self.events()? {
             match event {
                 Event::Approved(approval) => {
+                    let policy = &approval.policy;
+                    state.policies.insert(policy.revision(), policy.clone());
                     state.approval = Some(approval);
                     state.disabled = false;
                 }
@@ -108,6 +132,9 @@ impl SourceLog {
                         at: at.clone(),
                         failure: None,
                     });
+                    let published = snapshot.published_at.clone();
+                    let policy = snapshot.policy_revision.clone();
+                    state.published.push((policy, published));
                     state.fetched = Some((at, snapshot));
                 }
                 Event::Failed(attempt) => state.last_attempt = Some(attempt),
@@ -164,7 +191,7 @@ impl SourceLog {
 
     pub fn snapshot(&self, snapshot: &Snapshot) -> PathBuf {
         // The same metadata under another policy was checked again, and is another set.
-        let name = |digest: &scud_core::Digest| digest.as_str()[..16].to_owned();
+        let name = |digest: &Digest| digest.as_str()[..16].to_owned();
         self.directory.join(format!(
             "set-{}-{}",
             name(&snapshot.revision),

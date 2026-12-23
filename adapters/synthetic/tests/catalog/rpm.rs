@@ -199,7 +199,13 @@ fn an_rpm_list_counts_only_with_a_signature_and_its_own_distribution() {
     assert_eq!(refresh(), None);
     let digest = Digest::of("0").to_string();
     let damaged = packages[0].replace(&Digest::of("jq 0 1.7.1 x86_64").to_string(), &digest[1..]);
-    let cases: [(&str, &dyn Fn()); 6] = [
+    let cases: [(&str, &dyn Fn()); 7] = [
+        ("source-wrong-release", &|| {
+            // A repository for other machines, which has something for every machine too.
+            let others = [("jq", "aarch64"), ("jq-doc", "noarch"), ("jq", "src")];
+            let others = others.map(|(name, arch)| package(name, 0, "1.7.1-2", arch));
+            publish(&mirror, &key, CPE, &others);
+        }),
         ("source-unavailable", &|| {
             fs::remove_file(data.join("repomd.xml.asc")).unwrap()
         }),

@@ -710,22 +710,102 @@ fn only_complete_and_current_metadata_of_the_right_release_replaces_a_set() {
     assert_eq!(left.count(), 1);
 }
 
+/// The same signed file is still published, so only another copy of it can repair the set.
 #[test]
-fn a_changed_set_on_disk_is_not_believed() {
+fn a_changed_set_on_disk_is_not_believed_and_a_refresh_repairs_it() {
     let (shell, _key) = Shell::with_source("ubuntu-24.04", &noble());
-    let sources = shell.settings("data/sources/ubuntu-24.04");
-    let set = fs::read_dir(&sources)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.is_dir())
-        .unwrap();
-    fs::write(set.join("list-0.gz"), "").unwrap();
-    let result = shell.json("search ubuntu-24.04:jq");
-    assert_eq!(result["payload"]["candidates"], json!([]));
-    assert_eq!(
-        codes(&result),
-        ["source-metadata-incomplete", "insufficient-evidence"]
+    let set = || {
+        let entries = fs::read_dir(shell.settings("data/sources/ubuntu-24.04")).unwrap();
+        let mut paths = entries.map(|entry| entry.unwrap().path());
+        paths.find(|path| path.is_dir()).unwrap()
+    };
+    let damages: [(&str, &dyn Fn()); 3] = [
+        ("source-metadata-incomplete", &|| {
+            fs::write(set().join("list-0.gz"), "").unwrap()
+        }),
+        ("source-record-unusable", &|| {
+            fs::remove_file(set().join("list-0.gz")).unwrap()
+        }),
+        ("source-record-unusable", &|| {
+            fs::remove_dir_all(set()).unwrap()
+        }),
+    ];
+    for (code, damage) in damages {
+        damage();
+        assert_eq!(shell.source("ubuntu-24.04")["freshness"], "unavailable");
+        let listed = shell.run("sources list").stdout;
+        assert!(listed.contains("changed on the disk"), "{listed}");
+        let result = shell.json("search ubuntu-24.04:jq");
+        assert_eq!(result["payload"]["candidates"], json!([]));
+        assert_eq!(codes(&result), [code, "insufficient-evidence"]);
+
+        let refreshed = shell.json("sources refresh --source ubuntu-24.04");
+        assert_eq!(refreshed["status"], "success", "{refreshed}");
+        assert_eq!(shell.source("ubuntu-24.04")["freshness"], "fetched");
+        assert_eq!(shell.found("search ubuntu-24.04:jq").len(), 2);
+    }
+}
+
+/// An older list is refused only if the same keys signed a newer one for the same suite.
+#[test]
+fn dates_are_compared_within_one_authority() {
+    let updates = Published {
+        suite: "noble-updates",
+        date: 200,
+        ..noble()
+    };
+    let (shell, key) = Shell::with_source("vendor", &updates);
+    let mirror = shell.mirror("vendor");
+    let refresh = |published: &Published, key: &Key| {
+        published.publish(&mirror, key);
+        shell.configure(&[table("vendor", published, &[&mirror], key)]);
+        shell.approve("vendor");
+        let result = shell.json("sources refresh --source vendor");
+        codes(&result).first().map(|code| (*code).to_owned())
+    };
+    let lags = Some("source-mirror-lags".to_owned());
+    assert_eq!(refresh(&noble(), &key), None, "another suite");
+    // Neither the suite between nor other repositories make the older list newer.
+    let mut older = updates.clone();
+    older.date = 150;
+    assert_eq!(refresh(&older, &key), lags);
+    older.pages.push(("universe", package("yq", "3-1", "")));
+    assert_eq!(refresh(&older, &key), lags);
+    assert_eq!(refresh(&older, &Key::new()), None, "another key");
+}
+
+/// Otherwise no real list could ever take its place.
+#[test]
+fn metadata_from_the_future_is_refused() {
+    let (mut shell, key) = Shell::with_source("vendor", &noble());
+    let mut ahead = noble();
+    ahead.date = (shell.now - EPOCH) / DAY + 1;
+    ahead.publish(&shell.mirror("vendor"), &key);
+    let refused = shell.json("sources refresh --source vendor");
+    assert_eq!(codes(&refused), ["source-metadata-not-yet-valid"]);
+    // Clocks may differ by a few minutes.
+    shell.now = EPOCH + ahead.date * DAY - 200;
+    let refreshed = shell.json("sources refresh --source vendor");
+    assert_eq!(refreshed["status"], "success", "{refreshed}");
+}
+
+#[test]
+fn a_mirror_that_hangs_leaves_time_for_the_next_one() {
+    let (mut shell, key) = (Shell::new(), Key::new());
+    noble().publish(&shell.mirror("second"), &key);
+    let mirrors = [&*shell.mirror("hangs"), &shell.mirror("second")];
+    shell.configure(&[table("vendor", &noble(), &mirrors, &key) + "timeout_seconds = 4\n"]);
+    shell.approve("vendor");
+    shell.wrap_curl("case $address in */hangs/*) exec sleep 60 ;; esac");
+    let ran = shell.run("sources refresh --source vendor");
+    assert_eq!(ran.status, Status::Success, "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("hangs: the source did not answer in its time"),
+        "{}",
+        ran.stderr
     );
+    assert_eq!(shell.found("search vendor:jq").len(), 2);
 }
 
 #[test]

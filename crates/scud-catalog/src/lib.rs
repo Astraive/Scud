@@ -39,6 +39,9 @@ use record::{Checksum, NamedFile, Record};
 /// How many sources are fetched at the same time.
 const WORKERS: usize = 2;
 
+/// How far ahead of this machine's clock a release may be dated. Clocks differ a little.
+const CLOCK_TOLERANCE: Duration = Duration::from_secs(300);
+
 /// More than any distribution has in one list, and less than would fill the memory.
 const LARGEST_LIST: u64 = 1 << 30;
 
@@ -136,9 +139,21 @@ impl<'a> Catalog<'a> {
         let log = log_of(self.directory, id);
         let read = || {
             let _lock = log.read_lock()?;
-            log.state()
+            Ok(self.checked(source, &log, log.state()?))
         };
-        Some(read().map_err(local).map(|state| self.judge(source, state)))
+        Some(read().map_err(local))
+    }
+
+    /// Like `judge`, and a set whose files are not the ones that were checked is none. The
+    /// caller holds a lock.
+    fn checked(&self, source: &SourceDescriptor, log: &SourceLog, state: State) -> SourceReport {
+        let mut report = self.judge(source, state);
+        if let Some(snapshot) = &report.snapshot
+            && !is_intact(&log.snapshot(snapshot), snapshot)
+        {
+            report.freshness = Some(Freshness::Unavailable);
+        }
+        report
     }
 
     /// Everything that `state` means under the policy and time of now.
@@ -279,7 +294,6 @@ impl<'a> Catalog<'a> {
         now: SystemTime,
     ) -> Result<Refreshed, SourceFailure> {
         let log = log_of(directory, &source.id);
-        let judge = |state| self.judge(source, state);
         let refused = |report, failure| {
             Ok(Refreshed {
                 report,
@@ -287,10 +301,13 @@ impl<'a> Catalog<'a> {
                 remarks: Vec::new(),
             })
         };
-        let report = {
+        let current = || {
             let _lock = log.read_lock().map_err(local)?;
-            judge(log.state().map_err(local)?)
+            let state = log.state().map_err(local)?;
+            let newest = state.newest().cloned();
+            Ok((self.checked(source, &log, state), newest))
         };
+        let (report, _) = current()?;
         // Nobody asks an address that the user has not approved.
         if let (Some(failure), true) = (refusal(&report), report.trust != Trust::Approved) {
             return refused(report, failure);
@@ -299,6 +316,11 @@ impl<'a> Catalog<'a> {
             let busy = "another Scud process is fetching this source".to_owned();
             return refused(report, failure(SourceProblem::Busy, busy));
         };
+        // Another process may have changed something before this one had the lock.
+        let (report, newest) = current()?;
+        if let (Some(failure), true) = (refusal(&report), report.trust != Trust::Approved) {
+            return refused(report, failure);
+        }
         let tools = Tools {
             directory: programs,
             deadline: Instant::now() + Duration::from_secs(source.timeout_seconds.into()),
@@ -306,14 +328,25 @@ impl<'a> Catalog<'a> {
         let mut remarks = Vec::new();
         let mut first = None;
         let mut fetched = None;
-        for mirror in &source.mirrors {
+        for (mirror, left) in source.mirrors.iter().zip((1..=source.mirrors.len()).rev()) {
+            // One that hangs takes its own share of the time, and not that of the next ones.
+            let share = tools.left() / u32::try_from(left).unwrap_or(u32::MAX);
+            let tools = tools.until(Instant::now() + share);
             // Left behind only by a crash, and then the next refresh removes it.
             let staging = tempfile::Builder::new()
                 .prefix("set-new-")
                 .permissions(Permissions::from_mode(0o700))
                 .tempdir_in(&log.directory)
                 .map_err(local)?;
-            match fetch_set(source, mirror, &report, &tools, staging.path(), now) {
+            match fetch_set(
+                source,
+                mirror,
+                &report,
+                newest.as_ref(),
+                &tools,
+                staging.path(),
+                now,
+            ) {
                 Ok(snapshot) => {
                     fetched = Some((staging, snapshot));
                     break;
@@ -330,8 +363,11 @@ impl<'a> Catalog<'a> {
         let failure = match fetched {
             Some((staging, snapshot)) => {
                 let set = log.snapshot(&snapshot);
-                // The same metadata as before stays the same set.
-                if !set.exists() {
+                // The same metadata as before stays the same set, unless its files were damaged.
+                if !is_intact(&set, &snapshot) {
+                    if set.exists() {
+                        fs::remove_dir_all(&set).map_err(local)?;
+                    }
                     fs::rename(staging.keep(), &set).map_err(local)?;
                 }
                 log.add(&Event::Fetched { at, snapshot }).map_err(local)?;
@@ -351,7 +387,7 @@ impl<'a> Catalog<'a> {
             }
         };
         Ok(Refreshed {
-            report: judge(log.state().map_err(local)?),
+            report: self.checked(source, &log, log.state().map_err(local)?),
             failure,
             remarks,
         })
@@ -559,6 +595,7 @@ fn fetch_set(
     source: &SourceDescriptor,
     mirror: &str,
     known: &SourceReport,
+    newest: Option<&Timestamp>,
     tools: &Tools,
     staging: &Path,
     now: SystemTime,
@@ -573,7 +610,18 @@ fn fetch_set(
     }
 
     let release = fetch_release(source, mirror, tools, &keyring, staging)?;
+    // Nothing could ever take the place of metadata from the future.
+    let soon = Timestamp::from(now + CLOCK_TOLERANCE);
     let now = Timestamp::from(now);
+    if release.published_at > soon {
+        return Err(failure(
+            SourceProblem::NotYetValid,
+            format!(
+                "the metadata is dated {}, and this machine's clock says {now}",
+                release.published_at
+            ),
+        ));
+    }
     if let Some(end) = release.valid_until.as_ref().filter(|end| **end < now) {
         return Err(failure(
             SourceProblem::Expired,
@@ -584,14 +632,14 @@ fn fetch_set(
         ));
     }
     // An older list with a valid signature could bring back a package with a known weakness.
-    if let Some(known) = &known.snapshot
-        && release.published_at < known.published_at
+    if let Some(newest) = newest
+        && release.published_at < *newest
     {
         return Err(failure(
             SourceProblem::MirrorLags,
             format!(
-                "it has the metadata of {}, and the set in use is of {}",
-                release.published_at, known.published_at
+                "it has the metadata of {}, and Scud already had that of {newest}",
+                release.published_at
             ),
         ));
     }
@@ -616,7 +664,11 @@ fn fetch_set(
                 ),
             ));
         }
-        for record in records(&unpack(&path)?, source, None) {
+        let text = unpack(&path)?;
+        if source.ecosystem == Ecosystem::Rpm {
+            rpm::check_architecture(&text, source)?;
+        }
+        for record in records(&text, source, None) {
             let record = record?;
             let digest = record.checksum;
             let key = [
@@ -707,6 +759,14 @@ fn find(
         found.append(&mut matches);
     }
     Ok(found)
+}
+
+/// Whether the lists of a set are the ones that were checked.
+fn is_intact(directory: &Path, snapshot: &Snapshot) -> bool {
+    snapshot.pages.iter().all(|page| {
+        let found = Digest::of_file(&directory.join(&page.file_name));
+        found.is_ok_and(|found| found == page.sha256)
+    })
 }
 
 fn keyring_digest(source: &SourceDescriptor) -> io::Result<Digest> {
