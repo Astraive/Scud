@@ -19,6 +19,11 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud history [<operation>]` | The recorded operations. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
 | `scud exec <environment> -- <program>` | Runs a [program in an environment](#programs-in-an-environment). |
+| `scud why <package>` | Who asked for an installed package, and [what else keeps it](#who-asked-for-a-package). |
+| `scud release <package> --for <requester>` | Takes one request back. The package stays. |
+| `scud export <package>` | A [command or desktop entry](#commands-and-desktop-entries-of-the-host) of the host for a program of an environment. |
+| `scud exports [<name>]` | The exports, and what is wrong with each. |
+| `scud unexport <name>` | Removes an export. The package stays. |
 | `scud env <command>` | [Environments of other distributions](#environments-of-other-distributions). |
 | `scud settings` | The settings in effect and where each one comes from. |
 | `scud --version` | The version and source revision. It needs no settings or package database. |
@@ -198,6 +203,32 @@ An environment is a root of another distribution in a container of the user. Scu
 - `scud update` never removes a package. It says what it leaves alone.
 - After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a`, or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
 
+### Who asked for a package
+
+A package manager knows only whether somebody asked for a package. Scud also keeps **who**, once for each requester, package and environment, in `intents.json` beside the operations. [The reasons](../decisions/scud-exp-001.md) have their own page.
+
+- `scud install` records a request of `manual`. `--for profile:<name>` or `--for project:<name>` records that one instead. Asking again is still one request. Asking for a package that is there already changes only the record.
+- `scud why <package>` shows the requests, the operation that installed the package, everything installed that needs it, nearest first, and its exports. A requester is always an exact name: Scud never guesses that a package belongs to a profile. If the package manager cannot say what needs it, the answer is `null` and not an empty list.
+- `scud release <package> --for <requester>` takes back one request and shows what still keeps the package. It never removes anything, also when nothing is left. `--dry-run` only shows it.
+- `scud remove <package>` ends every request for the packages in its plan, and lists them first. With `--for <requester>` the plan is blocked as long as somebody else asks for the package.
+- A package that was removed without Scud keeps its requests, which show since when it is missing. Nothing installs it again by itself. One that was installed without Scud has no request, and Scud does not give it up.
+- The plan of a removal also names the exports that go with it and the data that stays: configuration files, whose deletion would be another decision, and `/home`, for which nobody recorded an owner and which Scud therefore never offers to delete.
+
+### Commands and desktop entries of the host
+
+`scud export jq --env work` writes `~/.local/bin/jq-ubuntu-24.04`, which starts exactly that program of exactly that environment. Nothing is exported by itself. [How this works](../decisions/scud-exp-001.md) has its own page.
+
+- **Which program.** The package has to be installed. If it has several commands, the one with its own name is meant, or name one with `--entry`. A package without a command is `no-entry-point`. `--dry-run` shows the result and writes nothing.
+- **Names.** The name says where the program is from. `--as <name>` gives another one, and one name has one program: a second request for it is refused. A file that Scud did not write is never replaced. A name that hides a command which your shell finds now needs `--override`. This holds for that user only, and `scud unexport` brings the other command back.
+- **Starting.** The file calls `scud launch` with its ID and all arguments as they are, and [the rules for programs](#programs-in-an-environment) hold, with a terminal if you have one. The program starts in `/home` of the environment and sees no file of the host. Scud looks up the record each time. If the environment, the package or the program is gone, or the environment needs repair, nothing starts, the message says why, and the exit code is 125. Another program of the same name is never taken instead.
+- **After changes.** An update or a rebuild keeps the export as long as the package has that program. `scud remove` and `scud env remove` retire the exports they affect. A failed removal keeps them.
+- **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed stays as it is, here and when its export is retired.
+- **Together with an installation.** `scud install <package> --export` (and `--as <name>`) exports afterwards. If the name is not free, the package stays, the export waits as `pending` and the result is `partial`. `scud export <package> --as <other name>` finishes it without another installation.
+- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but the program sees no file of this machine, so an editor finds an empty file.
+- **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since.
+
+The files belong to you: `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_DATA_HOME/icons/hicolor`. The record is `$XDG_DATA_HOME/scud/exports`.
+
 ## Settings
 
 Scud reads `/etc/scud/settings.toml`, then `$XDG_CONFIG_HOME/scud/settings.toml` (`~/.config` by default). Flags come last. A missing file is fine. A file that is unreadable, has an unknown key or uses another schema version stops the command.
@@ -220,7 +251,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | Code | Meaning |
 | --- | --- |
 | `invalid-arguments` | Unknown command or flag, or a missing or wrong value. |
-| `invalid-identifier` | `--env` is neither a name nor an ID. |
+| `invalid-identifier` | `--env` is neither a name nor an ID, `--for` is no requester, or `--as` cannot be a file name. |
 | `invalid-selector` | The package is malformed. |
 | `settings-unreadable` | A settings file cannot be read. |
 | `settings-invalid` | A settings file is malformed or has an unknown key. |
@@ -274,6 +305,19 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
 | `cleanup-failed` | Warning: the unfinished root of another environment could not be removed yet. |
 | `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
+| `package-not-installed` | The environment does not have the package, so nothing can keep or export it. |
+| `intent-unknown` | This requester did not ask for the package there. |
+| `export-unknown` | There is no such export. |
+| `export-name-taken` | The name belongs to another export. The message names it. |
+| `export-file-exists` | There is a file with this name that Scud did not write. |
+| `export-would-shadow` | Your shell finds another command with this name. `--override` hides it. |
+| `export-pending` | The package is installed, and its export waits for a free name or another choice. |
+| `export-disabled` | The program of the export is not there any more. Nothing was started. |
+| `export-not-on-path` | Warning: your shell does not look for commands where the export is. |
+| `export-files-unusable` | The record or a file of an export cannot be read or written. |
+| `no-entry-point` | The package has no such command or desktop file. |
+| `entry-point-ambiguous` | The package has several. The message names them for `--entry`. |
+| `desktop-entry-unsupported` | The desktop file needs something that Scud cannot give, such as your screen. The message says what. |
 | `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
@@ -305,4 +349,4 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | 6 | `partial` | Some changes were made and some were not. Reconcile before retrying. |
 | 7 | `failed` | The backend was unavailable, failed or reported a state Scud does not know. |
 
-`scud exec` and `scud env enter` have the [exit code of the program](#programs-in-an-environment) instead. Any other code means that the outcome is not known. `scud env create` and `scud env rebuild` end with 3 when an earlier command had carried out the same request.
+`scud exec`, `scud env enter` and exported programs have the [exit code of the program](#programs-in-an-environment) instead. Any other code means that the outcome is not known. `scud env create` and `scud env rebuild` end with 3 when an earlier command had carried out the same request.
