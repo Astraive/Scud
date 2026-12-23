@@ -161,7 +161,7 @@ def interruption(work):
     plan = work.plan("install vim-enhanced")
     print(f"     {len(plan['actions'])} packages")
     # RPM holds this lock from its first script to its last one.
-    locked = "grep -q \\" WRITE .*:$(stat -c %i /usr/lib/sysimage/rpm/.rpm.lock) \\" /proc/locks"
+    locked = 'grep -q " WRITE .*:$(stat -c %i /usr/lib/sysimage/rpm/.rpm.lock) " /proc/locks'
     running = f"podman exec {work.root} sh -c '{locked}' 2> /dev/null"
     work.lab.user(f"scud install vim-enhanced --env fedora --plan {plan['id']} > /dev/null 2>&1 & builder=$!; until {running} "
                   f"|| ! kill -0 $builder; do :; done; kill -KILL $builder; podman kill {work.root}")
