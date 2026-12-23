@@ -92,7 +92,9 @@ def check_exports(lab, native):
     for name in ("work", "play"):
         lab.scud(f"remove {name} --yes")
     expect(host.exports() == [], "an environment takes its exports along")
-    left = lab.text("find ~/.local/bin ~/.local/share/applications ~/.local/share/icons -type f 2> /dev/null; true")
+    # Relative, because the home directory may have `scud` in its own name.
+    left = lab.text("cd ~/.local && find bin share/applications share/icons -type f 2> /dev/null; true")
+    print("     left: " + " ".join(left.split()))
     expect("scud" not in left and JQ not in left, "and none of their files is left")
     lab.text("rm -r ~/.local/share/scud/exports ~/.local/share/scud/intents.json")
     clean(lab)
