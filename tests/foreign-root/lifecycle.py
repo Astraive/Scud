@@ -322,7 +322,9 @@ def shares(lab):
     expect(inside("echo x > /projects/data/x").returncode != 0 and inside("ls /projects/data").returncode == 0,
            "what is only to be read cannot be written")
     seen = inside(f"ls -A /projects; ls -A /home; cat {home}/.scud-keys/key {home}/scud-lab/app/note").stdout.split()
-    expect(seen == ["app", "data"], "nothing else of the user is there")
+    print(f"     {seen}")
+    # Ubuntu's image has a user `ubuntu`, and so a home of that name.
+    expect(set(seen) == {"app", "data", "ubuntu"}, "nothing else of the user is there")
     mounts = lab.text(f"podman inspect --format '{{{{range .Mounts}}}}{{{{.Type}}}} {{{{.Destination}}}} {{{{.RW}}}};{{{{end}}}}' {root}")
     expect(sorted(mounts.strip(";").split(";")) == ["bind /projects/app true", "bind /projects/data false", "volume /home true"],
            "Podman says the same")
