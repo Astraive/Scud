@@ -291,6 +291,7 @@ pub fn main(
         base("HOME", "").as_deref(),
         data.as_deref(),
         base("XDG_CONFIG_HOME", ".config").as_deref(),
+        env::var_os("XDG_DATA_DIRS"),
         env::var_os("PATH"),
         records.as_deref(),
     );

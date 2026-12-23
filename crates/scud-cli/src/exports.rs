@@ -4,11 +4,11 @@
 use std::{ffi::OsString, path::Path};
 
 use scud_core::{
-    Cause, ChangeRequest, DefaultHandler, Diagnostic, Domain, EffectiveSettings, EntryPoints,
-    Envelope, EnvironmentError, EnvironmentRecord, Error, Export, ExportChange, ExportEffect,
-    ExportError, ExportKind, ExportState, Finding, FindingCode, HandlerChange, HandlerChoice,
-    InspectedExport, InstalledPackage, Operation, OutcomeState, Owner, PackageSelector, Payload,
-    Provider, Receipt, Retry, Router, Severity, Status, TargetIdentity, Timestamp,
+    Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, EntryPoints, Envelope,
+    EnvironmentError, EnvironmentRecord, Error, Export, ExportChange, ExportEffect, ExportError,
+    ExportKind, ExportState, Finding, FindingCode, HandlerChange, HandlerChoice, InspectedExport,
+    InstalledPackage, Operation, OutcomeState, Owner, PackageSelector, Payload, Provider, Receipt,
+    Retry, Router, Severity, Status, TargetIdentity, Timestamp,
 };
 use scud_exports::{DesktopFile, Draft, Exports, Icon, command_name, desktop_name};
 use scud_runtime::{Ended, Environments, Job, Streams};
@@ -81,7 +81,12 @@ pub struct Wish<'a> {
 /// The name of a command or desktop entry that somebody chose.
 fn checked(name: &str) -> Result<String, ExportError> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
-    let is_name = !name.is_empty()
+    // Every command takes a name or an ID, so no name may look like one.
+    let is_id = name.strip_prefix("exp-").is_some_and(|digits| {
+        digits.len() == 32 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    });
+    let is_name = !is_id
+        && !name.is_empty()
         && name.len() <= 100
         && !name.starts_with(['-', '.'])
         && name.chars().all(plain);
@@ -379,40 +384,50 @@ fn waits_for(envelope: &mut Envelope, reason: String) {
 }
 
 /// Brings the exports of an environment up to date after a change of its packages: those of a
-/// package that was removed are retired, and all others are looked at again.
+/// package that was removed are retired, and all others are looked at again. A problem with one
+/// does not keep the others from that.
 pub fn settle(
     receipt: &Receipt,
     installed: &[InstalledPackage],
     router: &Router,
     context: &Context,
     progress: Progress,
-) -> Result<Vec<ExportChange>, Cause> {
+) -> (Vec<ExportChange>, Vec<Cause>) {
     let state = receipt.outcome.as_ref().map(|outcome| outcome.state);
     let target = &receipt.plan.target;
     if state != Some(OutcomeState::Succeeded) {
-        return Ok(Vec::new());
+        return (Vec::new(), Vec::new());
     }
-    let mut changes = Vec::new();
-    let own = all(context)?.into_iter().filter(|export| {
+    let known = match all(context) {
+        Ok(known) => known.into_iter(),
+        Err(cause) => return (Vec::new(), vec![cause]),
+    };
+    let own = known.filter(|export| {
         export.provider.environment_id == target.environment_id
             && export.state != ExportState::Pending
     });
-    for export in own {
+    let mut settle_one = |export: &Export| -> Result<Option<ExportChange>, Cause> {
         let gone = !installed
             .iter()
             .any(|package| package.name == export.provider.package);
         let exports = exports(context)?;
         if gone && receipt.plan.change == ChangeRequest::Remove {
-            changes.push(exports.retire(export.id.as_str())?);
-            continue;
+            return Ok(Some(exports.retire(export.id.as_str())?));
         }
-        let provider = provider_now(&export, target, installed, router, progress);
+        let provider = provider_now(export, target, installed, router, progress);
         let provider = provider.map_err(|error| *error.cause)?;
         let now = Timestamp::from((context.now)());
         let rebound = exports.rebind(&export.id, provider, now)?;
-        changes.extend(rebound.filter(|change| change.effect != ExportEffect::Unchanged));
+        Ok(rebound.filter(|change| change.effect != ExportEffect::Unchanged))
+    };
+    let (mut changes, mut problems) = (Vec::new(), Vec::new());
+    for export in own {
+        match settle_one(&export) {
+            Ok(change) => changes.extend(change),
+            Err(cause) => problems.push(cause),
+        }
     }
-    Ok(changes)
+    (changes, problems)
 }
 
 /// What the provider of an export is now, or why it is not there. Only the same program of the
@@ -526,18 +541,21 @@ fn choose_handler(
         return Err(ExportError::Unknown(name.to_owned()).into());
     }
     let current = exports.handler(mime_type)?;
+    let proposed = format!("{}.desktop", export.name);
+    let is_so = current
+        .as_ref()
+        .is_some_and(|(entry, _)| *entry == proposed);
     let mut change = Box::new(HandlerChange {
         mime_type: mime_type.to_owned(),
         current: current.map(|(entry, set_in)| HandlerChoice { entry, set_in }),
-        proposed: format!("{}.desktop", export.name),
+        proposed,
         applied: false,
     });
-    let is_so = |one: &DefaultHandler| one.mime_type == mime_type;
     let done = |status, handler| Envelope {
         status,
         ..Envelope::success(operation, None, Payload::Handler { handler })
     };
-    if export.defaults.iter().any(is_so) {
+    if is_so {
         return Ok(done(Status::Unchanged, change));
     }
     if !yes {
@@ -667,19 +685,26 @@ pub fn launch(
     start().map_err(|cause: Cause| Error::new(cause, Some(Operation::Launch)))
 }
 
-/// Where the exports of this user belong. `None` without a home directory.
+/// Where the exports of this user belong. `None` without a home directory. `system` is the value
+/// of `XDG_DATA_DIRS`.
 pub fn places(
     home: Option<&Path>,
     data: Option<&Path>,
     config: Option<&Path>,
+    system: Option<OsString>,
     search: Option<OsString>,
     records: Option<&Path>,
 ) -> Option<scud_exports::Places> {
     let (data, config) = (data?, config?);
     let search = search.unwrap_or_default();
+    let system = system.filter(|value| !value.is_empty());
+    let system = system.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    // As for the other variables of that specification, a relative path does not count.
+    let system = std::env::split_paths(&system).filter(|path| path.is_absolute());
     Some(scud_exports::Places {
         commands: home?.join(".local/bin"),
         applications: data.join("applications"),
+        system_applications: system.map(|path| path.join("applications")).collect(),
         icons: data.join("icons"),
         handlers: config.join("mimeapps.list"),
         system_handlers: vec![

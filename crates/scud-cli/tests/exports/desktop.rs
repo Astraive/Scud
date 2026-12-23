@@ -250,3 +250,168 @@ fn an_export_can_be_made_again() {
     assert_eq!(code(&shell.ask(line)), "export-file-exists");
     assert_eq!(fs::read_to_string(&entry).unwrap(), "my own");
 }
+
+/// If the new files cannot be written, everything is as before.
+#[test]
+fn an_export_that_cannot_be_made_again_keeps_its_files() {
+    let shell = shell();
+    let before = export(&shell, "work");
+    let name = before["name"].as_str().unwrap();
+    let old = files(&shell);
+    let changed = ENTRY.replace("Name=Viewer", "Name=Better");
+    shell.world().offer("viewer", viewer(changed, Some(png(2))));
+    *shell.world().version.write().unwrap() = "2.0-1".to_owned();
+    shell.change("update --env work");
+    // The entry is written first. The icon has no place for its copy.
+    let digest = scud_core::Digest::of(png(2));
+    let obstacle = shell
+        .places()
+        .records
+        .join("files")
+        .join(digest.to_string());
+    fs::create_dir(&obstacle).unwrap();
+    for environment in ["work", "play"] {
+        let line = format!("export viewer --desktop --env {environment}");
+        assert_eq!(code(&shell.ask(&line)), "export-files-unusable");
+        assert_eq!(files(&shell), old);
+    }
+    let known = shell.ask("exports");
+    let known = known["payload"]["exports"].as_array().unwrap();
+    assert_eq!((known.len(), &known[0]["files"]), (1, &before["files"]));
+    assert_eq!(findings(&shell, name), []);
+    // There still is a copy of each file.
+    fs::remove_file(before["files"][0]["path"].as_str().unwrap()).unwrap();
+    shell.ask(&format!("exports {name} --repair"));
+    assert_eq!(files(&shell), old);
+    fs::remove_dir(&obstacle).unwrap();
+    let made = shell.ask("export viewer --desktop --env work");
+    assert_eq!(made["payload"]["change"]["effect"], "updated");
+}
+
+#[test]
+fn an_entry_of_the_system_keeps_its_id() {
+    let shell = shell();
+    let places = shell.places();
+    let [local, system] = &places.system_applications[..] else {
+        panic!("two directories");
+    };
+    for file in [
+        local.join("libreoffice-calc.desktop"),
+        system.join("kde/games/chess.desktop"),
+        places.applications.join("wine/notes-old.desktop"),
+    ] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "not Scud's").unwrap();
+    }
+    let before = files(&shell);
+    for name in ["libreoffice-calc", "kde-games-chess", "wine-notes-old"] {
+        for decided in ["", " --override", " --dry-run"] {
+            let line = format!("export viewer --desktop --env work --as {name}{decided}");
+            let refused = shell.ask(&line);
+            assert_eq!(code(&refused), "export-would-shadow", "{line}");
+        }
+    }
+    assert_eq!(files(&shell), before);
+    assert_eq!(shell.ask("exports")["payload"]["exports"], json!([]));
+    // Parts of an ID are no ID, and a command has no such names.
+    for line in [
+        "export viewer --desktop --env work --as games-chess",
+        "export viewer --env work --as libreoffice-calc",
+    ] {
+        assert_eq!(shell.ask(line)["status"], "success", "{line}");
+    }
+    assert_eq!(
+        shell.ask("export viewer --desktop --env work --as games-chess")["status"],
+        "unchanged"
+    );
+}
+
+#[test]
+fn a_default_can_change_between_two_entries() {
+    let shell = shell();
+    let handlers = shell.places().handlers;
+    let read = || fs::read_to_string(&handlers).unwrap();
+    let line = |name: &str| format!("[Default Applications]\ntext/plain={name}.desktop\n");
+    let group = "[Default Applications]\n".to_owned();
+    fs::create_dir_all(handlers.parent().unwrap()).unwrap();
+    for before in [group.clone(), line("own")] {
+        for order in [["one", "two"], ["two", "one"]] {
+            fs::write(&handlers, &before).unwrap();
+            for (name, environment) in [("one", "work"), ("two", "play")] {
+                shell.ask(&format!(
+                    "export viewer --desktop --env {environment} --as {name}"
+                ));
+            }
+            for name in ["one", "two", "one"] {
+                let choose = format!("exports {name} --default-for text/plain --yes");
+                let chosen = shell.ask(&choose);
+                assert_eq!(chosen["payload"]["handler"]["applied"], true, "{name}");
+                assert_eq!(read(), line(name));
+                assert_eq!(shell.ask(&choose)["status"], "unchanged");
+            }
+            shell.ask(&format!("unexport {}", order[0]));
+            // The other one is the default now, or still.
+            assert_eq!(read(), line(order[1]));
+            shell.ask(&format!("unexport {}", order[1]));
+            assert_eq!(read(), before, "{order:?}");
+        }
+    }
+}
+
+#[test]
+fn the_users_file_of_defaults_stays_the_same_file() {
+    let shell = shell();
+    let handlers = shell.places().handlers;
+    let real = shell.path("home/dotfiles/mimeapps.list");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    let own = "[Default Applications]\ntext/plain=own.desktop\n";
+    fs::write(&real, own).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink("dotfiles/mimeapps.list", &handlers).unwrap();
+    export(&shell, "work");
+    let name = shell.ask("exports")["payload"]["exports"][0]["name"].clone();
+    let name = name.as_str().unwrap();
+    let expect = |text: &str| {
+        assert!(handlers.is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), text);
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    };
+    let choose = format!("exports {name} --default-for text/plain --yes");
+    shell.ask(&choose);
+    expect(&own.replace("own", name));
+    shell.ask(&format!("unexport {name}"));
+    expect(own);
+    // A link to nothing is no file that Scud could keep.
+    export(&shell, "work");
+    fs::remove_file(&real).unwrap();
+    assert_eq!(code(&shell.ask(&choose)), "export-files-unusable");
+    assert!(handlers.is_symlink() && !real.exists());
+}
+
+/// One export with a problem does not keep the others.
+#[test]
+fn a_removal_retires_every_export_that_it_can() {
+    let shell = shell();
+    let handlers = shell.places().handlers;
+    for name in ["one", "two", "three"] {
+        shell.ask(&format!("export viewer --env work --as {name}"));
+    }
+    shell.ask("unexport one");
+    shell.ask("export viewer --desktop --env work --as entry");
+    shell.ask("exports entry --default-for text/plain --yes");
+    shell.ask("export viewer --env work --as last");
+    fs::remove_file(&handlers).unwrap();
+    fs::create_dir(&handlers).unwrap();
+    let removed = shell.change("remove viewer --env work");
+    assert_eq!(code(&removed), "export-files-unusable");
+    assert_eq!(removed["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(removed["payload"]["exports"].as_array().unwrap().len(), 3);
+    let left = shell.ask("exports");
+    let left = left["payload"]["exports"].as_array().unwrap();
+    assert_eq!((left.len(), &left[0]["name"]), (1, &json!("entry")));
+    // Once the reason is gone, so is the export.
+    fs::remove_dir(&handlers).unwrap();
+    assert_eq!(shell.ask("unexport entry")["status"], "success");
+    assert!(files(&shell).is_empty());
+}

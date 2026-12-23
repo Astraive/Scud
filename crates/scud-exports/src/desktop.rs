@@ -1,6 +1,10 @@
 //! Turns a desktop entry of a package into one of the host.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use scud_core::{Digest, ExportError, ExportId, Provider, Userland};
 
@@ -80,6 +84,42 @@ pub fn desktop_name(stem: &str, provider: &Provider) -> String {
     let id = provider.environment_id.as_str();
     let own = id.strip_prefix("env-").unwrap_or(id);
     format!("scud-{}-{stem}", &own[..own.len().min(8)])
+}
+
+/// Refuses the ID of an entry that is not Scud's. A new file in the user's directory would hide it
+/// from the menu, and open the files that it opens now.
+pub(crate) fn check_id(name: &str, places: &Places) -> Result<(), ExportError> {
+    let file = format!("{name}.desktop");
+    let own = places.applications.join(&file);
+    let is_own = |path: &PathBuf| {
+        let real = fs::canonicalize(&own);
+        // The user's directory can be among those of the system.
+        *path == own || real.is_ok_and(|own| fs::canonicalize(path).is_ok_and(|path| path == own))
+    };
+    let mut directories = std::iter::once(&places.applications).chain(&places.system_applications);
+    match directories.find_map(|directory| find_id(directory, &file, &is_own)) {
+        Some(path) => Err(ExportError::ShadowsEntry {
+            name: name.to_owned(),
+            path,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The file with a desktop ID. A `-` in the ID can stand for a directory: `kde-x.desktop` is
+/// `kde/x.desktop` too.
+fn find_id(directory: &Path, id: &str, is_own: &dyn Fn(&PathBuf) -> bool) -> Option<PathBuf> {
+    let path = directory.join(id);
+    if path.symlink_metadata().is_ok() && !is_own(&path) {
+        return Some(path);
+    }
+    id.match_indices('-').find_map(|(at, _)| {
+        let inner = Some(&id[..at]).filter(|name| !["", ".", ".."].contains(name))?;
+        let inner = directory.join(inner);
+        inner
+            .is_dir()
+            .then(|| find_id(&inner, &id[at + 1..], is_own))?
+    })
 }
 
 impl DesktopFile {

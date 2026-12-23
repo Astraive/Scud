@@ -19,7 +19,7 @@ use scud_core::{
     Cause, DefaultHandler, Digest, Export, ExportChange, ExportEffect, ExportError, ExportId,
     ExportKind, ExportState, Finding, FindingCode, ManagedFile, Owner, Provider, Timestamp,
 };
-use scud_store::{Ledger, StoreError};
+use scud_store::{Held, Ledger, StoreError};
 
 mod command;
 mod desktop;
@@ -65,6 +65,9 @@ pub struct Places {
     pub commands: PathBuf,
     /// Holds desktop entries.
     pub applications: PathBuf,
+    /// Holds the desktop entries of the system, which one of the user with the same ID replaces.
+    /// Scud only reads them.
+    pub system_applications: Vec<PathBuf>,
     /// Holds icon themes.
     pub icons: PathBuf,
     /// The user's own choice of programs for file types.
@@ -105,6 +108,24 @@ struct Contents {
     mode: u32,
 }
 
+/// A file that a call has put in place, and what it took the place of.
+struct Placed {
+    file: ManagedFile,
+    mode: u32,
+    before: Option<Digest>,
+}
+
+/// What is at the place of a file that Scud wrote.
+#[derive(Debug, PartialEq, Eq)]
+enum Condition {
+    Intact,
+    Missing,
+    /// Another file.
+    Edited,
+    /// A link, a directory or something else that Scud cannot read as a file, and why.
+    Unreadable(String),
+}
+
 impl Contents {
     fn managed(&self) -> ManagedFile {
         ManagedFile {
@@ -129,9 +150,7 @@ impl<'a> Exports<'a> {
 
     /// Finds an export by its name or ID.
     pub fn find(&self, reference: &str) -> Result<Export> {
-        let mut all = self.all()?.into_iter();
-        let found = all.find(|export| is_called(export, reference));
-        Ok(found.ok_or_else(|| ExportError::Unknown(reference.to_owned()))?)
+        find(&self.all()?, reference).cloned()
     }
 
     /// What creating an export would do. It writes nothing.
@@ -140,74 +159,102 @@ impl<'a> Exports<'a> {
         Ok(change(ExportEffect::Proposed, export))
     }
 
-    /// Records an export and writes its files. An existing file is never replaced, whoever comes
-    /// first. The same export again changes nothing.
+    /// Records an export and writes its files. A file of somebody else is never replaced, whoever
+    /// comes first. The same export again changes nothing.
     pub fn create(&self, draft: &Draft) -> Result<ExportChange> {
-        let claimed = self.registry.edit(|all| {
-            let planned = self.plan(all, draft);
-            let (export, contents) = match planned {
-                Err(Problem::Export(error)) if draft.may_wait && is_about_the_name(&error) => {
-                    let waiting = self.waiting(all, draft, &error)?;
-                    record(all, &waiting);
-                    return Ok((ExportEffect::Pending, waiting, Vec::new(), None));
-                }
-                planned => planned?,
-            };
-            let before = all.iter().find(|known| known.id == export.id).cloned();
-            let effect = match &before {
-                Some(before) if is_same_binding(before, &export) && self.is_intact(before) => {
-                    return Ok((ExportEffect::Unchanged, before.clone(), Vec::new(), None));
-                }
-                Some(before) if before.state != ExportState::Pending => ExportEffect::Updated,
-                _ => ExportEffect::Created,
-            };
-            record(all, &export);
-            if let Some(before) = &before {
-                // What the package or Scud's own place has changed since.
-                let mut old = before.clone();
-                old.files.retain(|file| !export.files.contains(file));
-                self.delete_files(all, &old)?;
+        // Until the end, so that nobody sees or removes a claim without its files.
+        let mut held = self.registry.hold()?;
+        let (export, contents) = match self.plan(&held.records, draft) {
+            Err(Problem::Export(error)) if draft.may_wait && is_about_the_name(&error) => {
+                return self.wait(&mut held, draft, &error);
             }
-            Ok::<_, Problem>((effect, export, contents, before))
-        })?;
-        let (effect, export, contents, before) = claimed;
-        // From here on the name is taken. After a crash the registry says what is missing.
-        for file in &contents {
-            if let Err(problem) = self.write(file) {
-                return self.give_up(draft, export, before, problem);
+            planned => planned?,
+        };
+        let mut known = held.records.iter();
+        let before = known.find(|known| known.id == export.id).cloned();
+        let effect = match &before {
+            Some(before) if is_same_binding(before, &export) && self.is_intact(before) => {
+                return Ok(change(ExportEffect::Unchanged, before.clone()));
             }
+            Some(before) if before.state != ExportState::Pending => ExportEffect::Updated,
+            _ => ExportEffect::Created,
+        };
+        let old = before.as_ref().map_or(&[][..], |before| &before.files);
+        if old.is_empty() {
+            // After a crash the registry says what is missing. The other way around there would be
+            // a file that nobody knows.
+            record(&mut held.records, &export);
+            held.save()?;
         }
+        let mut placed = Vec::new();
+        let written = contents
+            .iter()
+            .try_for_each(|file| self.write(file, old, &mut placed))
+            .and_then(|()| {
+                record(&mut held.records, &export);
+                Ok(held.save()?)
+            });
+        if let Err(problem) = written {
+            self.take_back(&placed);
+            match &before {
+                Some(before) => record(&mut held.records, before),
+                None => held.records.retain(|known| known.id != export.id),
+            }
+            for file in &export.files {
+                self.drop_copy(&held.records, file);
+            }
+            return match problem {
+                Problem::Export(error) if draft.may_wait && is_about_the_name(&error) => {
+                    self.wait(&mut held, draft, &error)
+                }
+                problem => held.save().map_err(Problem::from).and(Err(problem)),
+            };
+        }
+        // What the package or Scud's own place has changed since.
+        let (replaced, left): (Vec<_>, Vec<_>) = old.iter().cloned().partition(|file| {
+            let mut paths = export.files.iter().map(|new| &new.path);
+            paths.any(|path| *path == file.path)
+        });
+        for file in &replaced {
+            self.drop_copy(&held.records, file);
+        }
+        let kept_files = self.delete_files(&held.records, &left)?;
+        drop(held);
         if draft.kind == ExportKind::DesktopEntry {
             self.refresh_menus();
         }
-        Ok(change(effect, export))
+        Ok(ExportChange {
+            kept_files,
+            ..change(effect, export)
+        })
     }
 
-    /// Takes a claim back whose files could not be written, and removes those that were.
-    fn give_up(
+    /// Remembers an export whose name is not free.
+    fn wait(
         &self,
+        held: &mut Held<Export>,
         draft: &Draft,
-        export: Export,
-        before: Option<Export>,
-        problem: Problem,
+        reason: &ExportError,
     ) -> Result<ExportChange> {
-        self.registry.edit(|all| {
-            self.delete_files(all, &export)?;
-            all.retain(|known| known.id != export.id);
-            let waiting = match &problem {
-                Problem::Export(error) if draft.may_wait && is_about_the_name(error) => {
-                    Some(self.waiting(all, draft, error)?)
-                }
-                _ => None,
+        let waiting = self.waiting(&held.records, draft, reason)?;
+        record(&mut held.records, &waiting);
+        held.save()?;
+        Ok(change(ExportEffect::Pending, waiting))
+    }
+
+    /// Undoes what one call has written, and nothing else.
+    fn take_back(&self, placed: &[Placed]) {
+        for Placed { file, mode, before } in placed.iter().rev() {
+            if self.condition(file) != Condition::Intact {
+                continue;
+            }
+            // What cannot be undone is reported as a difference by `scud exports`.
+            let _ = match before {
+                None => fs::remove_file(&file.path),
+                Some(before) => fs::read(self.copy_of(before))
+                    .and_then(|bytes| place(&file.path, &bytes, *mode, RenameFlags::empty())),
             };
-            if let Some(kept) = waiting.as_ref().or(before.as_ref()) {
-                record(all, kept);
-            }
-            match waiting {
-                Some(waiting) => Ok(change(ExportEffect::Pending, waiting)),
-                None => Err(problem),
-            }
-        })
+        }
     }
 
     /// The export and the files that it needs, if its name is free.
@@ -233,8 +280,10 @@ impl<'a> Exports<'a> {
                     && known.provider.is_same(&draft.provider)
             })
         });
-        if draft.kind == ExportKind::Command && !draft.overrides {
-            self.check_shadow(&draft.name, existing)?;
+        match draft.kind {
+            ExportKind::Command if draft.overrides => {}
+            ExportKind::Command => self.check_shadow(&draft.name, existing)?,
+            ExportKind::DesktopEntry => desktop::check_id(&draft.name, self.places)?,
         }
         let id = match existing {
             Some(existing) => existing.id.clone(),
@@ -251,7 +300,6 @@ impl<'a> Exports<'a> {
         };
         for file in &contents {
             let own = file.managed();
-            let is_known = |file: &ManagedFile| all.iter().any(|known| known.files.contains(file));
             // The file of this export as Scud wrote it before, which `create` replaces.
             let is_before = |found: &Digest| {
                 let mut files = existing.iter().flat_map(|known| &known.files);
@@ -259,8 +307,9 @@ impl<'a> Exports<'a> {
             };
             match digest(&file.path) {
                 Ok(None) => {}
-                // Two entries can share an icon.
-                Ok(Some(found)) if found == own.sha256 && is_known(&own) => {}
+                // Only Scud writes these bytes to this place: they have the ID of the export in
+                // them, or the name of an icon is made from them. Two entries can share an icon.
+                Ok(Some(found)) if found == own.sha256 => {}
                 Ok(Some(found)) if is_before(&found) => {}
                 _ => return Err(ExportError::Occupied(file.path.clone()).into()),
             }
@@ -352,22 +401,23 @@ impl<'a> Exports<'a> {
         }
         for file in &export.files {
             let path = file.path.display();
-            let (code, message, repair) = match digest(&file.path) {
-                Ok(Some(found)) if found == file.sha256 => continue,
-                Ok(Some(_)) => (
+            let (code, message, repair) = match self.condition(file) {
+                Condition::Intact => continue,
+                Condition::Edited => (
                     FindingCode::EditedFile,
                     format!("{path} was changed since Scud wrote it"),
                     // It forgets the export and leaves the file.
                     format!("scud unexport {name}"),
                 ),
-                Ok(None) => (
+                Condition::Missing => (
                     FindingCode::MissingFile,
                     format!("{path} is missing"),
                     format!("scud exports {name} --repair"),
                 ),
-                Err(error) => (
+                Condition::Unreadable(reason) => (
                     FindingCode::UnreadableFile,
-                    format!("{path} cannot be read: {error}"),
+                    format!("{path} cannot be read: {reason}"),
+                    // Like an edited one, it stays.
                     format!("scud unexport {name}"),
                 ),
             };
@@ -382,19 +432,28 @@ impl<'a> Exports<'a> {
     }
 
     fn is_intact(&self, export: &Export) -> bool {
-        let same = |file: &ManagedFile| {
-            digest(&file.path).is_ok_and(|found| found.as_ref() == Some(&file.sha256))
-        };
-        export.files.iter().all(same)
+        let mut files = export.files.iter();
+        files.all(|file| self.condition(file) == Condition::Intact)
+    }
+
+    fn condition(&self, file: &ManagedFile) -> Condition {
+        match digest(&file.path) {
+            Ok(Some(found)) if found == file.sha256 => Condition::Intact,
+            Ok(Some(_)) => Condition::Edited,
+            Ok(None) => Condition::Missing,
+            Err(error) => Condition::Unreadable(error.to_string()),
+        }
     }
 
     /// Writes the missing files of an export again, from the copies that Scud kept. A file that
     /// somebody changed stays as it is.
     pub fn repair(&self, reference: &str) -> Result<ExportChange> {
-        let export = self.find(reference)?;
+        // Nobody retires the export meanwhile.
+        let held = self.registry.hold()?;
+        let export = find(&held.records, reference)?;
         let mut effect = ExportEffect::Unchanged;
         for file in &export.files {
-            if digest(&file.path).map_err(files)?.is_some() {
+            if self.condition(file) != Condition::Missing {
                 continue;
             }
             let bytes = fs::read(self.copy_of(&file.sha256)).map_err(files)?;
@@ -403,10 +462,10 @@ impl<'a> Exports<'a> {
                 ExportKind::DesktopEntry => 0o644,
             };
             let path = file.path.clone();
-            self.write(&Contents { path, bytes, mode })?;
+            self.write(&Contents { path, bytes, mode }, &[], &mut Vec::new())?;
             effect = ExportEffect::Updated;
         }
-        Ok(change(effect, export))
+        Ok(change(effect, export.clone()))
     }
 
     /// Records what the provider is now, or why it is not there. The files stay the same.
@@ -457,7 +516,8 @@ impl<'a> Exports<'a> {
             for chosen in &export.defaults {
                 handlers::restore(self.places, chosen, &export.name)?;
             }
-            let kept_files = self.delete_files(all, &export)?;
+            forget_choice(all, &export, None);
+            let kept_files = self.delete_files(all, &export.files)?;
             Ok::<_, Problem>(ExportChange {
                 effect: ExportEffect::Retired,
                 export,
@@ -470,24 +530,25 @@ impl<'a> Exports<'a> {
         Ok(retired)
     }
 
-    /// Deletes the unchanged files of an export that no other one has, and returns the changed.
-    fn delete_files(&self, others: &[Export], export: &Export) -> Result<Vec<PathBuf>> {
+    /// Deletes those files that no export has any more, and returns those that stay, because
+    /// somebody put something else in their place.
+    fn delete_files(&self, all: &[Export], left: &[ManagedFile]) -> Result<Vec<PathBuf>> {
         let mut kept = Vec::new();
-        for file in &export.files {
-            let mut others = others.iter().filter(|other| other.id != export.id);
-            if others.any(|other| other.files.contains(file)) {
-                continue;
+        for file in left.iter().filter(|file| !is_used(all, file)) {
+            match self.condition(file) {
+                Condition::Intact => fs::remove_file(&file.path).map_err(files)?,
+                Condition::Edited | Condition::Unreadable(_) => kept.push(file.path.clone()),
+                Condition::Missing => {}
             }
-            match digest(&file.path).map_err(files)? {
-                Some(found) if found == file.sha256 => {
-                    fs::remove_file(&file.path).map_err(files)?;
-                }
-                Some(_) => kept.push(file.path.clone()),
-                None => {}
-            }
-            let _ = fs::remove_file(self.copy_of(&file.sha256));
+            self.drop_copy(all, file);
         }
         Ok(kept)
+    }
+
+    fn drop_copy(&self, all: &[Export], file: &ManagedFile) {
+        if !is_used(all, file) {
+            let _ = fs::remove_file(self.copy_of(&file.sha256));
+        }
     }
 
     /// Who opens files of a type now: the desktop entry, and the file that says so.
@@ -498,16 +559,23 @@ impl<'a> Exports<'a> {
     /// Makes a desktop entry the user's own choice for a type. The caller has asked the user.
     pub fn choose_handler(&self, reference: &str, mime_type: &str) -> Result<ExportChange> {
         self.registry.edit(|all| {
-            let mut found = all.iter_mut();
-            let export = found
-                .find(|export| {
-                    export.kind == ExportKind::DesktopEntry && is_called(export, reference)
-                })
-                .ok_or_else(|| ExportError::Unknown(reference.to_owned()))?;
-            if export.defaults.iter().any(|one| one.mime_type == mime_type) {
-                return Ok(change(ExportEffect::Unchanged, export.clone()));
+            let mut found = all.iter();
+            let at = found.position(|export| {
+                export.kind == ExportKind::DesktopEntry && is_called(export, reference)
+            });
+            let at = at.ok_or_else(|| ExportError::Unknown(reference.to_owned()))?;
+            let export = all[at].clone();
+            // The file says what counts, because somebody may have chosen again since.
+            let current = handlers::current(self.places, mime_type)?;
+            if current.is_some_and(|(entry, _)| entry == handlers::entry(&export.name)) {
+                return Ok(change(ExportEffect::Unchanged, export));
             }
-            let replaced = handlers::choose(self.places, mime_type, &export.name)?;
+            let replaced = handlers::choose(self.places, mime_type, &export.name)?
+                .and_then(|value| handlers::without(&value, &export.name, None));
+            // An earlier choice of this entry is over.
+            forget_choice(all, &export, Some(mime_type));
+            let export = &mut all[at];
+            export.defaults.retain(|one| one.mime_type != mime_type);
             export.defaults.push(DefaultHandler {
                 mime_type: mime_type.to_owned(),
                 replaced,
@@ -520,21 +588,36 @@ impl<'a> Exports<'a> {
         self.places.records.join("files").join(sha256.as_str())
     }
 
-    fn write(&self, file: &Contents) -> Result<()> {
+    /// Puts a file in its place, if it is not there yet, and notes that in `placed`. Of the files
+    /// that are there it replaces only one of `old`, as Scud wrote it.
+    fn write(&self, file: &Contents, old: &[ManagedFile], placed: &mut Vec<Placed>) -> Result<()> {
         let sha256 = Digest::of(&file.bytes);
         let copy = self.copy_of(&sha256);
         if digest(&copy).map_err(files)?.as_ref() != Some(&sha256) {
             place(&copy, &file.bytes, 0o600, RenameFlags::empty()).map_err(files)?;
         }
-        if digest(&file.path).is_ok_and(|found| found.as_ref() == Some(&sha256)) {
+        let found = digest(&file.path).ok().flatten();
+        if found.as_ref() == Some(&sha256) {
             return Ok(());
         }
-        match place(&file.path, &file.bytes, file.mode, RenameFlags::NOREPLACE) {
+        let mut old = old.iter().filter(|old| old.path == file.path);
+        let before = found.filter(|found| old.any(|old| old.sha256 == *found));
+        let flags = match before {
+            Some(_) => RenameFlags::empty(),
+            None => RenameFlags::NOREPLACE,
+        };
+        match place(&file.path, &file.bytes, file.mode, flags) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                Err(ExportError::Occupied(file.path.clone()).into())
+                return Err(ExportError::Occupied(file.path.clone()).into());
             }
-            placed => placed.map_err(files),
+            done => done.map_err(files)?,
         }
+        placed.push(Placed {
+            file: file.managed(),
+            mode: file.mode,
+            before,
+        });
+        Ok(())
     }
 
     /// Lets the desktop know which files the entries open. Without that program, a new entry is
@@ -552,10 +635,40 @@ fn is_called(export: &Export, reference: &str) -> bool {
     export.name == reference || export.id.as_str() == reference
 }
 
+fn find<'e>(all: &'e [Export], reference: &str) -> Result<&'e Export> {
+    let found = all.iter().find(|export| is_called(export, reference));
+    Ok(found.ok_or_else(|| ExportError::Unknown(reference.to_owned()))?)
+}
+
+/// Whether an export has this file. Two entries can share an icon.
+fn is_used(all: &[Export], file: &ManagedFile) -> bool {
+    all.iter().any(|export| export.files.contains(file))
+}
+
+/// Takes an entry out of what the other ones would bring back, for one type or for all. Whatever
+/// it had replaced itself takes its place there.
+fn forget_choice(all: &mut [Export], export: &Export, mime_type: Option<&str>) {
+    let others = all.iter_mut().filter(|other| other.id != export.id);
+    for chosen in others.flat_map(|other| &mut other.defaults) {
+        if mime_type.is_some_and(|mime_type| mime_type != chosen.mime_type) {
+            continue;
+        }
+        let mut own = export.defaults.iter();
+        let own = own.find(|own| own.mime_type == chosen.mime_type);
+        let own = own.and_then(|own| own.replaced.as_deref());
+        if let Some(value) = &chosen.replaced {
+            chosen.replaced = handlers::without(value, &export.name, own);
+        }
+    }
+}
+
 fn is_about_the_name(error: &ExportError) -> bool {
     matches!(
         error,
-        ExportError::NameTaken { .. } | ExportError::Occupied(_) | ExportError::Shadows { .. }
+        ExportError::NameTaken { .. }
+            | ExportError::Occupied(_)
+            | ExportError::Shadows { .. }
+            | ExportError::ShadowsEntry { .. }
     )
 }
 
