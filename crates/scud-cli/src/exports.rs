@@ -407,11 +407,14 @@ pub fn settle(
             && export.state != ExportState::Pending
     });
     let mut settle_one = |export: &Export| -> Result<Option<ExportChange>, Cause> {
-        let gone = !installed
-            .iter()
-            .any(|package| package.name == export.provider.package);
+        let package = &export.provider.package;
+        let is_installed = installed.iter().any(|one| one.name == *package);
+        // One that was lost another way, such as with an old root, is not what somebody removed.
+        let mut actions = receipt.plan.proposal.actions.iter();
+        let was_removed = receipt.plan.change == ChangeRequest::Remove
+            && actions.any(|action| action.name == *package);
         let exports = exports(context)?;
-        if gone && receipt.plan.change == ChangeRequest::Remove {
+        if was_removed && !is_installed {
             return Ok(Some(exports.retire(export.id.as_str())?));
         }
         let provider = provider_now(export, target, installed, router, progress);

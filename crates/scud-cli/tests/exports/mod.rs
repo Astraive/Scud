@@ -486,6 +486,28 @@ fn an_export_follows_its_program_and_no_other() {
     assert_eq!(shell.launch(ALIAS, &["back"]).0, End::Program(7));
     assert_eq!(shell.arguments(&work).unwrap(), "back|1\n");
 
+    // Another package that the new root does not have. Removing this one does not concern it.
+    shell.world().offer("other", jq());
+    shell.change("install other --env work");
+    shell.ask("export other --env work --as other");
+    shell.json("rebuild work");
+    shell.change("install jq --env work");
+    let removed = shell.change("remove jq --env work");
+    let effects: Vec<_> = removed["payload"]["exports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| (&change["export"]["name"], &change["effect"]))
+        .collect();
+    let expected = [(ALIAS, "retired"), ("other", "disabled")];
+    let expected = expected.map(|(name, effect)| (json!(name), json!(effect)));
+    assert_eq!(
+        effects,
+        expected.each_ref().map(|(name, effect)| (name, effect))
+    );
+    shell.change("install jq --env work");
+    shell.ask("export jq --env work");
+
     // The package without its program.
     shell.world().offer(
         "jq",
