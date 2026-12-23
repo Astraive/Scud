@@ -291,7 +291,7 @@ pub fn install(
     let operation = Operation::Install;
     let refused = |cause| Error::new(cause, Some(operation));
     let router = Router::new(context.backends, settings);
-    let mut apply = |selector: &PackageSelector| {
+    let mut apply = || {
         let change = ChangeRequest::Install;
         change::run(
             change,
@@ -307,7 +307,7 @@ pub fn install(
     let scope =
         scope(selector, &BTreeSet::new(), settings, &directory, context).map_err(refused)?;
     if scope.configured.is_empty() {
-        return apply(selector);
+        return apply();
     }
     let mut answers = scope.ask(
         operation,
@@ -354,7 +354,7 @@ pub fn install(
         ..Envelope::failure(&refused(cause))
     };
     if native {
-        let mut envelope = apply(selector)?;
+        let mut envelope = apply()?;
         if let Some(Payload::Plan { routing: shown, .. }) = &mut envelope.payload {
             *shown = Some(routing);
         }
@@ -387,13 +387,6 @@ pub fn install(
     }
     let chosen = answers.found.iter().position(|hit| hit.unfit.is_none());
     let hit = answers.found.remove(chosen.expect("there is one"));
-    if !hit.placement.environments.is_empty() {
-        let source = Some(hit.record.candidate.source_id.clone());
-        return apply(&PackageSelector {
-            source,
-            ..selector.clone()
-        });
-    }
     let placement = &hit.placement;
     let userland = [&placement.distribution, &placement.release];
     let userland: Vec<_> = userland.into_iter().flatten().map(String::as_str).collect();
@@ -544,11 +537,10 @@ impl Scope<'_> {
                 None => continue,
             };
             let Looked {
-                mut report,
+                report,
                 found: records,
                 problem,
             } = looked;
-            report.environments = self.environments_of(id);
             let unfit = match (&problem, report.trust, report.freshness) {
                 (_, Trust::Disabled, _) => Some(Decision::SourceDisabled),
                 (_, Trust::Excluded, _) => Some(Decision::SourceExcluded),

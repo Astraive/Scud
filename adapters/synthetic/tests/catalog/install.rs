@@ -229,6 +229,84 @@ fn two_sources_that_fit_are_a_question_and_no_choice() {
     assert!(!shell.settings("operations").exists());
 }
 
+#[test]
+fn a_native_package_that_cannot_run_here_comes_after_one_that_can() {
+    let key = Key::new();
+    let mut fixture: Value = serde_json::from_str(include_str!("../fixtures/change.json")).unwrap();
+    fixture["environments"][0]["candidates"][0]["arch"] = "aarch64".into();
+    let shell = Shell {
+        backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+        ..Shell::new()
+    };
+    sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let result = shell.json("install jq --dry-run");
+    assert_eq!(
+        decisions(&result),
+        pairs([("arch", "wrong-architecture"), ("ubuntu-24.04", "selected")])
+    );
+    assert_eq!(codes(&result), ["environment-required"]);
+}
+
+/// Two roots of one source, neither of which was named.
+#[test]
+fn two_roots_that_fit_are_a_question_too() {
+    let mut fixture: Value = serde_json::from_str(include_str!("../fixtures/lab.json")).unwrap();
+    for environment in [1, 2] {
+        fixture["environments"][environment]["capabilities"] =
+            json!(["info", "prepare", "apply", "inventory"]);
+    }
+    let shell = Shell {
+        backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+        ..Shell::new()
+    };
+    let result = shell.json("install ubuntu:jq --scope user");
+    assert_eq!(codes(&result), ["target-ambiguous"]);
+    let message = result["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("(guest, offline)") && message.contains("`--env`"),
+        "{message}"
+    );
+    assert_eq!(shell.backend.calls(), []);
+}
+
+/// A conflict belongs to the root whose package manager found it. The way out is another choice by
+/// the user, never a dependency from another root.
+#[test]
+fn a_conflict_is_explained_in_its_own_root() {
+    let key = Key::new();
+    let mut fixture: Value = serde_json::from_str(include_str!("../fixtures/change.json")).unwrap();
+    let reason = "one-1-1 and other-1-1 are in conflict";
+    let proposal = &mut fixture["environments"][0]["proposal"];
+    proposal["actions"] = json!([]);
+    proposal["blockers"] = json!([{ "code": "conflict", "message": reason }]);
+    let shell = Shell {
+        backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+        ..Shell::new()
+    };
+    sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let result = shell.json("install jq --dry-run");
+    assert_eq!(codes(&result), ["plan-blocked"]);
+    let plan = &result["payload"]["plan"];
+    assert_eq!(plan["target"]["environmentId"], "native");
+    assert_eq!(plan["blockers"][0]["message"], reason);
+    // The request is still about the native package. The other source is an offer to ask again.
+    assert_eq!(
+        decisions(&result),
+        pairs([("arch", "selected"), ("ubuntu-24.04", "native-preferred")])
+    );
+    assert_eq!(result["payload"]["pending"], Value::Null);
+    let plain = shell.run("install jq --dry-run").stdout;
+    for part in [
+        "install jq in native, planned by synthetic:",
+        "no complete set of changes",
+        "Blocked: one-1-1 and other-1-1 are in conflict",
+        "Considered ubuntu-24.04:main/jq",
+    ] {
+        assert!(plain.contains(part), "{part}: {plain}");
+    }
+    assert_eq!(shell.backend.check_read_only(), Ok(()));
+}
+
 /// Nobody knows then whether the native package would have come first.
 #[test]
 fn a_native_package_manager_without_an_answer_is_no_reason_to_go_elsewhere() {
