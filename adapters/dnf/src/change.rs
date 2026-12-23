@@ -208,8 +208,10 @@ impl DnfBackend<'_> {
             source: &root.record.distribution,
             installed,
         };
-        let solution = root.solve(&self.directory, &request, wanted, progress);
-        root.script(r#"rm -rf "$1""#, &[&self.directory], progress)?;
+        // Not the directory of `stage`, because a plan is made once more after that.
+        let directory = format!("{}-plan", self.directory);
+        let solution = root.solve(&directory, &request, wanted, progress);
+        root.script(r#"rm -rf "$1""#, &[&directory], progress)?;
         solution
     }
 
