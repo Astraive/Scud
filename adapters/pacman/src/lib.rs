@@ -376,8 +376,6 @@ impl Backend for PacmanBackend {
         self.settled_inventory(&database, progress)
     }
 
-    /// pacman keeps no origin. It counts a package as its repositories' own while one of them has
-    /// its name.
     fn dependents(
         &self,
         _target: &Target,
@@ -395,6 +393,8 @@ impl Backend for PacmanBackend {
         found.collect()
     }
 
+    /// pacman keeps no origin. It counts a package as its repositories' own while one of them has
+    /// its name.
     fn installed_from(
         &self,
         _target: &Target,
