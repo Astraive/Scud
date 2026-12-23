@@ -372,6 +372,9 @@ impl DnfBackend<'_> {
             && entry(&root.history(progress)?, operation_id).is_none()
             && (done.code == EXCHANGED || printed.contains("Failed to resolve the transaction"))
         {
+            for line in printed.lines().filter(|line| !line.trim().is_empty()) {
+                progress(&format!("dnf: {line}"));
+            }
             return Err(BackendFailure::Stale(vec![Component::Proposal]));
         }
         Ok(completion(&done, &printed))
