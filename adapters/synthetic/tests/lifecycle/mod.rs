@@ -247,7 +247,7 @@ fn the_order_of_keys_does_not_change_a_plan() {
 
     // An ID that does not fit the contents approves nothing.
     let forged = Plan {
-        package: "other".into(),
+        package: Some("other".into()),
         ..parsed
     };
     assert_ne!(forged.id, forged.fingerprint());
@@ -665,4 +665,117 @@ fn a_change_through_scud_is_not_called_external() {
             .stdout
             .contains("  by Scud, added jq x86_64: absent -> 1.8.1-1")
     );
+}
+
+#[test]
+fn an_update_is_planned_approved_and_applied_like_any_change() {
+    let updated = |e: &mut Value| {
+        e["proposal"]["synchronizes"] = json!(true);
+        e["proposal"]["remarks"] = json!(["linux: ignoring package upgrade (1 => 2)"]);
+        e["proposal"]["actions"][1]["cause"] = json!({ "kind": "update" });
+        e["newConfiguration"] = json!(["/etc/jq.conf.pacnew"]);
+    };
+    let shell = shell(updated);
+    let shown = shell.run("update --dry-run").stdout;
+    for line in [
+        "update in native, planned by synthetic:",
+        "  install arch:extra/jq 1.8.1-1 x86_64, update",
+        "  replace the native package lists: extra",
+        "synthetic: linux: ignoring package upgrade (1 => 2)",
+    ] {
+        assert!(shown.lines().any(|found| found == line), "{line}\n{shown}");
+    }
+    let plan = shell.json("update")["payload"]["plan"].clone();
+    assert_eq!(plan["package"], Value::Null);
+    let command = format!("scud update --plan {}", plan["id"].as_str().unwrap());
+    assert!(shown.contains(&command), "{shown}");
+    // No package was looked up, and the ID belongs to this change alone.
+    assert_eq!(shell.dispatched(), [Capability::Prepare; 2]);
+    let line = format!("install jq --plan {}", plan["id"].as_str().unwrap());
+    assert_eq!(code(&shell.json(&line)), "stale-plan");
+
+    let result = shell.json(&command["scud ".len()..]);
+    assert_eq!(result["status"], "success", "{result}");
+    // A decision that is still open belongs to the result and to the record.
+    assert_eq!(code(&result), "configuration-pending");
+    assert_eq!(result["diagnostics"][0]["severity"], "warning");
+    let history = shell.run("history").stdout;
+    assert!(history.contains("update in native: succeeded"), "{history}");
+    assert!(
+        history.contains("compare and merge: /etc/jq.conf.pacnew"),
+        "{history}"
+    );
+}
+
+#[test]
+fn an_update_that_did_not_happen_says_that_the_lists_may_be_new() {
+    let shell = shell(|e| {
+        e["proposal"]["synchronizes"] = json!(true);
+        e["apply"] = json!("busy");
+        e["installedAfter"] = e["installed"].clone();
+    });
+    let plan = shell.json("update")["payload"]["plan"]["id"].clone();
+    let result = shell.json(&format!(
+        "update --wait 0 --plan {}",
+        plan.as_str().unwrap()
+    ));
+    let outcome = &result["payload"]["receipt"]["outcome"];
+    assert_eq!(outcome["state"], "not-applied");
+    let problem = outcome["problems"][0].as_str().unwrap();
+    assert!(
+        problem.contains("lists may be the new ones already"),
+        "{problem}"
+    );
+}
+
+#[test]
+fn an_update_is_never_a_part_of_one() {
+    let shell = shell(|_| {});
+    assert_eq!(code(&shell.json("update jq")), "invalid-arguments");
+    // Without one of its sources the environment cannot be updated completely.
+    fs::write(
+        shell.settings("system.toml"),
+        "schema = 1\n[policy]\nallowed_sources = []\n",
+    )
+    .unwrap();
+    for line in ["update", "sources refresh"] {
+        assert_eq!(code(&shell.json(line)), "source-refused", "{line}");
+    }
+    assert_eq!(shell.dispatched(), []);
+}
+
+#[test]
+fn fetching_lists_is_no_change_and_waits_for_one() {
+    let lists = |e: &mut Value| {
+        e["capabilities"] = json!(["refresh"]);
+        e["indexes"] = json!([
+            { "sourceId": "arch", "repository": "extra", "publishedAt": "2026-12-20T00:00:00Z" }
+        ]);
+    };
+    let shell = shell(lists);
+    let result = shell.json("sources refresh");
+    assert_eq!(result["operation"], "refresh");
+    assert_eq!(
+        result["payload"]["indexes"][0]["publishedAt"],
+        "2026-12-20T00:00:00Z"
+    );
+    assert_eq!(
+        shell.run("sources refresh").stdout,
+        "Fetched package lists in native: extra of 2026-12-20T00:00:00Z. The native ones were not \
+         changed.\n"
+    );
+    assert_eq!(shell.dispatched(), [Capability::Refresh; 2]);
+    assert_eq!(shell.history(), [Value::Null; 0]);
+
+    // The lists that a running change uses stay as they are.
+    let journal = Journal::new(shell.settings("operations"), "test");
+    let running = journal.lock(Instant::now()).unwrap();
+    assert_eq!(code(&shell.json("sources refresh")), "backend-busy");
+    drop(running);
+    let shell = Shell {
+        actor: 1000,
+        ..self::shell(lists)
+    };
+    assert_eq!(code(&shell.json("sources refresh")), "permission-denied");
+    assert_eq!(shell.dispatched(), []);
 }

@@ -38,7 +38,7 @@ At the question, pacman holds its lock, its answer is final and nothing has chan
 | Why one JSON file per operation and not SQLite? | As for the [inventory](scud-nat-004.md): each record is read and written whole. |
 | Where? | `/var/lib/scud/operations`, because all users share the native packages. Everybody can read it, like pacman's log. |
 
-**Partial upgrades are refused.** If any package is older than the package lists, or the plan would change the version of an installed one, the plan is blocked and points to `pacman -Syu`. Packages that `IgnorePkg` holds back do not count; that is the administrator's own decision. Scud itself never refreshes a list and does not upgrade yet.
+**Partial upgrades are refused.** If any package is older than the package lists, or the plan would change the version of an installed one, the plan is blocked and points to the [update of the whole system](scud-nat-008.md). Packages that `IgnorePkg` holds back do not count; that is the administrator's own decision.
 
 ## What it depends on
 
