@@ -12,7 +12,7 @@
 - Added packages in environments: with `--env`, the package commands use the environment's own APT and dpkg, apply exactly the plan that was shown, and never touch the host's packages.
 - Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, installs a chosen package with the package manager of the environment that has its distribution, and shows what is missing if there is none.
 - Added a record of who asked for a package. `scud why` shows every request and everything else that keeps a package, and `scud release` takes one request back without removing anything.
-- Added `scud export`, which makes a command or a menu entry on the host for one program of one environment. It never replaces a file or a command of somebody else, and never starts another program than the recorded one. `scud exports` shows what is wrong with each, and removing the package or the environment removes them.
+- Added `scud export`, which makes a command or a menu entry on the host for one program of one environment. It never replaces a file, a command or a menu entry of somebody else, and never starts another program than the recorded one. `scud exports` shows what is wrong with each, and removing the package or the environment removes them.
 - Refused kernels, drivers, firmware and boot loaders in environments, before anything is started.
 
 No software releases have shipped.

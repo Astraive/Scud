@@ -210,7 +210,7 @@ A package manager knows only whether somebody asked for a package. Scud also kee
 - `scud install` records a request of `manual`. `--for profile:<name>` or `--for project:<name>` records that one instead. Asking again is still one request. Asking for a package that is there already changes only the record.
 - `scud why <package>` shows the requests, the operation that installed the package, everything installed that needs it, nearest first, and its exports. A requester is always an exact name: Scud never guesses that a package belongs to a profile. If the package manager cannot say what needs it, the answer is `null` and not an empty list.
 - `scud release <package> --for <requester>` takes back one request and shows what still keeps the package. It never removes anything, also when nothing is left. `--dry-run` only shows it.
-- `scud remove <package>` ends every request for the packages in its plan, and lists them first. With `--for <requester>` the plan is blocked as long as somebody else asks for the package.
+- `scud remove <package>` speaks for `manual`, or for the requester that `--for` names. Its plan lists every request for the package, and is blocked as long as somebody else has one.
 - A package that was removed without Scud keeps its requests, which show since when it is missing. Nothing installs it again by itself. One that was installed without Scud has no request, and Scud does not give it up.
 - The plan of a removal also names the exports that go with it and the data that stays: configuration files, whose deletion would be another decision, and `/home`, for which nobody recorded an owner and which Scud therefore never offers to delete.
 
@@ -219,13 +219,13 @@ A package manager knows only whether somebody asked for a package. Scud also kee
 `scud export jq --env work` writes `~/.local/bin/jq-ubuntu-24.04`, which starts exactly that program of exactly that environment. Nothing is exported by itself. [How this works](../decisions/scud-exp-001.md) has its own page.
 
 - **Which program.** The package has to be installed. If it has several commands, the one with its own name is meant, or name one with `--entry`. A package without a command is `no-entry-point`. `--dry-run` shows the result and writes nothing.
-- **Names.** The name says where the program is from. `--as <name>` gives another one, and one name has one program: a second request for it is refused. A file that Scud did not write is never replaced. A name that hides a command which your shell finds now needs `--override`. This holds for that user only, and `scud unexport` brings the other command back.
+- **Names.** The name says where the program is from. `--as <name>` gives another one, and one name has one program: a second request for it is refused. A file that Scud did not write is never replaced. A name that hides a command which your shell finds now needs `--override`. This holds for that user only, and `scud unexport` brings the other command back. The ID of a desktop entry in one of the directories of `XDG_DATA_DIRS` is always refused, because the new entry would replace that program in the menu and for its file types.
 - **Starting.** The file calls `scud launch` with its ID and all arguments as they are, and [the rules for programs](#programs-in-an-environment) hold, with a terminal if you have one. The program starts in `/home` of the environment and sees no file of the host. Scud looks up the record each time. If the environment, the package or the program is gone, or the environment needs repair, nothing starts, the message says why, and the exit code is 125. Another program of the same name is never taken instead.
 - **After changes.** An update or a rebuild keeps the export as long as the package has that program. `scud remove` and `scud env remove` retire the exports they affect. A failed removal keeps them.
-- **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed stays as it is, here and when its export is retired.
+- **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed, or replaced with a link or a directory, stays as it is, here and when its export is retired. The result then names it.
 - **Together with an installation.** `scud install <package> --export` (and `--as <name>`) exports afterwards. If the name is not free, the package stays, the export waits as `pending` and the result is `partial`. `scud export <package> --as <other name>` finishes it without another installation.
 - **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but the program sees no file of this machine, so an editor finds an empty file.
-- **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since.
+- **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since. An entry that is gone never comes back as a default. If `mimeapps.list` is a link, the file behind it is changed.
 
 The files belong to you: `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_DATA_HOME/icons/hicolor`. The record is `$XDG_DATA_HOME/scud/exports`.
 
@@ -310,7 +310,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `export-unknown` | There is no such export. |
 | `export-name-taken` | The name belongs to another export. The message names it. |
 | `export-file-exists` | There is a file with this name that Scud did not write. |
-| `export-would-shadow` | Your shell finds another command with this name. `--override` hides it. |
+| `export-would-shadow` | Your shell finds another command with this name, which `--override` hides, or the system has a desktop entry with this ID. |
 | `export-pending` | The package is installed, and its export waits for a free name or another choice. |
 | `export-disabled` | The program of the export is not there any more. Nothing was started. |
 | `export-not-on-path` | Warning: your shell does not look for commands where the export is. |
