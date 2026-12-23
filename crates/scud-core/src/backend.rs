@@ -2,7 +2,10 @@ use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BackendId, EnvironmentRecord, PackageName, SourceId, Target, VersionConstraint};
+use crate::{
+    BackendId, EnvironmentRecord, PackageName, RepositoryName, SourceId, Target, Timestamp,
+    VersionConstraint,
+};
 
 /// What Scud was asked to do, as it appears in results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,6 +14,7 @@ pub enum Operation {
     Settings,
     Inventory,
     Search,
+    Info,
     Apply,
 }
 
@@ -21,6 +25,7 @@ pub enum Operation {
 pub enum Capability {
     Inventory,
     Search,
+    Info,
     Prepare,
     Verify,
     Apply,
@@ -34,6 +39,7 @@ impl fmt::Display for Capability {
         f.write_str(match self {
             Self::Inventory => "inventory",
             Self::Search => "search",
+            Self::Info => "info",
             Self::Prepare => "prepare",
             Self::Verify => "verify",
             Self::Apply => "apply",
@@ -48,6 +54,7 @@ impl fmt::Display for Capability {
 /// policy permits, and is never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageRequest {
+    pub repository: Option<RepositoryName>,
     pub name: PackageName,
     pub version: Option<VersionConstraint>,
     pub sources: BTreeSet<SourceId>,
@@ -62,14 +69,72 @@ pub struct PackageCandidate {
     /// The backend's own version text, never normalized.
     pub version_raw: String,
     pub arch: String,
+    pub description: Option<String>,
+}
+
+/// Everything known about one candidate. A field that the backend does not report is `None`,
+/// which means unknown and never "none" or zero.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageDetail {
+    #[serde(flatten)]
+    pub candidate: PackageCandidate,
+    pub url: Option<String>,
+    pub licenses: Option<Vec<String>>,
+    /// The backend's own text, such as `120.56 KiB`. It may be rounded.
+    pub download_size_raw: Option<String>,
+    pub installed_size_raw: Option<String>,
+}
+
+/// The local copy of one repository's package list that a lookup read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageIndex {
+    pub source_id: SourceId,
+    pub repository: String,
+    /// When the repository published the list. `None` means that there is no local copy, so the
+    /// lookup says nothing about this repository.
+    pub published_at: Option<Timestamp>,
+}
+
+/// The records that a lookup found, and what it looked through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lookup<T> {
+    /// Empty means that the lookup worked and found nothing.
+    pub found: Vec<T>,
+    pub indexes: Vec<PackageIndex>,
+}
+
+/// Why a package is installed, as its own package manager recorded it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstallReason {
+    /// Somebody asked for this package.
+    Explicit,
+    /// Another package needed it.
+    Dependency,
+    /// The backend gave no reason. Never treat this as [`InstallReason::Dependency`].
+    Unknown,
+}
+
+impl fmt::Display for InstallReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Explicit => "explicit",
+            Self::Dependency => "dependency",
+            Self::Unknown => "unknown-reason",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledPackage {
     pub name: String,
-    pub version_raw: String,
     pub arch: String,
+    /// The backend's own version text, never normalized.
+    pub version_raw: String,
+    pub reason: InstallReason,
 }
 
 /// What a completed mutation did. `Unchanged` is something the backend states, never a default.
@@ -137,19 +202,28 @@ pub trait Backend {
     /// which would claim that the backend supports nothing.
     fn capabilities(&self, target: &Target) -> Result<BTreeSet<Capability>, BackendFailure>;
 
+    /// Every installed package, or an error. A backend that could read only a part must fail.
     fn inventory(
         &self,
         target: &Target,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<InstalledPackage>, BackendFailure>;
 
-    /// An empty list means that the lookup worked and found nothing.
+    /// Candidates that match the request. It never refreshes the package lists.
     fn search(
         &self,
         target: &Target,
         request: &PackageRequest,
         progress: &mut dyn FnMut(&str),
-    ) -> Result<Vec<PackageCandidate>, BackendFailure>;
+    ) -> Result<Lookup<PackageCandidate>, BackendFailure>;
+
+    /// Every candidate with exactly the requested name. It never refreshes the package lists.
+    fn info(
+        &self,
+        target: &Target,
+        request: &PackageRequest,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Lookup<PackageDetail>, BackendFailure>;
 
     /// The only method that may change anything. Read-only adapters keep this default.
     fn apply(

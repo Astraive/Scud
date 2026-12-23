@@ -94,6 +94,11 @@ identifier!(
     "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
 );
 identifier!(
+    /// One repository of a source, such as `extra`. It is also the qualifier in `arch:extra/jq`.
+    RepositoryName, "repository name", is_name_char,
+    "use ASCII letters, digits and `@._+-`, not starting with `-` or `.`"
+);
+identifier!(
     /// A native package name or application ID, kept in the backend's own spelling.
     PackageName, "package name", is_name_char,
     "use ASCII letters, digits and `@._+-`, not starting with `-` or `.`"

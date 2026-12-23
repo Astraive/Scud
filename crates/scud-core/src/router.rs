@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 
 use crate::{
     ApplyOutcome, Backend, BackendFailure, Capability, Cause, EffectiveSettings, EnvironmentRecord,
-    Error, InstalledPackage, Operation, PackageCandidate, PackageRequest, PackageSelector,
-    SourceId, StateCode, Target, TargetIdentity,
+    Error, InstalledPackage, Lookup, Operation, PackageCandidate, PackageDetail, PackageIndex,
+    PackageRequest, PackageSelector, SourceId, StateCode, Target, TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -36,6 +36,17 @@ impl<'a> Router<'a> {
         Self { backends, settings }
     }
 
+    /// The environment that an operation without a package would use. It asks the backends which
+    /// environments they have and dispatches nothing.
+    pub fn target(&self, operation: Operation) -> Result<TargetIdentity, Error> {
+        let bound = self
+            .bind(None)
+            .map_err(|cause| Error::new(cause, Some(operation)))?;
+        Ok(Target::bind(bound.backend.id(), &bound.record)
+            .identity()
+            .clone())
+    }
+
     pub fn inventory(&self, progress: Progress) -> Result<Answer<Vec<InstalledPackage>>, Error> {
         let bound = self
             .bind(None)
@@ -51,23 +62,59 @@ impl<'a> Router<'a> {
         &self,
         selector: &PackageSelector,
         progress: Progress,
-    ) -> Result<Answer<Vec<PackageCandidate>>, Error> {
+    ) -> Result<Answer<Lookup<PackageCandidate>>, Error> {
         let (bound, request) = self
             .route(selector)
             .map_err(|cause| Error::new(cause, Some(Operation::Search)))?;
         bound.dispatch(Operation::Search, Capability::Search, |target| {
-            let mut candidates = bound.backend.search(target, &request, progress)?;
-            // The request limits the sources. A backend that ignores the limit is not trusted.
-            if candidates
-                .iter()
-                .any(|found| !request.sources.contains(&found.source_id))
-            {
-                return Err(BackendFailure::Unknown(StateCode::new(
-                    "unrequested-source",
-                )));
-            }
-            candidates.sort();
-            Ok(candidates)
+            let mut lookup = bound.backend.search(target, &request, progress)?;
+            check_sources(lookup.found.iter(), &request)?;
+            lookup.found.sort();
+            Ok(lookup)
+        })
+    }
+
+    /// Finds the one candidate that the selector names. A name that fits several is an error,
+    /// because picking one of them would be a guess.
+    pub fn info(
+        &self,
+        selector: &PackageSelector,
+        progress: Progress,
+    ) -> Result<Answer<(PackageDetail, Vec<PackageIndex>)>, Error> {
+        let (bound, request) = self
+            .route(selector)
+            .map_err(|cause| Error::new(cause, Some(Operation::Info)))?;
+        let Answer { target, value } =
+            bound.dispatch(Operation::Info, Capability::Info, |target| {
+                let lookup = bound.backend.info(target, &request, progress)?;
+                check_sources(lookup.found.iter().map(|found| &found.candidate), &request)?;
+                Ok(lookup)
+            })?;
+        let mut found = value.found;
+        found.sort();
+        if found.len() == 1 {
+            return Ok(Answer {
+                target,
+                value: (found.remove(0), value.indexes),
+            });
+        }
+        let cause = match found.as_slice() {
+            [] => Cause::PackageNotFound(selector.clone()),
+            several => Cause::AmbiguousPackage(
+                several
+                    .iter()
+                    .map(|PackageDetail { candidate, .. }| {
+                        format!(
+                            "{}:{}/{}",
+                            candidate.source_id, candidate.repository, candidate.name
+                        )
+                    })
+                    .collect(),
+            ),
+        };
+        Err(Error {
+            target: Some(Box::new(target)),
+            ..Error::new(cause, Some(Operation::Info))
         })
     }
 
@@ -106,6 +153,7 @@ impl<'a> Router<'a> {
             return Err(Cause::NoPermittedSource(bound.record.environment_id));
         }
         let request = PackageRequest {
+            repository: selector.repository.clone(),
             name: selector.name.clone(),
             version: selector.version.clone(),
             sources,
@@ -184,6 +232,20 @@ impl<'a> Router<'a> {
                     .collect(),
             )),
         }
+    }
+}
+
+/// The request limits the sources. A backend that ignores the limit is not trusted.
+fn check_sources<'c>(
+    mut found: impl Iterator<Item = &'c PackageCandidate>,
+    request: &PackageRequest,
+) -> Result<(), BackendFailure> {
+    if found.all(|candidate| request.sources.contains(&candidate.source_id)) {
+        Ok(())
+    } else {
+        Err(BackendFailure::Unknown(StateCode::new(
+            "unrequested-source",
+        )))
     }
 }
 

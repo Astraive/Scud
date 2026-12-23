@@ -1,0 +1,40 @@
+name: Arch root
+'on':
+  pull_request:
+    paths:
+      - adapters/pacman/**
+      - crates/**
+      - tests/arch-root/**
+      - Cargo.lock
+      - .github/workflows/arch-root.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: arch-root-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pacman:
+    name: Scud against pacman
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit itself, not GitHub's temporary merge, so that the log names a real revision.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check the harness
+        run: python3 -B -m unittest discover -s tests/arch-root -v
+      - name: Build Scud and the adapter tests
+        run: |
+          rustup toolchain install
+          cargo build --locked --bin scud
+          tests=$(cargo test --locked --no-run --package scud-adapter-pacman --test native --message-format json \
+            | jq -r 'select(.executable != null) | .executable')
+          echo "NATIVE_TESTS=$tests" >> "$GITHUB_ENV"
+      - name: Run them in the pinned Arch root
+        run: |
+          sudo python3 -B tests/arch-root/run.py --measure \
+            --scud target/debug/scud --native-tests "$NATIVE_TESTS"

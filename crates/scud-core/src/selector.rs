@@ -2,16 +2,17 @@ use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{IdentifierError, PackageName, SourceId};
+use crate::{IdentifierError, PackageName, RepositoryName, SourceId};
 
-/// A package request as typed: `[source:]name[<relation>version]`, for example `jq`,
-/// `ubuntu:jq` or `arch:jq>=1.7`.
+/// A package request as typed: `[source:][repository/]name[<relation>version]`, for example `jq`,
+/// `ubuntu:jq`, `extra/jq` or `arch:jq>=1.7`.
 ///
 /// Parsing splits the text and nothing more. It does not look anything up, and the version stays
 /// in the backend's own syntax because only the backend can compare it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageSelector {
     pub source: Option<SourceId>,
+    pub repository: Option<RepositoryName>,
     pub name: PackageName,
     pub version: Option<VersionConstraint>,
 }
@@ -68,8 +69,13 @@ impl FromStr for PackageSelector {
             Some((source, name)) => (Some(source.parse()?), name),
             None => (None, head),
         };
+        let (repository, name) = match name.split_once('/') {
+            Some((repository, name)) => (Some(repository.parse()?), name),
+            None => (None, name),
+        };
         Ok(Self {
             source,
+            repository,
             name: name.parse()?,
             version,
         })
@@ -98,6 +104,9 @@ impl fmt::Display for PackageSelector {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(source) = &self.source {
             write!(f, "{source}:")?;
+        }
+        if let Some(repository) = &self.repository {
+            write!(f, "{repository}/")?;
         }
         write!(f, "{}", self.name)?;
         if let Some(VersionConstraint { relation, version }) = &self.version {
@@ -128,7 +137,13 @@ mod tests {
 
         let qualified = parse("ubuntu:jq");
         assert_eq!(qualified.source, Some("ubuntu".parse().unwrap()));
+        assert_eq!(qualified.repository, None);
         assert_eq!(qualified.name.as_str(), "jq");
+
+        let repository = parse("arch:extra/jq");
+        assert_eq!(repository.source, Some("arch".parse().unwrap()));
+        assert_eq!(repository.repository, Some("extra".parse().unwrap()));
+        assert_eq!(repository.name.as_str(), "jq");
 
         let constrained = parse("ubuntu-24.04:libstdc++6>=1:14.2-0ubuntu1~24");
         assert_eq!(constrained.source, Some("ubuntu-24.04".parse().unwrap()));
@@ -144,7 +159,7 @@ mod tests {
 
     #[test]
     fn every_relation_survives_display() {
-        for text in ["jq=1", "jq>=1", "jq<=1", "jq>1", "arch:jq<1:2.0-1"] {
+        for text in ["jq=1", "jq>=1", "jq<=1", "extra/jq>1", "arch:jq<1:2.0-1"] {
             assert_eq!(parse(text).to_string(), text);
         }
     }
@@ -160,6 +175,9 @@ mod tests {
             "-jq",
             "../jq",
             "/usr/bin/jq",
+            "usr/bin/jq",
+            "extra/",
+            "extra/arch:jq",
             "j q",
             "jq=",
             "jq>>1",

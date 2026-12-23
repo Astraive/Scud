@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Capability, EnvironmentId, IdentifierError, Operation, Origin,
-    Scope, SelectorError, SettingsError, SourceId, Status, TargetIdentity,
+    PackageSelector, Scope, SelectorError, SettingsError, SourceId, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -59,6 +59,10 @@ pub enum Cause {
     NoEnvironment(Scope),
     #[error("more than one environment fits ({}); name one with `--env`", join(.0))]
     AmbiguousEnvironment(Vec<EnvironmentId>),
+    #[error("none of the package lists that were looked through has `{0}`")]
+    PackageNotFound(PackageSelector),
+    #[error("more than one package fits: {}; name one of them", .0.join(", "))]
+    AmbiguousPackage(Vec<String>),
     #[error("backend `{backend}` does not support `{capability}` for this request")]
     MissingCapability {
         backend: BackendId,
@@ -86,6 +90,8 @@ pub enum Domain {
     Policy,
     Capability,
     Backend,
+    /// Scud's own record of what is installed.
+    Store,
 }
 
 /// Whether repeating the same request makes sense.
@@ -147,6 +153,12 @@ impl Cause {
             ),
             Self::AmbiguousEnvironment(_) => {
                 ("target-ambiguous", Domain::Target, Rejected, Retry::Never)
+            }
+            Self::PackageNotFound(_) => {
+                ("package-not-found", Domain::Request, Rejected, Retry::Never)
+            }
+            Self::AmbiguousPackage(_) => {
+                ("package-ambiguous", Domain::Request, Rejected, Retry::Never)
             }
             Self::MissingCapability { .. } => (
                 "missing-capability",
