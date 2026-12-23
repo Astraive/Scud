@@ -64,6 +64,7 @@ impl Shell {
             state: Some(self.directory.path().join("state")),
             now: &|| UNIX_EPOCH + Duration::from_secs(self.now),
             width: self.width,
+            foreign: None,
         };
         let arguments = ["scud"]
             .into_iter()

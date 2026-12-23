@@ -297,7 +297,7 @@ impl EffectiveSettings {
     }
 
     /// The setting that excludes `source`, if one does.
-    pub(crate) fn exclusion(&self, source: &SourceId) -> Option<&Origin> {
+    pub fn exclusion(&self, source: &SourceId) -> Option<&Origin> {
         excluding(&self.sources.as_ref()?.limits, source).map(|limit| &limit.origin)
     }
 }
