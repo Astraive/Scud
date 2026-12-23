@@ -40,6 +40,12 @@ const DOWNLOADED: &str = r#"eval "$(apt-config shell cache Dir::Cache::archives/
 const GUARD: &str = r#"sed '1,/^$/d' | while read -r name old oldarch x x new newarch x what; do case $what in '**CONFIGURE**') ;; '**REMOVE**') echo "$name $old $oldarch - - - -" ;; *) echo "$name $old $oldarch $new $newarch ${what##*/} $(sha256sum < "$what" | cut -d ' ' -f 1)" ;; esac; done | LC_ALL=C sort | sha256sum | grep -q "^@PLAN@ " || { echo scud-refuses-another-plan >&2; exit 1; }"#;
 const REFUSED: &str = "scud-refuses-another-plan";
 
+/// Prints the name of each package, given with two versions, whose first version is the newer one.
+const NEWER: &str = r#"while test $# -gt 0; do
+    dpkg --compare-versions "$2" gt "$3" && echo "$1"
+    shift 3
+done"#;
+
 /// How an operation gets into APT's log.
 fn mark(operation_id: &str) -> String {
     format!("Scud::Operation={operation_id}")
@@ -450,6 +456,7 @@ fn additions(
         .iter()
         .map(|package| (package.name.as_str(), package))
         .collect();
+    let downgrades = root.downgrades(&simulation.selected, progress)?;
     let mut download = 0;
     for package in &simulation.selected {
         let same = |record: &&Record| {
@@ -473,9 +480,7 @@ fn additions(
         proposal.actions.push(Action {
             effect: match &package.before {
                 None => Effect::Install,
-                Some(before) if root.is_newer(before, &package.after, progress)? => {
-                    Effect::Downgrade
-                }
+                Some(_) if downgrades.contains(package.name.as_str()) => Effect::Downgrade,
                 Some(_) => Effect::Upgrade,
             },
             reason: match before {
@@ -699,13 +704,21 @@ impl Root<'_> {
         }
     }
 
-    fn is_newer(&self, one: &str, other: &str, progress: Progress) -> Result<bool> {
-        let words = ["/usr/bin/dpkg", "--compare-versions", one, "gt", other];
-        match self.execute(words, progress)?.code {
-            0 => Ok(true),
-            1 => Ok(false),
-            _ => Err(malformed()),
-        }
+    /// The packages whose installed version is newer than the selected one.
+    fn downgrades<'s>(
+        &self,
+        selected: &'s [Selected],
+        progress: Progress,
+    ) -> Result<BTreeSet<&'s str>> {
+        let changed = selected.iter().filter_map(|package| {
+            let before = package.before.as_deref()?;
+            Some([package.name.as_str(), before, package.after.as_str()])
+        });
+        let words: Vec<_> = changed.flatten().collect();
+        let newer = self.script(NEWER, &words, progress)?;
+        let newer: BTreeSet<_> = newer.lines().collect();
+        let names = selected.iter().map(|package| package.name.as_str());
+        Ok(names.filter(|name| newer.contains(name)).collect())
     }
 }
 

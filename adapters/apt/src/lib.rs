@@ -22,7 +22,7 @@ mod root;
 mod solve;
 
 use index::Index;
-use root::{Progress, Root, failure, unknown};
+use root::{Progress, Root, failure};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
@@ -133,7 +133,7 @@ impl<'a> AptBackend<'a> {
             for problem in problems {
                 progress(&problem);
             }
-            return Err(unknown("unapproved-repository"));
+            return Err(BackendFailure::VerificationFailed);
         }
         root.lookup(request, only_name, &index, progress)
     }
