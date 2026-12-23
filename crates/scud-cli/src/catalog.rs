@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env::consts::ARCH,
+    time::Duration,
 };
 
 use scud_catalog::{Catalog, Looked};
@@ -20,6 +21,9 @@ use crate::{
     change::{self, ChangeOptions},
     human, placement, sources,
 };
+
+/// How long somebody else may need to fetch the first package lists of an environment.
+const FIRST_LISTS: u16 = 300;
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
@@ -558,7 +562,10 @@ fn in_new_environment(
         ));
     }
     let inside = settings.clone().within(environment.clone());
-    Router::new(context.backends, &inside).refresh(progress)?;
+    // Whoever accepted the same proposal at the same moment may be fetching them right now.
+    let router = Router::new(context.backends, &inside);
+    let wait = Duration::from_secs(FIRST_LISTS.into());
+    change::refresh(&router, wait, context, progress)?;
     // Within a named environment, a package without a source would be the environment's own.
     let selector = PackageSelector {
         source: Some(source.id.clone()),
@@ -567,6 +574,7 @@ fn in_new_environment(
     let mut envelope = install(
         &Installation {
             selector: &selector,
+            options: &installation.options.waiting(FIRST_LISTS),
             accepted: None,
             ..*installation
         },

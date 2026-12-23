@@ -223,6 +223,9 @@ def bootstrap(routing):
         scud {line} --new-env {proposal} --scope system --json < /dev/null > /tmp/scud-3 2> /dev/null; wait
         jq -s -c . /tmp/scud-1 /tmp/scud-2 /tmp/scud-3; rm /tmp/scud-1 /tmp/scud-2 /tmp/scud-3""")
     *same, system = json.loads(text)
+    for one in same:
+        if not one["payload"]:
+            print(json.dumps(one, indent=2))
     made = [one["payload"]["routing"]["created"] for one in same]
     print(f"     made: {made}; the system's: {[one['code'] for one in system['diagnostics']]}")
     [environment] = [one for one in made if one]
