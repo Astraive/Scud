@@ -53,6 +53,8 @@ struct Held {
     problems: Vec<RuntimeProblem>,
     /// What runs in every root.
     programs: Vec<String>,
+    /// Where the last program was started.
+    started_in: String,
     os_release: Option<&'static str>,
     sources: Option<String>,
 }
@@ -240,6 +242,7 @@ impl Runtime for StandIn {
     ) -> Result<Child, EnvironmentError> {
         self.call("attach", &format!("{streams:?}"))?;
         assert_eq!(self.held().containers[name].1, "running");
+        self.held().started_in = program.directory.to_owned();
         let input = match streams {
             Streams::Output => Stdio::null(),
             _ => Stdio::inherit(),
@@ -341,6 +344,7 @@ struct Shell {
     answer: Option<bool>,
     asked: Mutex<String>,
     uid: u32,
+    directory_of_caller: Option<PathBuf>,
 }
 
 impl Shell {
@@ -353,6 +357,7 @@ impl Shell {
             answer: None,
             asked: Mutex::default(),
             uid: 1000,
+            directory_of_caller: None,
         }
     }
 
@@ -404,6 +409,7 @@ impl Shell {
                 input_is_terminal: terminal,
                 output_is_terminal: terminal,
                 terminal_type: Some("xterm".to_owned()),
+                directory: self.directory_of_caller.clone(),
             }),
         };
         let line = ["scud"].iter().chain(words);
@@ -1480,6 +1486,28 @@ fn a_project_is_shared_only_after_a_preview_and_never_replaced_by_more() {
         shell.json("inspect dev")["payload"]["access"],
         preview["payload"]["access"]
     );
+    // A program starts where its caller is, if that is in the project. Being somewhere else gives
+    // it nothing more, also beside the project or in a link to the outside.
+    fs::create_dir(project.join("src")).unwrap();
+    fs::create_dir(home.join("code/app-2")).unwrap();
+    for (place, expected) in [
+        ("code/app", "/projects/app"),
+        ("code/app/src", "/projects/app/src"),
+        ("code", "/home"),
+        ("code/app-2", "/home"),
+        ("", "/home"),
+    ] {
+        shell.directory_of_caller = Some(home.join(place).components().collect());
+        let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
+        assert_eq!(end, End::Program(0));
+        assert_eq!(shell.runtime.held().started_in, expected, "{place}");
+        let shares = &shell.runtime.held().shares[&first];
+        assert_eq!(
+            (shares.len(), &shares[0].source[..]),
+            (1, project.to_str().unwrap())
+        );
+    }
+    fs::remove_dir(project.join("src")).unwrap();
     // Nobody else gets a directory in it, where a program of this one could exchange it.
     fs::create_dir(project.join("part")).unwrap();
     let inner = format!(

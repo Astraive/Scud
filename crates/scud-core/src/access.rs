@@ -99,6 +99,15 @@ pub struct Share {
 }
 
 impl Share {
+    /// Where a directory of the machine is in the environment. `None` when this does not share it.
+    pub fn inside(&self, directory: &Path) -> Option<String> {
+        let rest = directory.strip_prefix(&self.source).ok()?.to_str()?;
+        Some(match rest {
+            "" => self.target.clone(),
+            rest => format!("{}/{rest}", self.target),
+        })
+    }
+
     /// Refuses a directory inside of another shared one, in whatever environment, and the other
     /// way round. A program that can write in the outer one could put a symbolic link in the place
     /// of the inner one. Two environments may share the same directory, because neither can
