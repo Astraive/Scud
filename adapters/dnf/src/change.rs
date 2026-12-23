@@ -1,0 +1,572 @@
+//! Plans a change with DNF's solver, and lets DNF carry it out.
+
+use std::collections::BTreeSet;
+
+use scud_core::{
+    ActionCause, AuthorizedPlan, BackendFailure, Blocker, BlockerCode, Completion, Component,
+    Digest, Effect, Ending, Evidence, Impact, Inputs, InstalledPackage, Leftovers, PackageChange,
+    Plan, Proposal, Repository, SignatureVerdict, SourceTrust, TargetIdentity,
+};
+use scud_runtime::Finished;
+use serde::Deserialize;
+
+use crate::{
+    DnfBackend, Staged,
+    root::{Progress, Root, installed, malformed, unknown},
+    solve::{Solution, Wanted, nevra},
+};
+
+type Result<T> = std::result::Result<T, BackendFailure>;
+
+/// Prints the versions and the digest of the whole effective configuration.
+const AUTHORITY: &str = r"rpm --query --queryformat '%{EVR}\n' dnf5 rpm &&
+    { dnf5 --dump-main-config; dnf5 '--dump-repo-config=*'; } | sha256sum | cut -d ' ' -f 1";
+
+/// Checks package files with the keys of one keyring and nothing else, whatever RPM trusts
+/// otherwise. Prints for each file, on lines of their own, what RPM says and how it ended.
+const SIGNATURES: &str = r#"keys=$(mktemp -d) && cd "$1" || exit
+rpmkeys --dbpath "$keys" --import "$2" || exit
+shift 2
+for file; do
+    rpmkeys --dbpath "$keys" --checksig --verbose "$file"
+    printf '\036%s\036' $?
+done
+rm -r "$keys""#;
+
+/// Prints the digest and the name of each file of a stored transaction.
+const MEASURE: &str =
+    r#"cd "$1" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum"#;
+
+/// Runs a command if a stored transaction still has exactly the files that were checked. Nothing
+/// of RPM can start before that. Whatever is exchanged later still needs a trusted signature.
+const REPLAY: &str = r#"directory=$1; expected=$2; shift 2
+found=$(cd "$directory" && find . -type f -printf '%P\n' | LC_ALL=C sort | xargs -d '\n' sha256sum | sha256sum)
+test "${found%% *}" = "$expected" || exit 66
+exec "$@""#;
+const EXCHANGED: i32 = 66;
+
+/// It never removes a package except one that a new one replaces.
+const UPGRADE: [&str; 1] = ["upgrade"];
+
+/// How an operation gets into DNF's history.
+fn mark(operation_id: &str) -> String {
+    format!("--comment=Scud::Operation={operation_id}")
+}
+
+fn blocker(code: BlockerCode, message: impl Into<String>) -> Blocker {
+    Blocker {
+        code,
+        message: message.into(),
+    }
+}
+
+/// What to ask DNF for, from a plan that it has answered.
+fn request(plan: &Plan) -> Result<Vec<String>> {
+    if plan.package.is_none() {
+        return Ok(UPGRADE.map(str::to_owned).into());
+    }
+    let mut actions = plan.proposal.actions.iter();
+    let requested = actions
+        .find(|action| action.cause == ActionCause::Requested)
+        .ok_or_else(|| unknown("no-requested-package"))?;
+    Ok(match &requested.after_version_raw {
+        Some(version) => install(&requested.name, version, &requested.arch),
+        None => remove(&requested.name),
+    })
+}
+
+fn install(name: &str, version: &str, arch: &str) -> Vec<String> {
+    // The whole name of one package, so DNF cannot take another candidate.
+    vec![
+        "install".to_owned(),
+        "--allow-downgrade".to_owned(),
+        nevra(name, version, arch),
+    ]
+}
+
+fn remove(name: &str) -> Vec<String> {
+    vec![
+        "remove".to_owned(),
+        "--no-autoremove".to_owned(),
+        name.to_owned(),
+    ]
+}
+
+impl DnfBackend<'_> {
+    pub(crate) fn propose(
+        &self,
+        root: &Root,
+        change: &PackageChange,
+        progress: Progress,
+    ) -> Result<Proposal> {
+        let installed = installed(root, progress)?;
+        let takes_packages = !matches!(change, PackageChange::Remove(_));
+        let (used, problems) = match takes_packages {
+            true => root.repositories(progress)?,
+            false => (Vec::new(), Vec::new()),
+        };
+        let ids: Vec<_> = used.iter().flat_map(|one| one.suites.clone()).collect();
+        let indexes = root.indexes(&ids, progress)?;
+        let text = root.script(AUTHORITY, &[], progress)?;
+        let [dnf, rpm, configuration] = text.lines().collect::<Vec<_>>()[..] else {
+            return Err(malformed());
+        };
+        let lists = indexes.iter();
+        let mut proposal = Proposal {
+            inputs: Inputs {
+                authority: [
+                    ("dnf", dnf),
+                    ("rpm", rpm),
+                    ("configuration", configuration),
+                    ("root", &root.record.root),
+                ]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into(),
+                installed: Digest::of_inventory(&installed),
+                package_lists: lists
+                    .filter_map(|index| Some((index.repository.clone(), index.digest.clone()?)))
+                    .collect(),
+            },
+            nothing_to_do: false,
+            actions: Vec::new(),
+            trust: Vec::new(),
+            blockers: Vec::new(),
+            // The user is root in the environment.
+            requires_root: false,
+            impact: Impact::default(),
+            leftovers: None,
+            synchronizes: false,
+            remarks: Vec::new(),
+        };
+        if !root.state.is_usable() {
+            proposal.blockers.push(blocker(
+                BlockerCode::Incomplete,
+                "an earlier change of this environment was not finished; run `scud reconcile`",
+            ));
+        }
+        let incomplete = installed.iter().filter(|one| one.incomplete.is_some());
+        proposal.blockers.extend(incomplete.map(|package| {
+            let message =
+                format!("{package}; `dnf5 remove --duplicates` in the environment finishes it");
+            blocker(BlockerCode::Incomplete, message)
+        }));
+        let unapproved = problems.into_iter();
+        proposal
+            .blockers
+            .extend(unapproved.map(|problem| blocker(BlockerCode::UnapprovedSource, problem)));
+        if proposal.blockers.is_empty() {
+            let lists = indexes.iter().filter_map(|index| {
+                let missing = || {
+                    let repository = &index.repository;
+                    format!(
+                        "there is no package list of `{repository}`; `scud sources refresh` gets it"
+                    )
+                };
+                let problem = index.problem.clone();
+                problem.or_else(|| index.digest.is_none().then(missing))
+            });
+            proposal
+                .blockers
+                .extend(lists.map(|problem| blocker(BlockerCode::PackageLists, problem)));
+        }
+        if proposal.blockers.is_empty() {
+            match change {
+                PackageChange::Install(wanted) => {
+                    let words = install(&wanted.name, &wanted.version_raw, &wanted.arch);
+                    let solution =
+                        self.solve(root, &words, Some(&wanted.name), &installed, progress)?;
+                    fill(&mut proposal, solution, &used);
+                }
+                PackageChange::Update => {
+                    let words = UPGRADE.map(str::to_owned);
+                    let solution = self.solve(root, &words, None, &installed, progress)?;
+                    fill(&mut proposal, solution, &used);
+                }
+                PackageChange::Remove(name) => {
+                    self.removal(root, &mut proposal, name.as_str(), &installed, progress)?;
+                }
+            }
+        }
+        // Everything has to be about one state.
+        if root.indexes(&ids, progress)? != indexes
+            || crate::root::installed(root, progress)? != installed
+        {
+            return Err(BackendFailure::Busy);
+        }
+        Ok(proposal)
+    }
+
+    fn solve(
+        &self,
+        root: &Root,
+        request: &[String],
+        name: Option<&str>,
+        installed: &[InstalledPackage],
+        progress: Progress,
+    ) -> Result<Solution> {
+        let request: Vec<_> = request.iter().map(String::as_str).collect();
+        let wanted = Wanted {
+            name,
+            source: &root.record.distribution,
+            installed,
+        };
+        // Not the directory of `stage`, because a plan is made once more after that.
+        let directory = format!("{}-plan", self.directory);
+        let solution = root.solve(&directory, &request, wanted, progress);
+        root.script(r#"rm -rf "$1""#, &[&directory], progress)?;
+        solution
+    }
+
+    fn removal(
+        &self,
+        root: &Root,
+        proposal: &mut Proposal,
+        name: &str,
+        installed: &[InstalledPackage],
+        progress: Progress,
+    ) -> Result<()> {
+        if !installed.iter().any(|package| package.name == name) {
+            proposal.nothing_to_do = true;
+            return Ok(());
+        }
+        let solution = self.solve(root, &remove(name), Some(name), installed, progress)?;
+        proposal.blockers = solution.blockers;
+        let others: Vec<_> = solution
+            .actions
+            .iter()
+            .filter(|action| action.cause != ActionCause::Requested)
+            .map(|action| action.name.as_str())
+            .collect();
+        if !others.is_empty() {
+            let message = format!("{name} is needed by {}", others.join(", "));
+            proposal
+                .blockers
+                .push(blocker(BlockerCode::RequiredBy, message));
+        }
+        if !proposal.blockers.is_empty() {
+            return Ok(());
+        }
+        if !matches!(&solution.actions[..], [only] if only.effect == Effect::Remove) {
+            return Err(unknown("unexpected-removal"));
+        }
+        proposal.actions = solution.actions;
+        // What DNF would take along if Scud let it.
+        let more = ["remove".to_owned(), name.to_owned()];
+        let more = self.solve(root, &more, Some(name), installed, progress)?;
+        let unneeded = more.actions.into_iter().map(|action| action.name);
+        // RPM renames a changed configuration file and deletes an unchanged one.
+        let changed = r#"rpm --verify "$1" | sed -n 's/^..5......  c \(.*\)$/\1.rpmsave/p'"#;
+        let kept = root.script(changed, &[name], progress)?;
+        proposal.leftovers = Some(Leftovers {
+            unneeded: Some(unneeded.filter(|one| one != name).collect()),
+            kept_configuration: Some(kept.lines().map(str::to_owned).collect()),
+        });
+        proposal.impact.download_bytes = Some(0);
+        Ok(())
+    }
+
+    /// Stores the planned transaction again, requires that it is the planned one, and checks the
+    /// signature of every file in it.
+    pub(crate) fn stage(
+        &self,
+        root: &Root,
+        plan: &Plan,
+        progress: Progress,
+    ) -> Result<Vec<Evidence>> {
+        if !plan.proposal.trust.is_empty() {
+            progress("Getting the packages");
+        }
+        let installed = installed(root, progress)?;
+        let request = request(plan)?;
+        let request: Vec<_> = request.iter().map(String::as_str).collect();
+        let actions = plan.proposal.actions.iter();
+        let mut requested = actions
+            .filter(|action| action.cause == ActionCause::Requested)
+            .map(|action| action.name.as_str());
+        let wanted = Wanted {
+            name: requested.next(),
+            source: &root.record.distribution,
+            installed: &installed,
+        };
+        let solution = root.solve(&self.directory, &request, wanted, progress)?;
+        if solution.actions != plan.proposal.actions {
+            return Err(BackendFailure::Stale(vec![Component::Proposal]));
+        }
+        let (repositories, _) = root.repositories(progress)?;
+        let mut evidence = Vec::new();
+        for repository in &repositories {
+            let own: Vec<_> = plan
+                .proposal
+                .actions
+                .iter()
+                .filter_map(|action| action.artifact.as_ref())
+                .filter(|artifact| repository.suites.contains(&artifact.repository))
+                .collect();
+            if own.is_empty() {
+                continue;
+            }
+            let packages = format!("{}/packages", self.directory);
+            let mut words = vec![packages.as_str(), repository.signed_by.as_str()];
+            words.extend(own.iter().map(|artifact| artifact.file_name.as_str()));
+            let verdicts = verdicts(&root.script(SIGNATURES, &words, progress)?);
+            if verdicts.len() != own.len() {
+                return Err(malformed());
+            }
+            for (artifact, verdict) in own.into_iter().zip(verdicts) {
+                if verdict.is_err() {
+                    progress(&format!(
+                        "{} has no signature that {} accepts",
+                        artifact.file_name, repository.signed_by
+                    ));
+                }
+                evidence.push(Evidence {
+                    file_name: artifact.file_name.clone(),
+                    sha256: artifact.sha256.clone(),
+                    signature: match verdict {
+                        Ok(()) => SignatureVerdict::Trusted,
+                        Err(()) => return Err(BackendFailure::VerificationFailed),
+                    },
+                });
+            }
+        }
+        let measured = root.script(MEASURE, &[&self.directory], progress)?;
+        for proof in &mut evidence {
+            // Measured after the signature was checked, so that both are about the same content.
+            let end = format!("  packages/{}", proof.file_name);
+            let line = measured.lines().find_map(|line| line.strip_suffix(&end));
+            let digest = line.ok_or_else(malformed)?;
+            proof.sha256 = digest.to_owned().try_into().map_err(|_| malformed())?;
+        }
+        *self.staged.borrow_mut() = Some(Staged {
+            plan: plan.id.clone(),
+            files: Digest::of(measured),
+        });
+        Ok(evidence)
+    }
+
+    /// Lets DNF replay the stored transaction, unless it has other files than the checked ones.
+    pub(crate) fn commit(
+        &self,
+        target: &TargetIdentity,
+        authorized: &AuthorizedPlan,
+        operation_id: &str,
+        progress: Progress,
+    ) -> Result<Completion> {
+        let plan = authorized.plan();
+        if plan.proposal.trust.is_empty() {
+            // Nothing had to be fetched and checked, so nothing is stored yet.
+            self.stage(&self.open(target, false, progress)?, plan, progress)?;
+        }
+        let staged = self.staged.borrow_mut().take();
+        let staged = staged.filter(|staged| staged.plan == plan.id);
+        let files = staged.ok_or_else(|| unknown("not-staged"))?.files;
+        let run = |root: &scud_runtime::Root, _: &[InstalledPackage], progress: Progress| {
+            let mark = mark(operation_id);
+            let fixed = ["/usr/bin/sh", "-c", REPLAY, "sh", &self.directory];
+            let command = [files.as_str(), crate::root::DNF].into_iter();
+            let command = command.chain(crate::root::OPTIONS).chain([
+                mark.as_str(),
+                "replay",
+                &self.directory,
+            ]);
+            root.execute(fixed.into_iter().chain(command), progress)
+        };
+        let changed = self.roots.change(target, plan, progress, installed, run)?;
+        let (root, done) = (Root(changed.root), changed.done);
+        root.script(r#"rm -rf "$1""#, &[&self.directory], progress)?;
+        let printed = format!("{}\n{}", done.stdout, done.stderr);
+        // DNF adds an entry to its history right before it starts RPM, so without one no script
+        // has run.
+        if done.code != 0
+            && changed.after == changed.before
+            && entry(&root.history(progress)?, operation_id).is_none()
+            && (done.code == EXCHANGED || printed.contains("Failed to resolve the transaction"))
+        {
+            for line in printed.lines().filter(|line| !line.trim().is_empty()) {
+                progress(&format!("dnf: {line}"));
+            }
+            return Err(BackendFailure::Stale(vec![Component::Proposal]));
+        }
+        Ok(completion(&done, &printed))
+    }
+
+    pub(crate) fn logged_ending(
+        &self,
+        root: &Root,
+        operation_id: &str,
+        progress: Progress,
+    ) -> Result<Ending> {
+        let history = root.history(progress)?;
+        // DNF writes this only after RPM has run every script and trigger.
+        Ok(match entry(&history, operation_id) {
+            Some(entry) if entry.status == "Ok" => Ending::Ended,
+            _ => Ending::Missing,
+        })
+    }
+}
+
+/// What DNF would add, change and replace.
+fn fill(proposal: &mut Proposal, solution: Solution, used: &[Repository]) {
+    if !solution.skipped.is_empty() {
+        proposal.remarks.push(format!(
+            "not updated, because something would not fit: {}",
+            solution.skipped.join(", ")
+        ));
+    }
+    proposal.blockers = solution.blockers;
+    proposal.nothing_to_do = proposal.blockers.is_empty() && solution.actions.is_empty();
+    let artifacts = solution.actions.iter();
+    let artifacts: Vec<_> = artifacts
+        .filter_map(|action| Some((&action.name, action.artifact.as_ref()?)))
+        .collect();
+    let repositories: BTreeSet<_> = artifacts.iter().map(|(_, one)| &one.repository).collect();
+    proposal.trust = repositories
+        .into_iter()
+        .map(|id| {
+            let mut own = used.iter().filter(|one| one.suites.contains(id));
+            let keyring = own.next().map_or("", |one| one.signed_by.as_str());
+            SourceTrust {
+                repository: id.clone(),
+                // Two checks that do not stand in for each other. The first one is only about
+                // the lists and has no signature.
+                checks: vec![
+                    "lists: SHA256 of repomd.xml in the metalink, over TLS".to_owned(),
+                    format!("packages: OpenPGP signature by a key of {keyring}"),
+                ],
+                signature_required: true,
+                release_signed: false,
+            }
+        })
+        .collect();
+    // DNF gets the files to plan with them.
+    proposal.impact.download_bytes = Some(0);
+    proposal.impact.cached = artifacts.iter().map(|(name, _)| (*name).clone()).collect();
+    if solution.bytes > 0 {
+        proposal.remarks.push(format!(
+            "{} bytes are already in the cache of the environment, because DNF plans with the \
+             package files",
+            solution.bytes
+        ));
+    }
+    // DNF was not allowed to remove anything for this.
+    let removed = solution.actions.iter();
+    let removed = removed.filter(|action| {
+        action.effect == Effect::Remove && !matches!(action.cause, ActionCause::ReplacedBy { .. })
+    });
+    proposal.blockers.extend(removed.map(|action| {
+        blocker(
+            BlockerCode::Conflict,
+            format!("{} would have to go", action.name),
+        )
+    }));
+    proposal.actions = solution.actions;
+}
+
+/// Whether RPM accepted each file, and because of a signature. A digest alone is no reason.
+fn verdicts(text: &str) -> Vec<std::result::Result<(), ()>> {
+    let parts: Vec<_> = text.split('\u{1e}').collect();
+    parts
+        .chunks_exact(2)
+        .map(|pair| {
+            let mut lines = pair[0].lines().map(str::trim);
+            let is_signed = lines.any(|line| {
+                line.starts_with("Header OpenPGP")
+                    && line.contains("key fingerprint: ")
+                    && line.ends_with(": OK")
+            });
+            (is_signed && pair[1] == "0").then_some(()).ok_or(())
+        })
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct Entry {
+    command_line: String,
+    status: String,
+}
+
+/// What DNF's history says about one operation.
+fn entry<'h>(history: &'h [Entry], operation_id: &str) -> Option<&'h Entry> {
+    let mark = mark(operation_id);
+    history.iter().find(|entry| {
+        let mut words = entry.command_line.split_whitespace();
+        words.any(|word| word == mark)
+    })
+}
+
+impl Root<'_> {
+    fn history(&self, progress: Progress) -> Result<Vec<Entry>> {
+        let text = self.script("dnf5 --quiet history list --json", &[], progress)?;
+        serde_json::from_str(&text).map_err(|_| malformed())
+    }
+}
+
+fn completion(done: &Finished, printed: &str) -> Completion {
+    let lines = || printed.lines().map(str::trim);
+    let failed = lines().filter(|line| line.contains("scriptlet failed"));
+    let wanted = [
+        "Error",
+        "Failed",
+        "Transaction failed",
+        "Warning",
+        ">>> [RPM]",
+    ];
+    Completion {
+        succeeded: done.code == 0,
+        messages: lines()
+            .filter(|line| wanted.iter().any(|start| line.starts_with(start)))
+            .map(str::to_owned)
+            .collect(),
+        failed_steps: failed
+            .map(|line| line.trim_start_matches(">>> [RPM] ").to_owned())
+            .collect(),
+        new_configuration: lines()
+            .filter_map(|line| line.split_once(" created as "))
+            .map(|(_, path)| path.to_owned())
+            .filter(|path| path.ends_with(".rpmnew"))
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_digest_alone_is_no_signature() {
+        let signed = "a.rpm:\n    Header OpenPGP V4 RSA/SHA256 signature, key fingerprint: 4f50: OK\n\
+            \x20   Header SHA256 digest: OK\n\u{1e}0\u{1e}";
+        let unsigned = "a.rpm:\n    Header OpenPGP signature: NOTFOUND\n    Header SHA256 digest: OK\n\u{1e}0\u{1e}";
+        let damaged = signed.replace("\u{1e}0", "\u{1e}1");
+        let text = format!("{signed}{unsigned}{damaged}");
+        assert_eq!(verdicts(&text), [Ok(()), Err(()), Err(())]);
+    }
+
+    #[test]
+    fn only_a_clean_end_in_the_history_is_an_end() {
+        let text = r#"[{"id":3,"command_line":"dnf5 -y --comment=Scud::Operation=a-10 replay d","status":"Ok"},
+            {"id":2,"command_line":"dnf5 -y --comment=Scud::Operation=a-1 replay d","status":"Started"}]"#;
+        let history: Vec<Entry> = serde_json::from_str(text).unwrap();
+        assert_eq!(entry(&history, "a-10").unwrap().status, "Ok");
+        assert_eq!(entry(&history, "a-1").unwrap().status, "Started");
+        assert!(entry(&history, "a").is_none());
+    }
+
+    #[test]
+    fn the_output_names_failed_scripts_and_new_files() {
+        let printed = ">>> [RPM] %post(bad-1-1.noarch) scriptlet failed, exit status 1\n\
+            >>> [RPM] /etc/nanorc created as /etc/nanorc.rpmnew\nTransaction failed: Rpm transaction failed.\n";
+        let done = Finished {
+            code: 1,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let found = completion(&done, printed);
+        assert!(!found.succeeded && found.messages.len() == 3);
+        assert_eq!(
+            found.failed_steps,
+            ["%post(bad-1-1.noarch) scriptlet failed, exit status 1"]
+        );
+        assert_eq!(found.new_configuration, ["/etc/nanorc.rpmnew"]);
+    }
+}

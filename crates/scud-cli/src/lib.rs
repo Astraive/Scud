@@ -16,6 +16,7 @@ use std::{
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
 use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
 use scud_adapter_apt::AptBackend;
+use scud_adapter_dnf::DnfBackend;
 use scud_core::{
     Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope,
     EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation, Owner,
@@ -196,11 +197,16 @@ pub fn main(
         let owner = Owner::User { uid };
         EnvironmentRegistry::new(&foreign.user_records, owner, VERSION)
     };
-    let apt = foreign
-        .as_ref()
-        .map(|foreign| AptBackend::new(foreign.runtime, registry(foreign)));
+    let guests = foreign.as_ref().map(|foreign| {
+        (
+            AptBackend::new(foreign.runtime, registry(foreign)),
+            DnfBackend::new(foreign.runtime, registry(foreign)),
+        )
+    });
     let mut backends = backends.to_vec();
-    backends.extend(apt.as_ref().map(|apt| apt as &dyn Backend));
+    if let Some((apt, dnf)) = &guests {
+        backends.extend([apt as &dyn Backend, dnf]);
+    }
     let context = Context {
         backends: &backends,
         system_settings: system_settings.as_ref(),
