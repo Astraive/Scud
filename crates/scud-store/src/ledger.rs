@@ -20,6 +20,15 @@ pub struct Ledger<T> {
     holds: PhantomData<T>,
 }
 
+/// The list while no other process can change it, until this is dropped.
+pub struct Held<'l, T> {
+    ledger: &'l Ledger<T>,
+    /// What a change would write.
+    pub records: Vec<T>,
+    saved: Vec<T>,
+    _lock: File,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Document<T> {
@@ -70,6 +79,14 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Ledger<T> {
         &self,
         change: impl FnOnce(&mut Vec<T>) -> Result<R, E>,
     ) -> Result<R, E> {
+        let mut held = self.hold()?;
+        let result = change(&mut held.records)?;
+        held.save()?;
+        Ok(result)
+    }
+
+    /// Keeps every other process from changing the list, for a change that also needs files.
+    pub fn hold(&self) -> Result<Held<'_, T>, StoreError> {
         let directory = self.path.parent().unwrap_or(Path::new("/"));
         let mut builder = DirBuilder::new();
         builder.recursive(true).mode(0o755);
@@ -78,23 +95,14 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Ledger<T> {
             lock.lock()?;
             Ok(lock)
         });
-        // It is held until this returns.
         let _lock = locked.map_err(|error| self.at(error))?;
-        let mut records = self.read()?;
-        let before = records.clone();
-        let result = change(&mut records)?;
-        if records != before {
-            let document = Document {
-                format: FORMAT,
-                written_by: self.written_by.clone(),
-                records,
-            };
-            serde_json::to_vec_pretty(&document)
-                .map_err(io::Error::from)
-                .and_then(|contents| replace(&self.path, &contents))
-                .map_err(|error| self.at(error))?;
-        }
-        Ok(result)
+        let records = self.read()?;
+        Ok(Held {
+            ledger: self,
+            saved: records.clone(),
+            records,
+            _lock,
+        })
     }
 
     fn at(&self, error: io::Error) -> StoreError {
@@ -102,6 +110,26 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Ledger<T> {
             path: self.path.clone(),
             error,
         }
+    }
+}
+
+impl<T: Clone + PartialEq + Serialize + DeserializeOwned> Held<'_, T> {
+    /// Writes the list, if it is another one now.
+    pub fn save(&mut self) -> Result<(), StoreError> {
+        if self.records == self.saved {
+            return Ok(());
+        }
+        let document = Document {
+            format: FORMAT,
+            written_by: self.ledger.written_by.clone(),
+            records: self.records.clone(),
+        };
+        serde_json::to_vec_pretty(&document)
+            .map_err(io::Error::from)
+            .and_then(|contents| replace(&self.ledger.path, &contents))
+            .map_err(|error| self.ledger.at(error))?;
+        self.saved = document.records;
+        Ok(())
     }
 }
 
