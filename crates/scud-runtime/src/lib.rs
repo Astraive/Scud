@@ -9,20 +9,24 @@ mod environments;
 mod exec;
 mod guest;
 mod image;
+mod roots;
 mod session;
+mod share;
 
 use environments::random_digits;
 
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
 pub use exec::{Ended, Job};
-pub use guest::repositories;
+pub use guest::{PackageManager, dnf};
 pub use image::{ApprovedImage, ApprovedImages};
 
+pub use roots::{Changed, Progress, Root, Roots, malformed, unknown};
 pub use session::Session;
+pub use share::Sharing;
 
 use std::process::Child;
 
-use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
+use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport, Share};
 
 type Result<T> = std::result::Result<T, EnvironmentError>;
 
@@ -33,8 +37,10 @@ pub struct Container<'a> {
     /// What Scud writes on it, so that it later removes only its own.
     pub owner: &'a str,
     pub image: &'a BaseImage,
-    /// The volume that holds `/home`. It is the only thing from outside that the root sees.
+    /// The volume that holds `/home`.
     pub home: Option<&'a str>,
+    /// The directories of the user that the root sees. There is nothing else from outside.
+    pub shares: &'a [Share],
 }
 
 /// A program inside a started root. It runs as root there, which is the user outside.
@@ -45,9 +51,6 @@ pub struct Program<'a> {
     /// What it gets besides the image's own variables. Nothing of the caller's environment is
     /// passed on by itself.
     pub variables: Vec<(&'a str, &'a str)>,
-    /// Whether it may look into the processes of every user in the root. That takes all
-    /// capabilities of the root's own user namespace, so only Scud's own scripts get it.
-    pub sees_all: bool,
 }
 
 impl<'a> Program<'a> {
@@ -57,7 +60,6 @@ impl<'a> Program<'a> {
             arguments: arguments.into_iter().collect(),
             directory: "/",
             variables: vec![("LC_ALL", "C")],
-            sees_all: false,
         }
     }
 
@@ -99,8 +101,10 @@ pub trait Runtime: Sync {
     /// unprivileged, with nothing of the host in it.
     fn create(&self, container: &Container) -> Result<String>;
 
-    /// Starts it, and stops it again if something of the host can be reached from inside.
-    fn start(&self, name: &str) -> Result<()>;
+    /// Starts it, and stops it again if anything of the host can be reached from inside but these
+    /// shares. Each of them has to be the directory at its source, with no symbolic link on the
+    /// way to it, because a program can have put one there since the last start.
+    fn start(&self, name: &str, shares: &[Share]) -> Result<()>;
 
     fn stop(&self, name: &str) -> Result<()>;
 
@@ -134,6 +138,10 @@ pub trait Runtime: Sync {
     /// The names of the programs that run in a started container, without the one that only keeps
     /// it alive. Programs that ended and that nobody waited for do not count.
     fn processes(&self, name: &str) -> Result<Vec<String>>;
+
+    /// The number that every process in a started container has on this machine, and whether it was
+    /// started with this variable, as in `NAME=value`. No program of the container answers this.
+    fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>>;
 
     /// The runtime's own word for the container's state, or `absent`.
     fn state(&self, name: &str) -> Result<String>;

@@ -1,18 +1,11 @@
 //! Questions to the programs of a started root.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, ops::Deref};
 
-use scud_core::{
-    BackendFailure, Component, EnvironmentError, EnvironmentState, EnvironmentView, InstallReason,
-    InstalledPackage, RootGeneration, StateCode,
-};
-use scud_runtime::{Finished, Program, Runtime, Session};
+use scud_core::{BackendFailure, InstallReason, InstalledPackage};
+pub use scud_runtime::{Progress, malformed, unknown};
 
-pub type Progress<'p> = &'p mut dyn FnMut(&str);
 type Result<T> = std::result::Result<T, BackendFailure>;
-
-/// The exit code of Scud's own scripts for "somebody else is changing this".
-const BUSY: i32 = 75;
 
 /// Prints every package that dpkg knows, an empty line and the names that APT calls manual. APT
 /// and dpkg lock with `fcntl`, and only Perl, which every Debian system has, can ask for such a
@@ -37,96 +30,39 @@ test "$(state)" = "$before" && ! locked || exit 75"#;
 const FINGERPRINT: &str = "cd /var/lib && stat -c '%n %i %s %y' dpkg/status apt/lists/* \
      apt/extended_states /etc/apt/* /etc/apt/*.d/* 2> /dev/null; true";
 
-/// A started root, as long as somebody uses it.
-pub struct Root<'a> {
-    session: Rc<Session<'a>>,
-    runtime: &'a dyn Runtime,
-    pub record: RootGeneration,
-    pub state: EnvironmentState,
-}
+/// A started root whose packages APT and dpkg keep.
+pub struct Root<'a>(pub scud_runtime::Root<'a>);
 
-pub fn unknown(code: &str) -> BackendFailure {
-    BackendFailure::Unknown(StateCode::new(code))
-}
+impl<'a> Deref for Root<'a> {
+    type Target = scud_runtime::Root<'a>;
 
-pub fn malformed() -> BackendFailure {
-    unknown("unexpected-output")
-}
-
-/// What an error about the root means for a package command. Its text goes to the user.
-pub fn failure(error: &EnvironmentError, progress: Progress) -> BackendFailure {
-    progress(&error.to_string());
-    match error {
-        EnvironmentError::Busy(_) => BackendFailure::Busy,
-        EnvironmentError::StaleGeneration { .. } => {
-            BackendFailure::Stale(vec![Component::Proposal])
-        }
-        EnvironmentError::NotReady { .. } => unknown("environment-not-ready"),
-        EnvironmentError::RootMissing(_) => unknown("root-missing"),
-        EnvironmentError::Record(_) => unknown("environment-record-unusable"),
-        _ => BackendFailure::Unavailable,
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
-impl<'a> Root<'a> {
-    pub fn new(session: Rc<Session<'a>>, runtime: &'a dyn Runtime, view: &EnvironmentView) -> Self {
-        Self {
-            session,
-            runtime,
-            record: view.environment.root().clone(),
-            state: view.state,
-        }
-    }
-
-    pub fn execute<'p>(
-        &self,
-        arguments: impl IntoIterator<Item = &'p str>,
-        progress: Progress,
-    ) -> Result<Finished> {
-        let program = Program {
-            arguments: arguments.into_iter().collect(),
-            directory: "/",
-            variables: vec![
-                // English messages, and names and descriptions as they are.
-                ("LC_ALL", "C.UTF-8"),
-                ("DEBIAN_FRONTEND", "noninteractive"),
-                ("HOME", "/root"),
-            ],
-            sees_all: false,
-        };
-        self.runtime
-            .execute(self.session.root(), &program)
-            .map_err(|error| failure(&error, progress))
-    }
-
-    /// Runs a script of Scud and returns what it printed. It has to succeed.
-    pub fn script(&self, script: &str, arguments: &[&str], progress: Progress) -> Result<String> {
-        let fixed = ["/usr/bin/sh", "-c", script, "sh"];
-        let words = fixed.into_iter().chain(arguments.iter().copied());
-        let done = self.execute(words, progress)?;
-        match done.code {
-            0 => Ok(done.stdout),
-            BUSY => Err(BackendFailure::Busy),
-            _ => {
-                for line in done.stderr.lines() {
-                    progress(line);
-                }
-                Err(unknown("query-failed"))
-            }
-        }
-    }
-
+impl Root<'_> {
     pub fn fingerprint(&self, progress: Progress) -> Result<String> {
         self.script(FINGERPRINT, &[], progress)
     }
 
-    /// Every package that is installed or was not finished, while nobody changes them. Kept
-    /// configuration files alone are no package.
     pub fn inventory(&self, progress: Progress) -> Result<Vec<InstalledPackage>> {
-        let text = self.script(INSTALLED, &[], progress)?;
-        let (packages, manual) = text.split_once("\n\n").ok_or_else(malformed)?;
-        inventory(packages, manual)
+        installed(self, progress)
     }
+}
+
+/// Every package that is installed or was not finished, while nobody changes them. Kept
+/// configuration files alone are no package.
+pub fn installed(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<InstalledPackage>> {
+    let text = root.script(INSTALLED, &[], progress)?;
+    let (packages, manual) = text.split_once("\n\n").ok_or_else(malformed)?;
+    inventory(packages, manual)
+}
+
+/// dpkg writes down that it begins with a package before it changes a file, so each one that it did
+/// not finish is in the list of packages.
+pub fn has_ended(_root: &scud_runtime::Root, _progress: Progress) -> Result<bool> {
+    Ok(true)
 }
 
 fn inventory(packages: &str, manual: &str) -> Result<Vec<InstalledPackage>> {

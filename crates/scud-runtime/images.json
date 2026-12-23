@@ -14,14 +14,30 @@
           "repositories": [
             {
               "uri": "http://archive.ubuntu.com/ubuntu/",
-              "suites": ["noble", "noble-updates", "noble-backports"],
-              "components": ["main", "universe", "restricted", "multiverse"],
+              "suites": [
+                "noble",
+                "noble-updates",
+                "noble-backports"
+              ],
+              "components": [
+                "main",
+                "universe",
+                "restricted",
+                "multiverse"
+              ],
               "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
             },
             {
               "uri": "http://security.ubuntu.com/ubuntu/",
-              "suites": ["noble-security"],
-              "components": ["main", "universe", "restricted", "multiverse"],
+              "suites": [
+                "noble-security"
+              ],
+              "components": [
+                "main",
+                "universe",
+                "restricted",
+                "multiverse"
+              ],
               "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
             }
           ]
@@ -33,9 +49,210 @@
           "repositories": [
             {
               "uri": "http://ports.ubuntu.com/ubuntu-ports/",
-              "suites": ["noble", "noble-updates", "noble-backports", "noble-security"],
-              "components": ["main", "universe", "restricted", "multiverse"],
+              "suites": [
+                "noble",
+                "noble-updates",
+                "noble-backports",
+                "noble-security"
+              ],
+              "components": [
+                "main",
+                "universe",
+                "restricted",
+                "multiverse"
+              ],
               "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "distribution": "debian",
+      "release": "13",
+      "origin": "docker.io/library/debian",
+      "tag": "trixie-20261218",
+      "indexDigest": "sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c",
+      "platforms": [
+        {
+          "arch": "x86_64",
+          "packageArch": "amd64",
+          "manifestDigest": "sha256:44d3090379a2b9c3035efbb6c4176fcd8f10c4ee8cb929b545126f6dc320b02f",
+          "repositories": [
+            {
+              "uri": "http://deb.debian.org/debian",
+              "suites": [
+                "trixie",
+                "trixie-updates"
+              ],
+              "components": [
+                "main"
+              ],
+              "signedBy": "/usr/share/keyrings/debian-archive-keyring.pgp"
+            },
+            {
+              "uri": "http://deb.debian.org/debian-security",
+              "suites": [
+                "trixie-security"
+              ],
+              "components": [
+                "main"
+              ],
+              "signedBy": "/usr/share/keyrings/debian-archive-keyring.pgp"
+            }
+          ]
+        },
+        {
+          "arch": "aarch64",
+          "packageArch": "arm64",
+          "manifestDigest": "sha256:419b787bd9e8f8f0228a16dfcac9bf92cdeb73516777577dd78d8d2525af146c",
+          "repositories": [
+            {
+              "uri": "http://deb.debian.org/debian",
+              "suites": [
+                "trixie",
+                "trixie-updates"
+              ],
+              "components": [
+                "main"
+              ],
+              "signedBy": "/usr/share/keyrings/debian-archive-keyring.pgp"
+            },
+            {
+              "uri": "http://deb.debian.org/debian-security",
+              "suites": [
+                "trixie-security"
+              ],
+              "components": [
+                "main"
+              ],
+              "signedBy": "/usr/share/keyrings/debian-archive-keyring.pgp"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "distribution": "kali",
+      "release": "2026.4",
+      "origin": "docker.io/kalilinux/kali-last-release",
+      "tag": "latest",
+      "indexDigest": "sha256:0021481892fb74bf218266704ad71a395444845f22d86a67cc4cb0c96d0e25eb",
+      "platforms": [
+        {
+          "arch": "x86_64",
+          "packageArch": "amd64",
+          "manifestDigest": "sha256:2cf8b1e7f851a3833ff7a336b78a3e7b889c5f40519309b0b74507c87680066a",
+          "repositories": [
+            {
+              "uri": "http://http.kali.org/kali/",
+              "suites": [
+                "kali-last-snapshot"
+              ],
+              "components": [
+                "main",
+                "contrib",
+                "non-free",
+                "non-free-firmware"
+              ],
+              "signedBy": "/usr/share/keyrings/kali-archive-keyring.gpg",
+              "snapshots": {
+                "kali-last-snapshot": "edfe6a54833034cf1f78944183ca7ea678b60ea1f2e933e2f38385ce193f345f"
+              }
+            }
+          ]
+        },
+        {
+          "arch": "aarch64",
+          "packageArch": "arm64",
+          "manifestDigest": "sha256:955cad74189e6f10e67660ff40b81b33f8ae42557e131e5ef1364c17e820de96",
+          "repositories": [
+            {
+              "uri": "http://http.kali.org/kali/",
+              "suites": [
+                "kali-last-snapshot"
+              ],
+              "components": [
+                "main",
+                "contrib",
+                "non-free",
+                "non-free-firmware"
+              ],
+              "signedBy": "/usr/share/keyrings/kali-archive-keyring.gpg",
+              "snapshots": {
+                "kali-last-snapshot": "edfe6a54833034cf1f78944183ca7ea678b60ea1f2e933e2f38385ce193f345f"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "distribution": "fedora",
+      "release": "45",
+      "origin": "quay.io/fedora/fedora",
+      "tag": "45",
+      "indexDigest": "sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0",
+      "platforms": [
+        {
+          "arch": "x86_64",
+          "packageArch": "x86_64",
+          "manifestDigest": "sha256:c43c5abe084915c80171952dfd28c7e1d24a3e5346c33b41e0585edb62c24256",
+          "repositories": [
+            {
+              "uri": "https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=x86_64",
+              "suites": [
+                "fedora"
+              ],
+              "components": [],
+              "signedBy": "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64"
+            },
+            {
+              "uri": "https://mirrors.fedoraproject.org/metalink?repo=updates-released-f45&arch=x86_64",
+              "suites": [
+                "updates"
+              ],
+              "components": [],
+              "signedBy": "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64"
+            },
+            {
+              "uri": "https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-45&arch=x86_64",
+              "suites": [
+                "fedora-cisco-openh264"
+              ],
+              "components": [],
+              "signedBy": "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-x86_64"
+            }
+          ]
+        },
+        {
+          "arch": "aarch64",
+          "packageArch": "aarch64",
+          "manifestDigest": "sha256:ff9f162005b6fcf25bc9884b14a06ee0413e223bedb75809f6c1674420687d52",
+          "repositories": [
+            {
+              "uri": "https://mirrors.fedoraproject.org/metalink?repo=fedora-45&arch=aarch64",
+              "suites": [
+                "fedora"
+              ],
+              "components": [],
+              "signedBy": "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-aarch64"
+            },
+            {
+              "uri": "https://mirrors.fedoraproject.org/metalink?repo=updates-released-f45&arch=aarch64",
+              "suites": [
+                "updates"
+              ],
+              "components": [],
+              "signedBy": "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-aarch64"
+            },
+            {
+              "uri": "https://mirrors.fedoraproject.org/metalink?repo=fedora-cisco-openh264-45&arch=aarch64",
+              "suites": [
+                "fedora-cisco-openh264"
+              ],
+              "components": [],
+              "signedBy": "/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-aarch64"
             }
           ]
         }
