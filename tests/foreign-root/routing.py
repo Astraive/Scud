@@ -4,19 +4,21 @@ import json
 from lifecycle import CREATE, clean, expect, heading
 
 KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
-SETTINGS = """schema = 1
+SETTINGS = """
 [[sources]]
-id = "ubuntu-24.04"
+id = "{id}"
 ecosystem = "apt"
 distribution = "ubuntu"
 release = "24.04"
-suite = "noble"
+suite = "{suite}"
 origin = "Ubuntu"
 arch = "amd64"
 repositories = ["main", "universe"]
 mirrors = ["http://archive.ubuntu.com/ubuntu"]
 keyring = "{home}/ubuntu.gpg"
 """
+# The release as it came out, and its later corrections, which a root prefers.
+SOURCES = {"ubuntu-24.04": "noble", "ubuntu-updates": "noble-updates"}
 SIGNED_BY = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
 
 
@@ -47,16 +49,19 @@ def check_routing(lab, native):
     lab.text(f"podman cp {root}:{KEYRING} ~/ubuntu.gpg")
     home = lab.text("echo ~")
     lab.text("mkdir -p ~/.config/scud && cat > ~/.config/scud/settings.toml << 'END'\n"
-             + SETTINGS.format(home=home) + "END")
-    review = routing.scud("sources approve ubuntu-24.04")["payload"]["review"]
-    expect(SIGNED_BY in review["keys"], "the review shows the fingerprint that Ubuntu publishes")
-    routing.scud(f"sources approve ubuntu-24.04 --policy {review['policyRevision']}")
-    fetched = routing.scud("sources refresh --source ubuntu-24.04")
-    [source] = fetched["payload"]["sources"]
-    print(json.dumps({**source["snapshot"], "pages": len(source["snapshot"]["pages"])}, indent=2))
+             + "schema = 1\n"
+             + "".join(SETTINGS.format(id=id, suite=suite, home=home) for id, suite in SOURCES.items())
+             + "END")
     environment = lab.environment("work")["environmentId"]
-    expect(fetched["status"] == "success" and source["environments"] == [environment],
-           "the source knows the environment that has the same release")
+    for id in SOURCES:
+        review = routing.scud(f"sources approve {id}")["payload"]["review"]
+        expect(SIGNED_BY in review["keys"], "the review shows the fingerprint that Ubuntu publishes")
+        routing.scud(f"sources approve {id} --policy {review['policyRevision']}")
+        fetched = routing.scud(f"sources refresh --source {id}")
+        [source] = fetched["payload"]["sources"]
+        print(json.dumps({**source["snapshot"], "pages": len(source["snapshot"]["pages"])}, indent=2))
+        expect(fetched["status"] == "success" and source["environments"] == [environment],
+               f"{id} knows the environment that has the same release")
 
     host, guest = lab.host(), routing.guest(root)
     lookups(routing, environment)
@@ -76,11 +81,11 @@ def lookups(routing, environment):
     print(json.dumps([{key: one[key] for key in ("sourceId", "ecosystem", "distribution", "release", "repository", "name",
                                                  "versionRaw", "arch", "installed", "environments")} for one in rows],
                      indent=2))
-    ubuntu = next(one for one in rows if one["sourceId"] == "ubuntu-24.04")
+    ubuntu = next(one for one in rows if one["sourceId"] == "ubuntu-updates")
     expect(ubuntu["environments"] == [environment] and ubuntu["installed"] is None,
            "Ubuntu's jq names its environment. What a stopped one has installed is not known, not nothing")
     if routing.native:
-        expect([one["sourceId"] for one in rows] == ["arch", "ubuntu-24.04"], "Arch's jq is beside it")
+        expect([one["sourceId"] for one in rows] == ["arch", *SOURCES], "Arch's jq is beside it")
     again = routing.scud("search jq")["payload"]["candidates"]
     expect(again == found["payload"]["candidates"], "the same question has the same answer")
     state = routing.lab.scud("list")["payload"]["observed"][0]["state"]
@@ -90,7 +95,7 @@ def lookups(routing, environment):
 def choices(routing, environment):
     """The decisions about a plain name and one with its source."""
     heading("Which one an installation is about")
-    before = routing.scud("install ubuntu-24.04:jq --dry-run")
+    before = routing.scud("install ubuntu-updates:jq --dry-run")
     expect(before["codes"] == ["backend-unavailable"] and before["target"]["environmentId"] == environment,
            "without package lists the environment has no answer, and the host is not asked instead")
     expect(routing.scud("sources refresh --env work")["status"] == "success", "it gets its lists")
@@ -98,14 +103,20 @@ def choices(routing, environment):
         plain = routing.scud("install jq --dry-run")
         print(json.dumps(routing.considered(plain), indent=2))
         expect(plain["target"]["environmentId"] == "native"
-               and routing.considered(plain) == {"arch:extra/jq": "selected", "ubuntu-24.04:main/jq": "native-preferred"},
-               "a plain name is the native package, and the plan names the other one")
-    named = routing.scud("install ubuntu-24.04:jq --dry-run")
+               and routing.considered(plain) == {"arch:extra/jq": "selected",
+                                                 **{f"{id}:main/jq": "native-preferred" for id in SOURCES}},
+               "a plain name is the native package, and the plan names the others")
+    old = routing.scud("install ubuntu-24.04:jq --dry-run")
+    [blocker] = old["payload"]["plan"]["blockers"]
+    print(f"     {blocker['message']}")
+    expect(blocker["code"] == "unsatisfied-dependency" and old["target"]["environmentId"] == environment,
+           "the first jq of the release does not fit the root's newer library, and nothing else is taken for it")
+    named = routing.scud("install ubuntu-updates:jq --dry-run")
     plan = named["payload"]["plan"]
     print(json.dumps({**plan, "actions": [action["name"] for action in plan["actions"]]}, indent=2))
     expect(named["target"]["environmentId"] == environment
-           and routing.considered(named) == {"ubuntu-24.04:main/jq": "selected"}, "with its source it is Ubuntu's")
-    listed = routing.scud("info ubuntu-24.04:jq")["payload"]["package"]
+           and routing.considered(named) == {"ubuntu-updates:main/jq": "selected"}, "with its source it is Ubuntu's")
+    listed = routing.scud("info ubuntu-updates:jq")["payload"]["package"]
     own = next(action for action in plan["actions"] if action["name"] == "jq")
     expect((own["afterVersionRaw"], own["artifact"]["sha256"]) == (listed["versionRaw"], listed["artifactSha256"]),
            "APT plans the version and the file that the source lists")
@@ -114,7 +125,7 @@ def choices(routing, environment):
 
 def install(routing, environment, root, before, plan):
     heading("Installing the chosen candidate")
-    done = routing.scud(f"install ubuntu-24.04:jq --plan {plan['id']}")
+    done = routing.scud(f"install ubuntu-updates:jq --plan {plan['id']}")
     receipt = done["payload"]["receipt"]
     print(json.dumps({"target": done["target"], "outcome": receipt["outcome"]}, indent=2))
     expect(done["status"] == "success" and receipt["plan"]["target"]["environmentId"] == environment,
@@ -122,8 +133,8 @@ def install(routing, environment, root, before, plan):
     names = {line.split("\t")[0].split(":")[0] for line in set(routing.guest(root)) - set(before)}
     expect(names == {action["name"] for action in plan["actions"]}, f"dpkg has {', '.join(sorted(names))} more")
     expect(routing.lab.text("echo '[7]' | scud exec work -- jq .[0]") == "7", "it works there")
-    expect(routing.scud("install ubuntu-24.04:jq")["status"] == "unchanged", "doing it again changes nothing")
-    leaving = routing.scud("sources disable ubuntu-24.04 --dry-run")["payload"]["switch"]
+    expect(routing.scud("install ubuntu-updates:jq")["status"] == "unchanged", "doing it again changes nothing")
+    leaving = routing.scud("sources disable ubuntu-updates --dry-run")["payload"]["switch"]
     expect("jq" in {one["name"] for one in leaving["dependants"]}, "the source knows what came from it")
 
 

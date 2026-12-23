@@ -76,7 +76,7 @@ Without such an environment, step 1 and 3 end in an **incomplete preview**. It n
 - **Only Ubuntu environments exist**, so nothing can be installed from an `rpm` source.
 - **Fedora cannot be a source.** It signs its packages and not `repomd.xml`, and Scud does not replace that with HTTPS alone. openSUSE signs both.
 - Only lists compressed with gzip are read. Debian, Ubuntu and openSUSE Leap have them.
-- Security updates of Ubuntu and Debian are suites of their own (`noble-updates`, `noble-security`), so each is a source of its own.
+- Security updates of Ubuntu and Debian are suites of their own (`noble-updates`, `noble-security`), so each is a source of its own. A root prefers the newest of all of them, and Scud never makes it take an older library for a chosen package.
 - Repositories with a password are not supported, and an address with one is refused.
 - **The age is that of the fetch.** A mirror that serves the same old signed file for years stays `fetched`, and the first fetch accepts any old release with a valid signature, because Ubuntu and openSUSE state no end date. `publishedAt` shows how old it is.
 - **Nothing that is signed names the repository of an `rpm` source.** A mirror can serve another repository of the same distribution, signed by the same keys, and its packages then have the configured repository's name. Scud only refuses a list without a package for this architecture.
