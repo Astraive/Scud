@@ -16,5 +16,6 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 - [Root bootstrap decision](decisions/scud-root-003.md): approved images and the way to a usable root
 - [Root use decision](decisions/scud-root-004.md): how programs run in a root, and when it may be stopped or removed
 - [Environment package decision](decisions/scud-root-005.md): how Scud plans and applies a change with APT
+- [Export decision](decisions/scud-exp-001.md): who asked for a package, and how the host starts programs of an environment
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)
