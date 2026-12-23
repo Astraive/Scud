@@ -148,13 +148,17 @@ impl PacmanBackend {
         };
         let text = copy.configuration(&[], progress)?;
         let (added, others): (Vec<_>, Vec<_>) = text.lines().partition(|line| *line == server);
-        if others == plain.lines().collect::<Vec<_>>()
-            && added.len() == plain.lines().filter(is_repository).count()
-        {
-            Ok(())
-        } else {
-            Err(unknown("ambiguous-configuration"))
+        let expected: Vec<_> = plain.lines().collect();
+        if others == expected && added.len() == plain.lines().filter(is_repository).count() {
+            return Ok(());
         }
+        let differs = |(before, after): &(&&str, &&str)| before != after;
+        if let Some((before, after)) = expected.iter().zip(&others).find(differs) {
+            progress(&format!(
+                "pacman-conf reads its own answer `{before}` as `{after}`"
+            ));
+        }
+        Err(unknown("ambiguous-configuration"))
     }
 }
 
