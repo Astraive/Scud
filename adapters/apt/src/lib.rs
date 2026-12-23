@@ -113,10 +113,11 @@ impl<'a> AptBackend<'a> {
         if let Some((known, index)) = &*self.index.borrow()
             && *known == state
         {
-            return Ok((index.clone(), problems));
+            return Ok((index.clone(), index.unapproved.clone()));
         }
         let index = Index::read(root, &used, progress)?;
         *self.index.borrow_mut() = Some((state, index.clone()));
+        let problems = index.unapproved.clone();
         Ok((index, problems))
     }
 
