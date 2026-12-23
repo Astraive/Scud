@@ -34,7 +34,7 @@ mod version;
 
 use fetch::Tools;
 use log::{Event, SourceLog, State};
-use record::Record;
+use record::{Checksum, NamedFile, Record};
 
 /// How many sources are fetched at the same time.
 const WORKERS: usize = 2;
@@ -55,7 +55,8 @@ pub struct Catalog<'a> {
 /// A candidate of a configured source.
 pub struct Found {
     pub detail: PackageDetail,
-    pub sha256: Digest,
+    /// `None` when the list names its file by another digest.
+    pub sha256: Option<Digest>,
 }
 
 /// What one source says about a request.
@@ -482,14 +483,6 @@ fn refusal(report: &SourceReport) -> Option<SourceFailure> {
     Some(failure(code, message))
 }
 
-/// A file that signed metadata names by its digest.
-struct NamedFile {
-    /// Below the address of the metadata.
-    path: String,
-    sha256: Digest,
-    size: u64,
-}
-
 /// Signed metadata, as far as every package system has the same.
 struct Release {
     /// Where the files that it names are.
@@ -553,10 +546,11 @@ fn fetch_release(
 fn records<'t>(
     text: &'t str,
     source: &'t SourceDescriptor,
+    about: Option<&'t str>,
 ) -> Box<dyn Iterator<Item = Result<Record, SourceFailure>> + 't> {
     match source.ecosystem {
-        Ecosystem::Apt => Box::new(apt::records(text, &source.arch)),
-        Ecosystem::Rpm => Box::new(rpm::records(text, &source.arch)),
+        Ecosystem::Apt => Box::new(apt::records(text, &source.arch, about)),
+        Ecosystem::Rpm => Box::new(rpm::records(text, &source.arch, about)),
     }
 }
 
@@ -604,14 +598,15 @@ fn fetch_set(
 
     let mut pages = Vec::new();
     // Every package once, with the digest of its file.
-    let mut identities: BTreeMap<[String; 4], Digest> = BTreeMap::new();
+    let mut identities: BTreeMap<[String; 4], Checksum> = BTreeMap::new();
     let mut repeated = 0;
     for (repository, file) in source.repositories.iter().zip(&release.pages) {
         let file_name = format!("list-{}.gz", pages.len());
         let path = staging.join(&file_name);
         tools.download(&format!("{}/{}", release.base, file.path), &path)?;
-        let size = fs::metadata(&path).map_err(local)?.len();
-        if size != file.size || Digest::of_file(&path).map_err(local)? != file.sha256 {
+        let contents = fs::read(&path).map_err(local)?;
+        let size = contents.len() as u64;
+        if size != file.size || !file.checksum.is_of(&contents) {
             return Err(failure(
                 SourceProblem::Incomplete,
                 format!(
@@ -621,9 +616,9 @@ fn fetch_set(
                 ),
             ));
         }
-        for record in records(&unpack(&path)?, source) {
+        for record in records(&unpack(&path)?, source, None) {
             let record = record?;
-            let digest = record.sha256;
+            let digest = record.checksum;
             let key = [
                 repository.to_string(),
                 record.name,
@@ -644,7 +639,7 @@ fn fetch_set(
         pages.push(Page {
             repository: repository.clone(),
             file_name,
-            sha256: file.sha256.clone(),
+            sha256: Digest::of(&contents),
         });
     }
     Ok(Snapshot {
@@ -693,7 +688,7 @@ fn find(
         }
         let name = selector.name.as_str();
         let mut matches: Vec<Found> = Vec::new();
-        for record in records(&unpack(&path)?, source) {
+        for record in records(&unpack(&path)?, source, Some(name)) {
             let record = record?;
             let fits = if exact {
                 record.name == name
@@ -702,7 +697,7 @@ fn find(
             };
             if fits && record.satisfies(source.ecosystem, selector.version.as_ref()) {
                 matches.push(Found {
-                    sha256: record.sha256.clone(),
+                    sha256: record.checksum.sha256(),
                     detail: record.into_detail(source, &page.repository),
                 });
             }

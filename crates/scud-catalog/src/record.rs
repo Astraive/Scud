@@ -4,14 +4,60 @@ use scud_core::{
     Digest, Ecosystem, PackageCandidate, PackageDetail, PackageName, RawRecord, Relation,
     RepositoryName, SourceDescriptor, SourceFailure, SourceProblem, VersionConstraint,
 };
+use sha2::{Digest as _, Sha512};
 
 use crate::{failure, version};
+
+/// A SHA-256 or SHA-512, whichever a list uses. A weaker one does not count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checksum {
+    Sha256(Digest),
+    Sha512(String),
+}
+
+impl Checksum {
+    pub fn read(kind: &str, text: &str) -> Option<Self> {
+        let plain = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        match kind {
+            "sha256" => Digest::try_from(text.to_owned()).ok().map(Self::Sha256),
+            "sha512" => (text.len() == 128 && text.bytes().all(plain))
+                .then(|| Self::Sha512(text.to_owned())),
+            _ => None,
+        }
+    }
+
+    pub fn is_of(&self, contents: &[u8]) -> bool {
+        match self {
+            Self::Sha256(digest) => Digest::of(contents) == *digest,
+            Self::Sha512(text) => {
+                let digest = Sha512::digest(contents);
+                let found: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                found == *text
+            }
+        }
+    }
+
+    pub fn sha256(&self) -> Option<Digest> {
+        match self {
+            Self::Sha256(digest) => Some(digest.clone()),
+            Self::Sha512(_) => None,
+        }
+    }
+}
+
+/// A file that signed metadata names by its digest.
+pub struct NamedFile {
+    /// Below the address of the metadata.
+    pub path: String,
+    pub checksum: Checksum,
+    pub size: u64,
+}
 
 pub struct Record {
     pub name: String,
     pub version: String,
     pub arch: String,
-    pub sha256: Digest,
+    pub checksum: Checksum,
     pub description: Option<String>,
     /// The names that it provides besides its own, in any form that contains them.
     pub provides: String,
@@ -88,7 +134,17 @@ impl Record {
 pub fn damaged() -> SourceFailure {
     failure(
         SourceProblem::Incomplete,
-        "a package list has a record without a valid name, version, architecture or SHA-256"
+        "a package list has a record without a valid name, version, architecture or digest"
             .to_owned(),
     )
+}
+
+/// Whether a block of a list can be about `name`, before anything of it is read. That is far
+/// quicker, and most of a list is about something else.
+pub fn may_mention(block: &str, name: Option<&str>) -> bool {
+    name.is_none_or(|name| {
+        block
+            .to_ascii_lowercase()
+            .contains(&name.to_ascii_lowercase())
+    })
 }
