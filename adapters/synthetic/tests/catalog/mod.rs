@@ -270,9 +270,18 @@ fn names(candidates: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The codes of all diagnostics. Each one has to be in the reference.
 fn codes(result: &Value) -> Vec<&str> {
+    let reference = include_str!("../../../../docs/reference/command-line.md");
     let diagnostics = result["diagnostics"].as_array().unwrap().iter();
-    diagnostics.map(|d| d["code"].as_str().unwrap()).collect()
+    let codes: Vec<_> = diagnostics.map(|d| d["code"].as_str().unwrap()).collect();
+    for code in &codes {
+        assert!(
+            reference.contains(&format!("| `{code}` |")),
+            "{code} is not documented"
+        );
+    }
+    codes
 }
 
 /// The same text as a version of two authorities stays two packages, and what a source does not
