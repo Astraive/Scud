@@ -21,7 +21,7 @@ use std::{
     process::{Child, Stdio},
 };
 
-use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
+use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport, Share};
 use scud_runtime::{Container, Finished, Program, Runtime, Streams};
 use serde::{Deserialize, de::IgnoredAny};
 
@@ -102,7 +102,10 @@ struct State {
 struct Mount {
     r#type: String,
     name: Option<String>,
+    source: String,
     destination: String,
+    #[serde(rename = "RW")]
+    writable: bool,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +215,18 @@ fn exec_arguments(name: &str, program: &Program, options: &[&str]) -> Vec<String
     arguments
 }
 
+/// One directory, with nothing that is mounted below it later on either side.
+fn mount(share: &Share) -> String {
+    let Share {
+        source,
+        target,
+        read_only,
+    } = share;
+    format!(
+        "--mount=type=bind,source={source},target={target},bind-propagation=private,ro={read_only}"
+    )
+}
+
 fn not_ours(name: &str) -> EnvironmentError {
     EnvironmentError::Runtime(format!("{name} exists, but Scud did not make it for this"))
 }
@@ -300,6 +315,8 @@ impl Runtime for Podman {
             "--workdir=/",
         ];
         arguments.extend(volume.iter().flat_map(|volume| ["--volume", volume]));
+        let shares: Vec<_> = container.shares.iter().map(mount).collect();
+        arguments.extend(shares.iter().map(String::as_str));
         arguments.extend([image.as_str(), "infinity"]);
         self.podman(arguments)?.success()?;
 
@@ -318,7 +335,13 @@ impl Runtime for Podman {
 
     fn start(&self, name: &str) -> Result<()> {
         self.podman(["start", name])?.success()?;
-        let checked = exposure::from_inside(|command| self.run(name, command));
+        let checked = self.container(name).and_then(|found| {
+            // Each of them was compared with the request when the container was created.
+            let shared = found.iter().flat_map(|found| &found.mounts);
+            let shared = shared.filter(|mount| exposure::is_project(mount));
+            let shared: Vec<_> = shared.map(|mount| mount.destination.as_str()).collect();
+            exposure::from_inside(&shared, |command| self.run(name, command))
+        });
         let checked = checked.and_then(exposure::refuse);
         if checked.is_err() {
             // What was found matters more than a stop that fails.

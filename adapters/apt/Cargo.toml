@@ -1,6 +1,6 @@
 [package]
 name = "scud-adapter-apt"
-description = "Reads and changes the packages of an Ubuntu root through its own APT and dpkg."
+description = "Reads and changes the packages of an Ubuntu, Debian or Kali root through its own APT and dpkg."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

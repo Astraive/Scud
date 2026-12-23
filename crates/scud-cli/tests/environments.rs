@@ -4,7 +4,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     panic,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -16,7 +16,7 @@ use std::{
 use scud_cli::{Context, End, Foreign, run};
 use scud_core::{
     BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner, RuntimeProblem,
-    RuntimeReport, Status, StorageReport,
+    RuntimeReport, Share, Status, StorageReport,
 };
 use scud_runtime::{ApprovedImages, Container, Finished, Program, Runtime, Streams};
 use scud_store::EnvironmentRegistry;
@@ -35,6 +35,8 @@ struct Held {
     /// Containers with their owner and state.
     containers: BTreeMap<String, (String, String)>,
     volumes: BTreeMap<String, String>,
+    /// What each container sees of the user.
+    shares: BTreeMap<String, Vec<Share>>,
     /// The call that fails, or stops the whole command.
     fails_at: Option<&'static str>,
     dies_at: Option<&'static str>,
@@ -131,6 +133,8 @@ impl Runtime for StandIn {
             if let Some(home) = container.home {
                 held.volumes.insert(home.to_owned(), owner.clone());
             }
+            let shares = container.shares.to_vec();
+            held.shares.insert(container.name.to_owned(), shares);
             let created = (owner, "created".to_owned());
             assert_eq!(
                 held.containers.insert(container.name.to_owned(), created),
@@ -302,6 +306,7 @@ struct Shell {
     runtime: StandIn,
     images: ApprovedImages,
     directory: TempDir,
+    uid: u32,
 }
 
 impl Shell {
@@ -310,6 +315,7 @@ impl Shell {
             runtime: StandIn::default(),
             images: ApprovedImages::from_json(IMAGES).unwrap(),
             directory: tempfile::tempdir().unwrap(),
+            uid: 1000,
         }
     }
 
@@ -340,8 +346,9 @@ impl Shell {
             foreign: Some(Foreign {
                 runtime: &self.runtime,
                 images: &self.images,
-                uid: 1000,
+                uid: self.uid,
                 user_records: self.path("user"),
+                home: Some(self.path("home")),
                 system_records: self.path("system"),
                 user_operations: self.path("user-operations"),
                 input_is_terminal: terminal,
@@ -1309,4 +1316,73 @@ fn an_old_removal_does_not_reach_the_next_environment_of_that_name() {
     assert_eq!(shell.code(request), "stale-generation");
     assert_eq!(shell.json("inspect dev"), before);
     assert!(shell.runtime.held().containers.contains_key(&root));
+}
+
+#[test]
+fn a_project_is_shared_only_after_a_preview_and_never_replaced_by_more() {
+    let mut shell = Shell::new();
+    let home = shell.path("home");
+    fs::create_dir_all(home.join("code/app")).unwrap();
+    let home = fs::canonicalize(home).unwrap();
+    let project = home.join("code/app");
+    // Only what belongs to the user can be shared, and here that is whoever runs the tests.
+    shell.uid = fs::metadata(&project).unwrap().uid();
+    let create = "create dev --distro ubuntu --release 24.04";
+    let asked = format!("{create} --share project:ro={}", project.display());
+
+    let preview = shell.json(&asked);
+    let added: Vec<_> = preview["payload"]["access"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["added"] == true)
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(
+        added[0]["effective"],
+        format!("reads {} as /projects/app", project.display())
+    );
+    let (_, text, _) = shell.run(&asked);
+    assert!(
+        text.contains("no virtual machine") && text.contains("--yes"),
+        "{text}"
+    );
+    assert_eq!(shell.calls(), Vec::<String>::new());
+    for refused in [
+        "home",
+        "display",
+        "network",
+        &format!("project={}", home.display()),
+    ] {
+        assert_eq!(
+            shell.code(&format!("{create} --share {refused} --yes")),
+            "share-refused",
+            "{refused}"
+        );
+    }
+    assert_eq!(shell.calls(), Vec::<String>::new());
+
+    let created = shell.json(&format!("{asked} --yes"));
+    let shares = &created["payload"]["environment"]["generations"][0]["shares"];
+    assert_eq!(*shares, preview["payload"]["shares"]);
+    let given = |root: &str| shell.runtime.held().shares[root].clone();
+    let first = shell.root("dev");
+    assert_eq!(given(&first)[0].source, project.to_str().unwrap());
+    assert_eq!(
+        shell.json("inspect dev")["payload"]["access"],
+        preview["payload"]["access"]
+    );
+    // A new root gets the same, and none is made if that is not there any more.
+    shell.json("rebuild dev");
+    assert_eq!(given(&shell.root("dev")), given(&first));
+    fs::remove_dir(&project).unwrap();
+    shell.calls();
+    assert_eq!(shell.code("rebuild dev"), "share-refused");
+    assert_eq!(shell.calls(), Vec::<String>::new());
+    shell.json("rebuild dev --private");
+    assert_eq!(given(&shell.root("dev")), Vec::new());
+
+    // Without a request there is nothing to agree to.
+    shell.create("other");
+    assert_eq!(given(&shell.root("other")), Vec::new());
 }
