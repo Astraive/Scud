@@ -29,10 +29,10 @@ A generation has one of ten states. Only `ready` and `running` can be used.
 
 Whoever works on a root holds a file lock that also ends with a crash. A root that is `provisioning` or `updating` without a lock was interrupted. It already is unusable, and the next command that creates, rebuilds or removes something settles it: an unfinished root is removed and becomes `failed`, an interrupted change becomes `needs-repair`.
 
-No command moves a root to `running`, `updating` or `archived` yet. Those steps are tested in the record and wait for `scud exec`, package changes and export.
+A [package change](scud-root-005.md) moves a root to `updating` and back. `running` stays unused: whether a root runs is [asked and not recorded](scud-root-004.md), because a record of it would be wrong after a crash. `archived` waits for the export. Both are tested in the record.
 
 ## Limits
 
-- The record says what Scud did. If someone removes a container with Podman itself, `scud env list` still shows the environment.
+- The record says what Scud did. If someone removes a container with Podman itself, `scud env list` still shows the environment, with its root as `missing`.
 - Scud only reads the system record, `/var/lib/scud/environments`. Nothing writes it yet, because every environment belongs to a user.
 - Superseded roots use disk space until the environment is removed.

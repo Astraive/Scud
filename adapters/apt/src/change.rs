@@ -320,6 +320,11 @@ impl AptBackend<'_> {
             "DPkg::Tools::Options::sed::Version=3",
             "-o",
             &guard,
+            // Scud reads this log, wherever the root's own configuration would put it.
+            "-o",
+            "Dir::Log=/var/log/apt",
+            "-o",
+            "Dir::Log::History=history.log",
         ];
         let words = own.into_iter().chain(OPTIONS);
         let done = root.execute(words.chain(request.iter().map(String::as_str)), progress)?;
@@ -332,8 +337,10 @@ impl AptBackend<'_> {
             true => EnvironmentState::Ready,
             false => EnvironmentState::NeedsRepair,
         })?;
-        // A script of a package can print anything, so the packages have to agree.
-        if done.code != 0 && after == before {
+        // A script of a package can print anything. But APT opens an entry in its log right before
+        // it starts dpkg, so without one no script has run.
+        if done.code != 0 && after == before && entry(&root.log(progress)?, operation_id).is_none()
+        {
             if done.stderr.contains(REFUSED) {
                 return Err(BackendFailure::Stale(vec![Component::Proposal]));
             }
@@ -402,19 +409,22 @@ impl AptBackend<'_> {
         operation_id: &str,
         progress: Progress,
     ) -> Result<Ending> {
-        let log = "cat /var/log/apt/history.log 2> /dev/null; true";
-        Ok(ending(&root.script(log, &[], progress)?, operation_id))
+        Ok(ending(&root.log(progress)?, operation_id))
     }
+}
+
+/// What APT's log says about one operation.
+fn entry<'l>(log: &'l str, operation_id: &str) -> Option<&'l str> {
+    let mark = mark(operation_id);
+    log.split("\n\n").find(|entry| {
+        let mut words = entry.split_whitespace();
+        words.any(|word| word == mark)
+    })
 }
 
 /// APT writes the end only after dpkg has run every script and trigger, and an error before it.
 fn ending(log: &str, operation_id: &str) -> Ending {
-    let mark = mark(operation_id);
-    let own = log.split("\n\n").find(|entry| {
-        let mut words = entry.split_whitespace();
-        words.any(|word| word == mark)
-    });
-    let ended = own.is_some_and(|entry| {
+    let ended = entry(log, operation_id).is_some_and(|entry| {
         entry.lines().any(|line| line.starts_with("End-Date:"))
             && !entry.lines().any(|line| line.starts_with("Error:"))
     });
@@ -708,6 +718,11 @@ impl Root<'_> {
             true => Err(BackendFailure::VerificationFailed),
             false => Err(failure),
         }
+    }
+
+    fn log(&self, progress: Progress) -> Result<String> {
+        let read = "cat /var/log/apt/history.log 2> /dev/null; true";
+        self.script(read, &[], progress)
     }
 
     /// The packages whose installed version is newer than the selected one.
