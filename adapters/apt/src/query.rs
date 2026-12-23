@@ -201,15 +201,16 @@ impl Root<'_> {
             .map(|offer| format!("{}={}", offer.name, offer.version))
             .collect();
         let records = self.records(&wanted, progress)?;
+        let records: BTreeMap<_, _> = records
+            .iter()
+            .map(|record| ((record.get("Package"), record.get("Version")), record))
+            .collect();
         let found = chosen
-            .into_iter()
+            .iter()
             .map(|offer| {
-                let same = |record: &&Record| {
-                    record.get("Package") == Some(&offer.name)
-                        && record.get("Version") == Some(&offer.version)
-                };
-                let record = records.iter().find(same).ok_or_else(malformed)?;
-                detail(offer, record, &source)
+                let key = (Some(offer.name.as_str()), Some(offer.version.as_str()));
+                let record = *records.get(&key).ok_or_else(malformed)?;
+                detail(offer.clone(), record, &source)
             })
             .collect::<Result<_>>()?;
         Ok(Lookup { found, indexes })

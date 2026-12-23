@@ -126,7 +126,10 @@ fn parse(stdout: &str, stderr: &str, code: i32) -> Result<Simulation> {
             let names = line.split_whitespace().map(str::to_owned);
             match heading {
                 "The following held packages will be changed:" => simulation.held.extend(names),
-                "The following packages have been kept back:" => simulation.kept_back.extend(names),
+                "The following packages have been kept back:"
+                | "The following upgrades have been deferred due to phasing:" => {
+                    simulation.kept_back.extend(names);
+                }
                 "The following packages have unmet dependencies:" => unmet.push(line.trim()),
                 _ => {}
             }
