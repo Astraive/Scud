@@ -60,11 +60,12 @@ The repositories count as they are in force, wherever DNF got its settings from.
 | May an update skip a package? | Yes, if it would not fit. The plan names it. |
 | What if a removal needs others to go? | The plan is blocked and names them. |
 | What if Scud is killed? | DNF goes on in the root. Its history says `Ok` only after the last script, so `scud reconcile` can find a real success. |
+| What if DNF or the whole root stops in the middle? | The environment is `needs-repair` until a later transaction of DNF ends in it, or a rebuild. |
 | Two versions of one package? | RPM adds the new one before it takes the old one away. Both at once mean an interruption, and the environment is `needs-repair`. |
 
 ## Limits
 
 - Fedora 45 on x86_64 with DNF 5. No other release, and no other distribution with RPM packages.
-- If the whole root is stopped while RPM unpacks its first package, RPM's database does not know about it. DNF's history does, so the outcome is `needs-repair`, although no package was added. The environment itself stays usable, because every package that RPM knows is complete. Files of that package can be left; `scud env rebuild` gives a clean root.
+- If the whole root is stopped while RPM unpacks its first package, RPM's database does not know about it. DNF's history does, so both the outcome and the environment are `needs-repair`, although no package was added. RPM has no state for a package that is only half unpacked, so nothing shows how far it came. Repeat the change with DNF in the root, or rebuild it. Scud does not check that a later transaction repairs what the interrupted one left; it only sees that one ended. `scud env rebuild` gives a clean root in any case.
 - Module streams, groups and `dnf5 copr` are not supported.
 - Installed sizes, services and restarts are reported as unknown.

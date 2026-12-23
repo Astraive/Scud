@@ -184,7 +184,8 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 
 - This only shows what the environment could reach. With `--yes` it is created with exactly that.
 - The directory is at `/projects/app` in the environment. Programs in it read, change and delete your files there. With `project:ro=<directory>` they only read.
-- `home`, `display`, `sound`, `network` and `devices` are words that Scud knows and refuses with `share-refused`, and so are your whole home and its hidden directories. Nothing else is shared in their place.
+- `home`, `display`, `sound`, `network` and `devices` are words that Scud knows and refuses with `share-refused`, and so are your whole home, its hidden directories, the places of the running system such as `/run`, and a directory inside of another shared one. Nothing else is shared in their place.
+- If something else is at the place of a shared directory later, such as a symbolic link, the environment does not start, with `share-refused`. Put the directory back, or use `scud env rebuild --private`.
 - `scud env inspect` shows the table at any time.
 - An environment is no virtual machine. Its programs run on the kernel of your machine, as you.
 
@@ -211,7 +212,7 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 - A plan is blocked if a repository is not one of the approved ones or the package manager is configured to look elsewhere, a package list is not the one that its release names, Kali's archive has moved on from the approved snapshot, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
 - A removal keeps configuration files and dependencies, and says which.
 - `scud update` never removes a package. It says what it leaves alone.
-- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a` (in Fedora `dnf5 remove --duplicates`), or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
+- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete and, in Fedora, DNF's last transaction has ended. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a` (in Fedora repeat the change with `dnf5`, after `dnf5 remove --duplicates` if packages are there twice), or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
 
 ## Settings
 
