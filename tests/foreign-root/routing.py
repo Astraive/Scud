@@ -46,24 +46,8 @@ def check_routing(lab, native):
     routing = Routing(lab, native)
     heading("Two sources with the same name")
     root = lab.scud(CREATE.format("work"))["payload"]["environment"]["generations"][0]["root"]
-    lab.text(f"podman cp {root}:{KEYRING} ~/ubuntu.gpg")
-    home = lab.text("echo ~")
-    lab.text("mkdir -p ~/.config/scud && cat > ~/.config/scud/settings.toml << 'END'\n"
-             + "schema = 1\n"
-             + "".join(SETTINGS.format(id=id, suite=suite, home=home) for id, suite in SOURCES.items())
-             + "END")
     environment = lab.environment("work")["environmentId"]
-    for id in SOURCES:
-        review = routing.scud(f"sources approve {id}")["payload"]["review"]
-        expect(SIGNED_BY in review["keys"], "the review shows the fingerprint that Ubuntu publishes")
-        routing.scud(f"sources approve {id} --policy {review['policyRevision']}")
-        fetched = routing.scud(f"sources refresh --source {id}")
-        if fetched["status"] != "success":
-            print(json.dumps(fetched["diagnostics"], indent=2))
-        [source] = fetched["payload"]["sources"]
-        print(json.dumps({**source["snapshot"], "pages": len(source["snapshot"]["pages"])}, indent=2))
-        expect(fetched["status"] == "success" and source["environments"] == [environment],
-               f"{id} knows the environment that has the same release")
+    configure(routing, root, [environment])
 
     host, guest = lab.host(), routing.guest(root)
     lookups(routing, environment)
@@ -75,8 +59,34 @@ def check_routing(lab, native):
     lab.scud("remove work --yes")
     bootstrap(routing)
     expect(lab.host() == host, "the host's packages, repositories and keyrings are unchanged")
-    lab.text("rm -r ~/.config/scud ~/.local/share/scud/sources ~/ubuntu.gpg")
+    forget(routing)
     clean(lab)
+
+
+def configure(routing, root, environments):
+    """Ubuntu's own repositories as sources, with the keys from the approved image."""
+    lab = routing.lab
+    lab.text(f"podman cp {root}:{KEYRING} ~/ubuntu.gpg")
+    home = lab.text("echo ~")
+    lab.text("mkdir -p ~/.config/scud && cat > ~/.config/scud/settings.toml << 'END'\n"
+             + "schema = 1\n"
+             + "".join(SETTINGS.format(id=id, suite=suite, home=home) for id, suite in SOURCES.items())
+             + "END")
+    for id in SOURCES:
+        review = routing.scud(f"sources approve {id}")["payload"]["review"]
+        expect(SIGNED_BY in review["keys"], "the review shows the fingerprint that Ubuntu publishes")
+        routing.scud(f"sources approve {id} --policy {review['policyRevision']}")
+        fetched = routing.scud(f"sources refresh --source {id}")
+        if fetched["status"] != "success":
+            print(json.dumps(fetched["diagnostics"], indent=2))
+        [source] = fetched["payload"]["sources"]
+        print(json.dumps({**source["snapshot"], "pages": len(source["snapshot"]["pages"])}, indent=2))
+        expect(fetched["status"] == "success" and source["environments"] == environments,
+               f"{id} knows every environment that has the same release")
+
+
+def forget(routing):
+    routing.lab.text("rm -r ~/.config/scud ~/.local/share/scud/sources ~/ubuntu.gpg")
 
 
 def lookups(routing, environment):
