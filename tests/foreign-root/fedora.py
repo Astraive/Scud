@@ -113,6 +113,9 @@ def refusals(work):
     plan = work.plan("install jq")
     work.inside(WRAPPER.format(case='*" replay "*) echo Complete!; exit 0 ;;'))
     claimed = work.scud(f"install jq --plan {plan['id']}")
+    if "receipt" not in claimed["payload"]:
+        print(json.dumps(claimed["diagnostics"], indent=2), claimed["progress"])
+    expect("receipt" in claimed["payload"], "it was carried out")
     outcome = claimed["payload"]["receipt"]["outcome"]
     print(json.dumps({"status": claimed["status"], "codes": claimed["codes"], "outcome": outcome}, indent=2))
     expect(claimed["status"] != "success" and outcome["state"] != "succeeded" and outcome["problems"],
