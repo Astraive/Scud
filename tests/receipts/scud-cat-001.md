@@ -1,15 +1,16 @@
 # SCUD-CAT-001 to 003: receipt for sources of other distributions
 
-[Decision](../../docs/decisions/scud-cat-001.md) · Issues [#129](https://github.com/Astraive/Scud/issues/129), [#130](https://github.com/Astraive/Scud/issues/130), [#131](https://github.com/Astraive/Scud/issues/131), their child tickets, and the previews of [#138](https://github.com/Astraive/Scud/issues/138), [#139](https://github.com/Astraive/Scud/issues/139) and [#154](https://github.com/Astraive/Scud/issues/154) · **2026-12-23 UTC**
+[Decision](../../docs/decisions/scud-cat-001.md) · Issues [#129](https://github.com/Astraive/Scud/issues/129), [#130](https://github.com/Astraive/Scud/issues/130), [#131](https://github.com/Astraive/Scud/issues/131), their child tickets, the choice of an environment in [#132](https://github.com/Astraive/Scud/issues/132), and the previews of [#138](https://github.com/Astraive/Scud/issues/138), [#139](https://github.com/Astraive/Scud/issues/139) and [#154](https://github.com/Astraive/Scud/issues/154) · **2026-12-23 UTC**
 
 ## Inputs
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `8319d349b0901b961324e34f62f4b0eafabda05f` |
-| Run | [Arch root, 51279938499](https://github.com/Astraive/Scud/actions/runs/51279938499) and [Rust workspace, 51279938509](https://github.com/Astraive/Scud/actions/runs/51279938509) |
+| Revision under test | `d773e3045a0de7f18e60db403b2b17dd85c68af2` |
+| Run | [Arch root, 51344962313](https://github.com/Astraive/Scud/actions/runs/51344962313) and [Rust workspace, 51344962446](https://github.com/Astraive/Scud/actions/runs/51344962446) |
 | Root | [target.json](../arch-root/target.json): a pinned Arch root on a GitHub runner, **not a virtual machine**. [catalog.py](../arch-root/catalog.py) uses it with pacman 7.1.0.r9.g54d9411-4. |
 | Ubuntu | 24.04, suite `noble`, `main` and `universe` for `amd64`, published 2024-04-25, `InRelease` SHA-256 `cdb2f31d809f589719a53c6ad15f255b27569c4059542ada282aaa21b8e164b0`, signed by `F6ECB3762474EDA9D21B7022871920D1991BC93C` |
+| Environments | [routing.py](../foreign-root/routing.py) with real Ubuntu 24.04 roots on [Podman 4.9.3 on a runner](https://github.com/Astraive/Scud/actions/runs/51344962342/job/158625717218) and [Podman 6.2.1 in an Arch **KVM guest**](https://github.com/Astraive/Scud/actions/runs/51344962342/job/158625716767), which also has the real pacman. Two sources: `noble`, and `noble-updates` as published on 2026-12-23 |
 | openSUSE | Leap 15.6, `oss` for `x86_64`, published 2024-06-20, `repomd.xml` SHA-256 `ca2653101b9afba6656aea529109ba0c0f1ca1a92aa8614e7c887fda5264c230`, signed by `AD485664E901B867051AB15F35A2F86E29B700A4` |
 | Test repositories | [catalog/mod.rs](../../adapters/synthetic/tests/catalog/mod.rs), [rpm.rs](../../adapters/synthetic/tests/catalog/rpm.rs) and [install.rs](../../adapters/synthetic/tests/catalog/install.rs) sign small repositories with a new key for each test and run the whole command line. The native side is [synthetic](../../adapters/synthetic/src/lib.rs). `curl`, `gpg` and `gpgv` are real. The files have the names below. |
 | Clock | The tests set it, starting at 2026-12-23T04:26:40Z. The Arch root has the runner's. |
@@ -66,9 +67,18 @@ Every result has the review record of these tickets: `snapshot.revision`, `fetch
 | EXPLAIN-002 | A conflict names both sides and its root. | pacman itself: `scud-rival-1-1 and scud-tool-1-1 are in conflict`, in `native`. No other root was chosen or its packages offered as a dependency. |
 | EXPLAIN-003 | A missing environment gives an incomplete preview without an ID. | It names Ubuntu 24.04 for amd64 and the size of the one package. No program was started, no backend was asked, and there was nothing to approve. |
 
+## Choosing an environment
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| CAT-004 | An explicit Ubuntu candidate goes to its root and never to the host. | In the KVM guest, `ubuntu-updates:jq` was planned as `ubuntu:noble-updates/jq=1.7.1-3ubuntu0.24.04.4` in the only environment of that release, with the file that the source lists. After the approval dpkg had `jq`, `libjq1` and `libonig5` more, `jq` ran there, and the digests of pacman's database, lists and keyring were the same. |
+| CAT-004 | What cannot be used has no substitute. | A source that is off: `no-eligible-candidate`. `--env native`: `source-conflict`. An environment without package lists: `backend-unavailable`. One whose root was deleted: `failed`. `ubuntu-24.04:jq`, which needs an older library than the root prefers: `plan-blocked`. The host was not asked in any of these cases. |
+| CAT-004 | A plain name explains its choice. | `jq` was `arch:extra/jq`, `selected`. Both of Ubuntu's were `native-preferred`. |
+| CAT-004 | Two environments that fit are a question. | `target-ambiguous`, and `--env work` answers it. Nothing was changed. |
+
 ## Not run
 
-- **Installing any of these packages:** no backend for them exists. Retest with [#92](https://github.com/Astraive/Scud/issues/92).
-- **A real computer or a virtual machine:** not run for the catalog.
-- **Debian's own servers, `security` and `updates` suites:** not run. The end date that Debian's metadata has is only in the test repositories.
+- **Installing a package of an `rpm` source:** there is no environment for one.
+- **A real computer:** not run. openSUSE was only read in the Arch root, not in a virtual machine.
+- **Debian's own servers and `security` suites:** not run. The end date that Debian's metadata has is only in the test repositories.
 - **A key that was really revoked:** not run. An expired one was.
