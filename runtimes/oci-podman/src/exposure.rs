@@ -30,6 +30,9 @@ const DEVICES: [&str; 16] = [
 /// The variables that Podman and the approved images set.
 const VARIABLES: [&str; 5] = ["PATH", "HOME", "HOSTNAME", "TERM", "container"];
 
+/// Kali's image sets this too. With any other value it would be the user's own.
+const LANGUAGE: &str = "LANG=C.UTF-8";
+
 /// Files that Podman writes for the container and mounts into it.
 const MOUNTS: [&str; 6] = [
     "/",
@@ -123,6 +126,7 @@ pub fn from_inside(run: impl Fn(&[&str]) -> Result<String>) -> Result<Vec<String
     // Values can be secrets, so only the names get into a message.
     let variables: String = environ
         .split_terminator('\0')
+        .filter(|variable| *variable != LANGUAGE)
         .map(|variable| variable.split('=').next().unwrap_or_default().to_owned() + "\n")
         .collect();
     unexpected(&variables, &VARIABLES, "the variables");
