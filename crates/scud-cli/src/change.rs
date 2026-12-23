@@ -22,8 +22,10 @@ use crate::{Context, VERSION, environments, exports, human, intents as requests}
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
 const DEFAULT_WAIT: u16 = 10;
+/// The same for a command that has no option for it.
+pub const PATIENCE: Duration = Duration::from_secs(DEFAULT_WAIT as u64);
 
-#[derive(clap::Args)]
+#[derive(Clone, clap::Args)]
 pub struct ChangeOptions {
     /// Only show the plan.
     #[arg(long, conflicts_with = "plan")]
@@ -41,6 +43,14 @@ pub struct ChangeOptions {
 }
 
 impl ChangeOptions {
+    /// The same request with at least this patience.
+    pub fn waiting(&self, seconds: u16) -> Self {
+        Self {
+            wait: self.wait.max(seconds),
+            ..self.clone()
+        }
+    }
+
     /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
     pub fn is_preview(&self, json: bool) -> bool {
         self.dry_run || json && self.plan.is_none()
@@ -404,6 +414,7 @@ pub fn run(
 /// under it, so this waits for its turn like an operation, and is none.
 pub fn refresh(
     router: &Router,
+    wait: Duration,
     context: &Context,
     progress: Progress,
 ) -> Result<Answer<Vec<PackageIndex>>, Error> {
@@ -415,7 +426,7 @@ pub fn refresh(
     }
     let _writer = records
         .journal
-        .lock(Instant::now() + Duration::from_secs(DEFAULT_WAIT.into()))
+        .lock(Instant::now() + wait)
         .map_err(|error| failed(journal_cause(&error)))?;
     router.refresh(progress)
 }
