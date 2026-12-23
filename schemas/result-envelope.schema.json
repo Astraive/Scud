@@ -256,7 +256,10 @@
           "description": "Whether this machine has that CPU. It does not say that the package fits any environment.",
           "type": ["boolean", "null"]
         },
-        "artifactSha256": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }] },
+        "artifactSha256": {
+          "description": "Null when the source names its files by another digest or by none.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }]
+        },
         "environments": {
           "description": "The environments that take packages from its source.",
           "type": "array",

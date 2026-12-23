@@ -3,19 +3,19 @@
 use std::{collections::BTreeMap, time::SystemTime};
 
 use scud_core::{
-    Digest, Ecosystem, RepositoryName, SourceDescriptor, SourceFailure, SourceProblem, Timestamp,
+    Ecosystem, RepositoryName, SourceDescriptor, SourceFailure, SourceProblem, Timestamp,
 };
 
 use crate::{
-    NamedFile, failure,
-    record::{Record, damaged},
+    failure,
+    record::{Checksum, NamedFile, Record, damaged, may_mention},
 };
 
 /// The part of a verified `InRelease` that Scud needs.
 pub struct Release {
     pub published_at: Timestamp,
     pub valid_until: Option<Timestamp>,
-    files: BTreeMap<String, (Digest, u64)>,
+    files: BTreeMap<String, (Checksum, u64)>,
     by_hash: bool,
 }
 
@@ -82,11 +82,11 @@ impl Release {
             else {
                 return Err(incomplete("has a damaged list of files"));
             };
-            let sha256 = Digest::try_from(sha256.to_owned());
-            let (Ok(sha256), Ok(size)) = (sha256, size.parse()) else {
+            let checksum = Checksum::read("sha256", sha256);
+            let (Some(checksum), Ok(size)) = (checksum, size.parse()) else {
                 return Err(incomplete("has a damaged list of files"));
             };
-            files.insert(path.to_owned(), (sha256, size));
+            files.insert(path.to_owned(), (checksum, size));
         }
         Ok(Self {
             published_at,
@@ -104,7 +104,7 @@ impl Release {
     ) -> Result<NamedFile, SourceFailure> {
         let directory = format!("{repository}/binary-{arch}");
         let path = format!("{directory}/Packages.gz");
-        let (sha256, size) = self.files.get(&path).cloned().ok_or_else(|| {
+        let (checksum, size) = self.files.get(&path).cloned().ok_or_else(|| {
             failure(
                 SourceProblem::WrongRelease,
                 format!("the release has no `{path}`"),
@@ -112,12 +112,13 @@ impl Release {
         })?;
         Ok(NamedFile {
             // An address with the digest keeps working while the mirror gets a newer list.
-            path: if self.by_hash {
-                format!("{directory}/by-hash/SHA256/{sha256}")
-            } else {
-                path
+            path: match checksum.sha256() {
+                Some(sha256) if self.by_hash => {
+                    format!("{directory}/by-hash/SHA256/{sha256}")
+                }
+                _ => path,
             },
-            sha256,
+            checksum,
             size,
         })
     }
@@ -162,11 +163,15 @@ impl<'t> Stanza<'t> {
     }
 }
 
-/// Every package of a list.
-pub fn records(text: &str, arch: &str) -> impl Iterator<Item = Result<Record, SourceFailure>> {
+/// The packages of a list, all of them unless it is `about` one name.
+pub fn records(
+    text: &str,
+    arch: &str,
+    about: Option<&str>,
+) -> impl Iterator<Item = Result<Record, SourceFailure>> {
     text.split("\n\n")
         .map(str::trim_end)
-        .filter(|block| !block.is_empty())
+        .filter(move |block| !block.is_empty() && may_mention(block, about))
         .map(move |block| {
             record(block, arch)
                 .ok_or_else(damaged)?
@@ -185,7 +190,7 @@ fn record(block: &str, arch: &str) -> Option<Record> {
         name: field("Package")?,
         version: field("Version")?,
         arch: field("Architecture").filter(|found| [arch, "all"].contains(&found.as_str()))?,
-        sha256: Digest::try_from(field("SHA256")?).ok()?,
+        checksum: Checksum::read("sha256", stanza.field("SHA256")?)?,
         description: field("Description"),
         provides: field("Provides").unwrap_or_default(),
         url: field("Homepage"),

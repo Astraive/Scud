@@ -551,7 +551,7 @@ impl Scope<'_> {
             explain(&report, problem, &mut answers);
             let origin = (report.distribution.clone(), report.release.clone());
             found.extend(records.into_iter().map(|record| {
-                let digest = Some(record.sha256.clone());
+                let digest = record.sha256.clone();
                 (
                     convert(record),
                     report.ecosystem.clone(),

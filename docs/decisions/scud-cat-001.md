@@ -27,7 +27,7 @@ pacman's own versions are still compared by its `vercmp`. **Versions of two syst
 
 ## What a set is
 
-- **It is complete or it is not used.** Every list is compared with the size and SHA-256 that the signed file names, and every record has to have a name, version, architecture and digest. A repeated record counts once. Two files with one identity refuse the whole set.
+- **It is complete or it is not used.** Every list is compared with the size and SHA-256 or SHA-512 that the signed file names, and every record has to have a name, version, architecture and digest. A repeated record counts once. Two files with one identity refuse the whole set.
 - **One set for each source.** A new one takes the place of the old one in one step. A failed attempt changes nothing but the record of attempts.
 - **Two sources at a time, each with its own time limit.** A slow one does not hold up or damage another, and a timeout is reported as one, not as an empty result.
 - **Its age is always shown.** `fetched`, `retained` (a later attempt failed), `expired` (over `max_age_days`, or over the end that the metadata states) or `unavailable`. A failed attempt never makes metadata look newer.
