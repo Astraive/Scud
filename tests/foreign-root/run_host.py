@@ -11,7 +11,7 @@ import subprocess
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGES = (ROOT / "crates/scud-runtime/images.json",)
+IMAGES = (ROOT / "crates/scud-runtime/images.json", ROOT / "runtimes/oci-podman/tests/fixtures/impostor.json")
 ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
 
 
@@ -29,6 +29,21 @@ def digest(contents):
     return "sha256:" + hashlib.sha256(contents).hexdigest()
 
 
+def unbuilt(image, platform):
+    """Read the repositories of an image that cannot run here. This says nothing about a root made from it."""
+    arch = next(name for name, own in ARCHITECTURES.items() if own == platform["arch"])
+    text = shell(f"""set -e
+        container=$(podman create --quiet --arch {arch} {image['origin']}@{platform['manifestDigest']} none)
+        podman cp $container:/etc/apt/sources.list.d/ubuntu.sources - | tar -xO
+        podman rm $container > /dev/null
+        podman image rm {image['origin']}@{platform['manifestDigest']} > /dev/null""").stdout
+    lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+    print("     " + "\n     ".join(lines))
+    found = {line.split(": ")[1] for line in lines if line.startswith("URIs: ")}
+    expect(found == {repository["uri"] for repository in platform["repositories"]},
+           f"the image for {platform['arch']} names the approved repositories")
+
+
 def pins():
     heading("The approved images against the registry")
     for path in IMAGES:
@@ -44,20 +59,20 @@ def pins():
                        f"its entry for {platform['arch']} is the approved one")
                 manifest = raw(f"{image['origin']}@{platform['manifestDigest']}")
                 expect(digest(manifest) == platform["manifestDigest"], "and so is what that leads to")
+                if platform["arch"] != "x86_64":
+                    unbuilt(image, platform)
             now = digest(raw(f"{image['origin']}:{image['tag']}"))
             moved = "still leads to it" if now == image["indexDigest"] else f"leads to {now} today"
             print(f"     the tag {image['tag']} {moved}")
-    for tag in ("docker.io/library/debian:12",):
-        index = raw(tag)
-        print(f"{tag} leads to {digest(index)}:")
-        print(json.dumps(json.loads(index), indent=2))
 
 
 def as_user(name):
     def run(script):
         uid = shell(f"id -u {name}").stdout.strip()
-        command = f"cd; export XDG_RUNTIME_DIR=/run/user/{uid}; {script}"
-        return subprocess.run(["sudo", "-u", name, "-H", "bash", "-c", command], capture_output=True, text=True)
+        # Nothing of the runner's own session, whose directories are closed to this user.
+        clean = ["env", "-i", "PATH=/usr/local/bin:/usr/bin", f"HOME=/home/{name}", f"XDG_RUNTIME_DIR=/run/user/{uid}"]
+        return subprocess.run(["sudo", "-u", name, *clean, "bash", "-c", f"cd; {script}"],
+                              capture_output=True, text=True)
     return run
 
 

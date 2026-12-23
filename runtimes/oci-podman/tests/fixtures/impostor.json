@@ -1,0 +1,19 @@
+{
+  "images": [
+    {
+      "distribution": "ubuntu",
+      "release": "24.04",
+      "origin": "docker.io/library/debian",
+      "tag": "12",
+      "indexDigest": "sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6",
+      "platforms": [
+        {
+          "arch": "x86_64",
+          "packageArch": "amd64",
+          "manifestDigest": "sha256:33fc44453a598baa52b37ff6508fda79efcf6a2accca7c211eb59251ced5c300",
+          "repositories": []
+        }
+      ]
+    }
+  ]
+}

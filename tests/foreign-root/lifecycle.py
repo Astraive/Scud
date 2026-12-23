@@ -135,8 +135,10 @@ def whole_life(lab):
     expect({**before, "state": "ready"} == root and before["state"] == "superseded", "the first one's record stays")
     lab.text(f"podman start {second['root']}")
     expect(lab.text(f"podman exec {second['root']} cat /home/note") == "mine", "the data stays")
-    lab.text(f"podman stop --time 0 {second['root']}")
     held = lab.held()
+    expect(lab.scud("remove dev --yes")["codes"] == ["environment-not-ready"] and lab.held() == held,
+           "a root that runs is not removed")
+    lab.text(f"podman stop --time 0 {second['root']}")
     late = lab.scud("remove dev --generation 1 --yes")
     expect(late["codes"] == ["stale-generation"] and lab.held() == held, "the old generation removes nothing")
 

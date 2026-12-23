@@ -448,21 +448,20 @@ fn only_an_approved_image_reaches_the_runtime() {
 
 #[test]
 fn each_architecture_has_its_own_digest_and_a_tag_has_no_say() {
-    let mut changed: Value = serde_json::from_str(IMAGES).unwrap();
-    let digest = |digit: &str| format!("sha256:{}", digit.repeat(64));
-    let mut other = changed["images"][0]["platforms"][0].clone();
-    other["arch"] = json!("riscv64");
-    other["manifestDigest"] = json!(digest("5"));
-    changed["images"][0]["platforms"]
-        .as_array_mut()
-        .unwrap()
-        .insert(0, other);
-    let images = ApprovedImages::from_json(&changed.to_string()).unwrap();
+    let images = ApprovedImages::from_json(IMAGES).unwrap();
     let ubuntu = "ubuntu".parse().unwrap();
-    let select = |arch| images.select(&ubuntu, "24.04", arch).unwrap().image;
-    assert_eq!(select("riscv64").manifest_digest.as_str(), digest("5"));
-    let here = select("x86_64");
-    assert_eq!(here.index_digest, select("riscv64").index_digest);
+    let select = |arch| images.select(&ubuntu, "24.04", arch).unwrap();
+    let (here, other) = (select("x86_64").image, select("aarch64").image);
+    assert_eq!(
+        (&here.tag, &here.index_digest),
+        (&other.tag, &other.index_digest)
+    );
+    assert_ne!(here.manifest_digest, other.manifest_digest);
+    let list: Value = serde_json::from_str(IMAGES).unwrap();
+    for (index, image) in [&here, &other].into_iter().enumerate() {
+        let digest = &list["images"][0]["platforms"][index]["manifestDigest"];
+        assert_eq!(digest, image.manifest_digest.as_str());
+    }
     assert!(images.select(&ubuntu, "24.04", "s390x").is_err());
 
     // Whatever `ubuntu:24.04` leads to by now, both roots come from the approved digest: Scud
@@ -478,7 +477,13 @@ fn each_architecture_has_its_own_digest_and_a_tag_has_no_say() {
     let expected = format!("acquire docker.io/library/ubuntu@{}", here.manifest_digest);
     assert_eq!(asked, [expected.clone(), expected]);
 
-    for broken in ["", "24.04", "sha256:12", &digest("G")] {
+    let mut changed = list;
+    for broken in [
+        "",
+        "24.04",
+        "sha256:12",
+        &format!("sha256:{}", "G".repeat(64)),
+    ] {
         changed["images"][0]["indexDigest"] = json!(broken);
         assert!(
             ApprovedImages::from_json(&changed.to_string()).is_err(),
@@ -656,6 +661,22 @@ fn an_interrupted_removal_can_be_finished() {
 }
 
 #[test]
+fn a_root_that_runs_is_not_removed() {
+    let shell = Shell::new();
+    let created = shell.create("dev");
+    let environment = &created["payload"]["environment"];
+    let root = environment["generations"][0]["root"].as_str().unwrap();
+    shell.runtime.start(root).unwrap();
+    assert_eq!(shell.code("remove dev --yes"), "environment-not-ready");
+    assert_eq!(
+        shell.json("inspect dev")["payload"]["environment"],
+        *environment
+    );
+    shell.runtime.stop(root).unwrap();
+    assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+#[test]
 fn the_same_request_builds_one_root() {
     let shell = Shell::new();
     let line = "create dev --distro ubuntu --release 24.04 --request r1";
@@ -769,6 +790,18 @@ fn a_name_in_two_scopes_has_to_be_qualified() {
         fs::read_to_string(shell.path("system/registry.json")).unwrap(),
         contents
     );
+}
+
+#[test]
+fn the_scope_of_the_settings_is_about_packages() {
+    let shell = Shell::new();
+    fs::write(
+        shell.path("system.toml"),
+        "schema = 1\nscope = \"system\"\n",
+    )
+    .unwrap();
+    assert_eq!(shell.create("dev")["status"], "success");
+    assert_eq!(shell.json("inspect dev")["target"]["scope"], "user");
 }
 
 #[test]

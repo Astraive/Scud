@@ -25,6 +25,19 @@
               "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
             }
           ]
+        },
+        {
+          "arch": "aarch64",
+          "packageArch": "arm64",
+          "manifestDigest": "sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563",
+          "repositories": [
+            {
+              "uri": "http://ports.ubuntu.com/ubuntu-ports/",
+              "suites": ["noble", "noble-updates", "noble-backports", "noble-security"],
+              "components": ["main", "universe", "restricted", "multiverse"],
+              "signedBy": "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
+            }
+          ]
         }
       ]
     }
