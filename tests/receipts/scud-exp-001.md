@@ -81,5 +81,5 @@ The test removed its environments and with them all exports, and found none of t
 
 - A desktop session in which somebody sees and closes a program. No runner has one.
 - A physical computer.
-- Fedora beside Ubuntu, which LAUNCH-001 names: Scud has no Fedora root. The two roots were both Ubuntu, and the third `jq` was the host's.
-- Starting in the caller's directory (LAUNCH-003): it needs approved mounts, which do not exist.
+- Fedora beside Ubuntu, which LAUNCH-001 names. The DNF adapter does not tell the commands of a package, so an export from Fedora is refused with `missing-capability`. The two roots were both Ubuntu, and the third `jq` was the host's.
+- Starting in the caller's directory (LAUNCH-003). It is a change of its own.
