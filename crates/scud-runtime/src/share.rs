@@ -15,10 +15,19 @@ pub(crate) const PROJECTS: &str = "/projects/";
 #[derive(Debug, Clone)]
 pub struct Sharing {
     pub uid: u32,
-    pub home: Option<PathBuf>,
+    /// The home that the machine has for the user, and the one that the shell names. They can be
+    /// different, and neither may be shared.
+    pub homes: Vec<PathBuf>,
     /// Scud's own records. A program that could change them would decide what Scud does next.
     pub records: PathBuf,
+    /// Where the session keeps its sockets.
+    pub session: Option<PathBuf>,
+    /// What environments have already.
+    pub taken: Vec<Share>,
 }
+
+/// What the running system makes. `/run` has the sockets of every session.
+const SYSTEM: [&str; 4] = ["/run", "/proc", "/sys", "/dev"];
 
 impl Sharing {
     /// The least that meets the requests, or every reason why one of them cannot be met. Nothing
@@ -37,7 +46,12 @@ impl Sharing {
                     continue;
                 }
             };
-            match self.project(Path::new(path), request.read_only) {
+            let share = self.project(Path::new(path), request.read_only);
+            let share = share.and_then(|share| {
+                apart(&share, self.taken.iter().chain(&shares))?;
+                Ok(share)
+            });
+            match share {
                 Ok(share) if shares.iter().any(|one| one.target == share.target) => {
                     problems.push(format!("two projects would be at {}", share.target));
                 }
@@ -58,7 +72,7 @@ impl Sharing {
             .filter_map(|share| {
                 let now = self.project(Path::new(&share.source), share.read_only);
                 match now {
-                    Ok(now) if now == *share => None,
+                    Ok(now) if now == *share => apart(share, self.taken.iter().chain(shares)).err(),
                     Ok(now) => Some(format!("{} leads to {} by now", share.source, now.source)),
                     Err(problem) => Some(problem),
                 }
@@ -85,8 +99,18 @@ impl Sharing {
         if about.uid() != self.uid {
             return Err(format!("{shown} is not yours"));
         }
-        let home = self.home.as_ref();
-        if let Some(home) = home.and_then(|home| fs::canonicalize(home).ok()) {
+        let session = self.session.iter();
+        let session = session.map(|place| canonical(place));
+        for place in SYSTEM.map(PathBuf::from).into_iter().chain(session) {
+            if overlap(&place, &path) {
+                return Err(format!(
+                    "{shown} has or is a part of {}, where sockets lead to your display, your \
+                     sound and programs of the host",
+                    place.display()
+                ));
+            }
+        }
+        for home in self.homes.iter().map(|home| canonical(home)) {
             if home.starts_with(&path) {
                 return Err(format!(
                     "{shown} has your whole home, with its keys and passwords; share the project's \
@@ -102,9 +126,18 @@ impl Sharing {
                 ));
             }
         }
-        let records = fs::canonicalize(&self.records).unwrap_or_else(|_| self.records.clone());
-        if records.starts_with(&path) || path.starts_with(&records) {
+        if overlap(&canonical(&self.records), &path) {
             return Err(format!("{shown} has Scud's own records"));
+        }
+        let mounts = fs::read_to_string("/proc/self/mountinfo")
+            .map_err(|error| format!("/proc/self/mountinfo: {}", error.kind()))?;
+        let mounts = mounts_below(&mounts, &path);
+        if !mounts.is_empty() {
+            return Err(format!(
+                "{shown} has something else mounted in it, at {}; share that directory on its own \
+                 or unmount it",
+                mounts.join(", ")
+            ));
         }
         let name = path.file_name().and_then(|name| name.to_str());
         let plain = |c: char| c.is_ascii_alphanumeric() || "._+-".contains(c);
@@ -123,6 +156,55 @@ impl Sharing {
             )),
         }
     }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+fn overlap(one: &Path, other: &Path) -> bool {
+    one.starts_with(other) || other.starts_with(one)
+}
+
+/// Refuses a directory inside of another shared one, in whatever environment, and the other way
+/// round. A program that can write in the outer one could put a symbolic link in the place of the
+/// inner one. Two environments may share the same directory, because neither can replace it.
+fn apart<'s>(
+    share: &Share,
+    mut others: impl Iterator<Item = &'s Share>,
+) -> std::result::Result<(), String> {
+    let path = |share: &Share| PathBuf::from(&share.source);
+    let other =
+        others.find(|other| other.source != share.source && overlap(&path(share), &path(other)));
+    match other {
+        None => Ok(()),
+        Some(other) => Err(format!(
+            "{} and {}, which an environment has or would get, are one inside the other, and a \
+             program in the outer one could exchange the inner one",
+            share.source, other.source
+        )),
+    }
+}
+
+/// The places below a directory where something is mounted. The kernel writes a space and a few
+/// other characters as a backslash and three digits.
+fn mounts_below(mountinfo: &str, directory: &Path) -> Vec<String> {
+    let places = mountinfo.lines().filter_map(|line| line.split(' ').nth(4));
+    places
+        .map(|place| {
+            [
+                ("\\040", " "),
+                ("\\011", "\t"),
+                ("\\012", "\n"),
+                ("\\134", "\\"),
+            ]
+            .into_iter()
+            .fold(place.to_owned(), |place, (code, character)| {
+                place.replace(code, character)
+            })
+        })
+        .filter(|place| Path::new(place) != directory && Path::new(place).starts_with(directory))
+        .collect()
 }
 
 #[cfg(test)]
@@ -146,6 +228,9 @@ mod tests {
                 "home/code/app",
                 "home/.ssh/app",
                 "home/data/scud",
+                "home/code/app/part",
+                "listed/.config/app",
+                "session/bus",
                 "other/app",
             ] {
                 fs::create_dir_all(root.join(name)).unwrap();
@@ -153,8 +238,10 @@ mod tests {
             fs::write(root.join("home/file"), "").unwrap();
             let sharing = Sharing {
                 uid: fs::metadata(&root).unwrap().uid(),
-                home: Some(root.join("home")),
+                homes: vec![root.join("listed"), root.join("home")],
                 records: root.join("home/data/scud"),
+                session: Some(root.join("session")),
+                taken: Vec::new(),
             };
             Self { directory, sharing }
         }
@@ -193,7 +280,7 @@ mod tests {
         );
         assert_eq!(lab.sharing.renew(std::slice::from_ref(share)), Ok(()));
         // The directory became a way to somewhere else.
-        fs::remove_dir(&share.source).unwrap();
+        fs::remove_dir_all(&share.source).unwrap();
         assert!(lab.sharing.renew(std::slice::from_ref(share)).is_err());
         symlink(lab.path("other/app"), &share.source).unwrap();
         assert!(lab.sharing.renew(std::slice::from_ref(share)).is_err());
@@ -214,6 +301,10 @@ mod tests {
             "project=home/data/scud",
             "project=other/link",
             "project=home/code/keys",
+            "project=listed",
+            "project=listed/.config/app",
+            "project=session",
+            "project=session/bus",
             "home",
             "display",
             "sound",
@@ -233,5 +324,51 @@ mod tests {
         };
         let request = format!("project={}", lab.path("home/code/app").display());
         assert!(stranger.grant(&[request.parse().unwrap()]).is_err());
+    }
+
+    #[test]
+    fn nothing_of_the_running_system_is_a_project() {
+        // They belong to root here, so only the owner is made to fit.
+        for place in ["/run", "/proc/self", "/sys/kernel", "/dev", "/"] {
+            let sharing = Sharing {
+                uid: fs::metadata(place).unwrap().uid(),
+                homes: Vec::new(),
+                records: "/nowhere".into(),
+                session: None,
+                taken: Vec::new(),
+            };
+            let refused = sharing.project(Path::new(place), true).unwrap_err();
+            assert!(refused.contains("sockets"), "{place}: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_directory_inside_of_another_shared_one_is_refused() {
+        let mut lab = Lab::new();
+        let [outer, inner] = ["project:ro=home/code", "project=home/code/app"];
+        for both in [[outer, inner], [inner, outer]] {
+            let problems = lab.grant(&both).unwrap_err();
+            assert!(problems[0].contains("one inside the other"), "{problems:?}");
+        }
+        // Also when another environment has the other one.
+        for (taken, asked) in [(outer, inner), (inner, outer)] {
+            lab.sharing.taken = Vec::new();
+            let own = lab.grant(&[asked]).unwrap();
+            assert_eq!(lab.sharing.renew(&own), Ok(()));
+            lab.sharing.taken = lab.grant(&[taken]).unwrap();
+            assert!(lab.grant(&[asked]).is_err());
+            assert!(lab.sharing.renew(&own).is_err());
+            assert_eq!(lab.grant(&[taken]).as_ref(), Ok(&lab.sharing.taken));
+        }
+    }
+
+    #[test]
+    fn a_mount_in_a_project_is_named() {
+        let line = |place: &str| format!("36 35 0:31 / {place} rw - tmpfs tmpfs rw\n");
+        let text: String = ["/a", "/a/b", "/a/b/my\\040disk", "/a/bc"]
+            .map(line)
+            .concat();
+        assert_eq!(mounts_below(&text, Path::new("/a/b")), ["/a/b/my disk"]);
+        assert_eq!(mounts_below(&text, Path::new("/a/b/c")), [""; 0]);
     }
 }

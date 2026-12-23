@@ -1,6 +1,6 @@
 //! `scud env`: the environments of other distributions.
 
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, process};
 
 use clap::Subcommand;
 use rustix::rand::{GetRandomFlags, getrandom};
@@ -28,6 +28,8 @@ pub struct Foreign<'a> {
     pub user_records: PathBuf,
     /// The user's home, of which nobody gets everything.
     pub home: Option<PathBuf>,
+    /// `XDG_RUNTIME_DIR`.
+    pub session: Option<PathBuf>,
     /// Only read.
     pub system_records: PathBuf,
     /// Where the package changes of the user's environments are recorded.
@@ -363,7 +365,7 @@ fn execute(
                 distribution: distro.parse()?,
                 release: release.clone(),
                 arch: env::consts::ARCH.to_owned(),
-                shares: sharing(foreign).grant(&requests)?,
+                shares: sharing(foreign, &registry)?.grant(&requests)?,
             };
             permitted(settings, &order.distribution)?;
             if !order.shares.is_empty() && !yes {
@@ -418,7 +420,7 @@ fn execute(
                 },
             };
             // The new root sees the same directories or is not built.
-            sharing(foreign).renew(&order.shares)?;
+            sharing(foreign, &registry)?.renew(&order.shares)?;
             permitted(settings, &order.distribution)?;
             let built = environments.build(&order, progress)?;
             Ok(Done::changed(
@@ -459,12 +461,40 @@ fn execute(
     }
 }
 
-fn sharing(foreign: &Foreign) -> Sharing {
-    Sharing {
+fn sharing(
+    foreign: &Foreign,
+    registry: &EnvironmentRegistry,
+) -> std::result::Result<Sharing, EnvironmentError> {
+    let views = registry.read()?.views();
+    let roots = views.iter().flat_map(|view| &view.environment.generations);
+    // One that a newer one replaced can still have programs.
+    let gone = [EnvironmentState::Failed, EnvironmentState::Removed];
+    let roots = roots.filter(|root| !gone.contains(&root.state));
+    Ok(Sharing {
         uid: foreign.uid,
-        home: foreign.home.clone(),
+        homes: foreign
+            .home
+            .clone()
+            .into_iter()
+            .chain(listed_home(foreign.uid))
+            .collect(),
         records: foreign.user_records.clone(),
-    }
+        session: foreign.session.clone(),
+        taken: roots.flat_map(|root| root.shares.clone()).collect(),
+    })
+}
+
+/// The home that the machine has for a user, wherever it keeps its users. `HOME` can say
+/// something else.
+fn listed_home(uid: u32) -> Option<PathBuf> {
+    let listed = process::Command::new("/usr/bin/getent")
+        .args(["passwd", &uid.to_string()])
+        .stdin(process::Stdio::null())
+        .output()
+        .ok()?;
+    let line = String::from_utf8(listed.stdout).ok()?;
+    let home = PathBuf::from(line.trim_end().split(':').nth(5)?);
+    home.is_absolute().then_some(home)
 }
 
 fn foreign<'c>(arguments: &Arguments, context: &'c Context) -> Result<&'c Foreign<'c>> {
