@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     os::unix::process::ExitStatusExt,
+    path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
@@ -55,6 +56,9 @@ pub struct Job {
     pub streams: Streams,
     /// The name of the caller's terminal type.
     pub terminal_type: Option<String>,
+    /// The caller's directory, without symbolic links. The program starts there if the
+    /// environment has it, and otherwise in `/home`. It never gets access to it by this.
+    pub directory: Option<PathBuf>,
 }
 
 /// How a job ended.
@@ -87,9 +91,13 @@ impl Environments<'_> {
         if let Some(kind) = &job.terminal_type {
             variables.push(("TERM", kind));
         }
+        let view = self.registry.read()?.current(target)?;
+        let mut shares = view.environment.root().shares.iter();
+        let directory = job.directory.as_deref();
+        let directory = directory.and_then(|own| shares.find_map(|share| share.inside(own)));
         let program = Program {
             arguments: job.arguments.iter().map(String::as_str).collect(),
-            directory: HOME,
+            directory: directory.as_deref().unwrap_or(HOME),
             variables,
         };
         let mut processes = Processes {

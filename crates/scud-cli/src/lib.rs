@@ -283,6 +283,7 @@ pub fn main(
                 let plain = |c: char| c.is_ascii_alphanumeric() || "-+._".contains(c);
                 !name.is_empty() && name.chars().all(plain)
             }),
+            directory: env::current_dir().ok(),
         })
     });
     let registry = |foreign: &Foreign| {
