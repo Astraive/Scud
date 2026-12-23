@@ -117,6 +117,13 @@
             "oneOf": [{ "$ref": "#/$defs/environmentChangedPayload" }, { "$ref": "#/$defs/environmentPreviewPayload" }]
           }
         }
+      },
+      {
+        "properties": {
+          "operation": { "const": "environment-create" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/environmentAccessPayload" }
+        }
       }
     ]
   },
@@ -265,7 +272,12 @@
           "uri": { "type": "string" },
           "suites": { "$ref": "#/$defs/names" },
           "components": { "$ref": "#/$defs/names" },
-          "signedBy": { "description": "A keyring inside the environment.", "type": "string" }
+          "signedBy": { "description": "A keyring inside the environment.", "type": "string" },
+          "snapshots": {
+            "description": "The only signed release of a suite that may be used. Absent when every new one may.",
+            "type": "object",
+            "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
         }
       }
     },
@@ -307,14 +319,17 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "distribution", "release", "packageArch", "aptVersion", "dpkgVersion", "repositories", "keyrings"
+                "distribution", "release", "packageArch", "tools", "repositories", "keyrings"
               ],
               "properties": {
                 "distribution": { "type": "string" },
                 "release": { "type": "string" },
                 "packageArch": { "type": "string" },
-                "aptVersion": { "type": "string" },
-                "dpkgVersion": { "type": "string" },
+                "tools": {
+                  "description": "The versions of the programs that keep its packages.",
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                },
                 "repositories": { "$ref": "#/$defs/repositories" },
                 "keyrings": {
                   "type": "array",
@@ -328,6 +343,10 @@
               }
             }
           ]
+        },
+        "shares": {
+          "description": "Absent when the root sees none.",
+          "$ref": "#/$defs/shares"
         },
         "startingInventory": {
           "type": ["array", "null"],
@@ -401,12 +420,61 @@
         }
       }
     },
+    "shares": {
+      "description": "Directories of the user that an environment sees.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "target", "readOnly"],
+        "properties": {
+          "source": { "description": "On the machine, without symbolic links.", "type": "string" },
+          "target": { "description": "In the environment.", "type": "string" },
+          "readOnly": { "type": "boolean" }
+        }
+      }
+    },
+    "access": {
+      "description": "What an environment can reach, one row for each kind and one for each project.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["resource", "added", "effective", "alternative"],
+        "properties": {
+          "resource": { "enum": ["home", "project", "display", "sound", "network", "devices"] },
+          "added": { "description": "Whether this is more than every environment has.", "type": "boolean" },
+          "effective": { "type": "string" },
+          "alternative": {
+            "description": "What to do instead when that is not enough. Null where Scud can add access.",
+            "type": ["string", "null"]
+          }
+        }
+      }
+    },
+    "environmentAccessPayload": {
+      "description": "An environment that would see something of the user's. Nothing was created yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "distribution", "release", "shares", "access"],
+      "properties": {
+        "name": { "type": "string" },
+        "distribution": { "$ref": "#/$defs/id" },
+        "release": { "type": "string" },
+        "shares": { "$ref": "#/$defs/shares" },
+        "access": { "$ref": "#/$defs/access" }
+      }
+    },
     "environmentPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["environment", "observed"],
+      "required": ["environment", "access", "observed"],
       "properties": {
         "environment": { "$ref": "#/$defs/environment" },
+        "access": {
+          "description": "What the current root can reach. Empty when there is none.",
+          "$ref": "#/$defs/access"
+        },
         "observed": {
           "description": "Every root that should exist. Empty for an environment of somebody else.",
           "$ref": "#/$defs/observedRoots"
@@ -870,7 +938,8 @@
               "code": {
                 "enum": [
                   "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
-                  "partial-upgrade", "package-lists", "unsigned-source", "unapproved-source", "held", "incomplete"
+                  "partial-upgrade", "package-lists", "unsigned-source", "unapproved-source", "host-only", "held",
+                  "incomplete"
                 ]
               },
               "message": { "type": "string" }
