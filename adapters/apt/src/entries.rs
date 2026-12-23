@@ -14,16 +14,17 @@ const RELATIONS: &str = "dpkg-query --show --showformat \
 
 /// Prints every file of a package in the places of commands, desktop files and icons. A command
 /// has to be an executable file, or a link to one. The package's own list is the only source, so
-/// a program that something else put there is none of its commands.
-const ENTRIES: &str = r#"dpkg-query --listfiles "$1" | while IFS= read -r path; do
+/// a program that something else put there is none of its commands. Without that list it fails.
+const ENTRIES: &str = r#"files=$(dpkg-query --listfiles "$1") || exit
+printf '%s\n' "$files" | while IFS= read -r path; do
     case $path in
         /bin/*/* | /sbin/*/* | /usr/bin/*/* | /usr/sbin/*/* | /usr/games/*/*) ;;
         /bin/* | /sbin/* | /usr/bin/* | /usr/sbin/* | /usr/games/*)
-            test -f "$path" && test -x "$path" && printf 'command %s\n' "$path" ;;
+            if test -f "$path" && test -x "$path"; then printf 'command %s\n' "$path"; fi ;;
         /usr/share/applications/*.desktop)
-            test -f "$path" && printf 'desktop %s\n' "$path" ;;
+            if test -f "$path"; then printf 'desktop %s\n' "$path"; fi ;;
         /usr/share/icons/hicolor/*/apps/*.png | /usr/share/pixmaps/*.png)
-            test -f "$path" && printf 'icon %s\n' "$path" ;;
+            if test -f "$path"; then printf 'icon %s\n' "$path"; fi ;;
     esac
 done"#;
 
@@ -133,6 +134,8 @@ fn dependents(text: &str) -> Result<BTreeMap<String, Vec<String>>> {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
     use super::*;
 
     #[test]
@@ -155,6 +158,38 @@ mod tests {
         assert!(!found.contains_key("old"));
         assert!(dependents("jq\tinstalled\n").is_err());
         assert!(dependents("").is_err());
+    }
+
+    /// The script with a stand-in for dpkg-query, and real files of this machine.
+    #[test]
+    fn only_a_missing_list_is_a_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let entries = |stand_in: &str| {
+            let program = directory.path().join("dpkg-query");
+            fs::write(&program, format!("#!/bin/sh\n{stand_in}\n")).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let done = Command::new("/bin/sh")
+                .args(["-c", ENTRIES, "sh", "some-package"])
+                .env("PATH", directory.path())
+                .output()
+                .unwrap();
+            (done.status.code(), String::from_utf8(done.stdout).unwrap())
+        };
+        let found = "command /usr/bin/env\n".to_owned();
+        for last in [
+            "/usr/bin/scud-is-not-there",
+            "/usr/share/doc",
+            "/usr/bin/env",
+        ] {
+            let (code, output) = entries(&format!("printf '%s\\n' /. /usr/bin/env {last}"));
+            assert_eq!(code, Some(0), "{last}");
+            assert!(output.starts_with(&found), "{output}");
+        }
+        assert_eq!(
+            entries("echo /usr/bin/env; exit 2"),
+            (Some(2), String::new())
+        );
+        assert_eq!(entries("exit 0"), (Some(0), String::new()));
     }
 
     #[test]
