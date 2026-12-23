@@ -197,8 +197,8 @@ fn execute(
         .foreign
         .as_ref()
         .ok_or(EnvironmentError::Unsupported)?;
-    // The built-in scope is the native host's. It says nothing about these environments.
-    let chosen = settings.scope.origin.layer != Layer::Default;
+    // A scope in the settings chooses between package backends. Only the flag is about these.
+    let chosen = settings.scope.origin.layer == Layer::Invocation;
     let scope = chosen.then_some(settings.scope.value);
     let owner = Owner::User { uid: foreign.uid };
     let registry = EnvironmentRegistry::new(&foreign.user_records, owner, VERSION);
