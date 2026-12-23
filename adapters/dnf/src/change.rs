@@ -400,6 +400,7 @@ impl DnfBackend<'_> {
         // DNF writes this only after RPM has run every script and trigger.
         Ok(match entry(&history, operation_id) {
             Some(entry) if entry.status == "Ok" => Ending::Ended,
+            Some(entry) if entry.status == "Started" => Ending::Started,
             _ => Ending::Missing,
         })
     }

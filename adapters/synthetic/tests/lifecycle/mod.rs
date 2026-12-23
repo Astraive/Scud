@@ -552,6 +552,31 @@ fn an_unheard_end_is_looked_up_in_the_native_log() {
 }
 
 #[test]
+fn a_beginning_without_an_end_is_not_called_untouched() {
+    for (ending, state, problems) in [
+        ("started", "needs-repair", 4),
+        ("missing", "not-applied", 3),
+    ] {
+        let shell = interrupted(json!({ "kind": ending }));
+        let shell = shell.with(|e| e["ending"] = json!({ "kind": ending }));
+        let inspected = shell.json("reconcile");
+        let outcome = &inspected["payload"]["operations"][0]["outcome"];
+        assert_eq!(outcome["state"], state, "{outcome:#}");
+        assert_eq!(outcome["changes"], json!([]));
+        assert_eq!(outcome["problems"].as_array().unwrap().len(), problems);
+    }
+
+    // The same when Scud itself saw the failure.
+    let shell = shell(|e| {
+        e["apply"] = json!("pacman-interrupted");
+        e["installedAfter"] = e["installed"].clone();
+        e["ending"] = json!({ "kind": "started" });
+    });
+    let outcome = &shell.install()["payload"]["receipt"]["outcome"];
+    assert_eq!(outcome["state"], "needs-repair", "{outcome:#}");
+}
+
+#[test]
 fn a_reported_success_without_the_planned_effects_needs_repair() {
     let shell = shell(|e| {
         e["installedAfter"].as_array_mut().unwrap().pop();
