@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 
+from distributions import check_distributions
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
 
@@ -74,6 +75,7 @@ def main():
         expect(done.returncode == 0, "all of them pass")
         check(lab, "virtual-machine", "kvm")
         check_packages(lab)
+        check_distributions(lab)
         machine.shut_down()
 
         heading("The same machine without KVM: every instruction is emulated")

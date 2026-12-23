@@ -10,6 +10,8 @@ FAILING = "#!/bin/sh\\necho 'the test wants this to fail' >&2; exit 1\\n"
 
 
 class Packages:
+    name = "work"
+
     def __init__(self, lab):
         self.lab = lab
         lab.scud(CREATE.format("work"))
@@ -17,14 +19,18 @@ class Packages:
         self.root = self.environment["generations"][0]["root"]
 
     def scud(self, arguments):
-        done = self.lab.user(f"scud {arguments} --env work --json")
+        done = self.lab.user(f"scud {arguments} --env {self.name} --json")
         result = json.loads(done.stdout)
         result["codes"] = [diagnostic["code"] for diagnostic in result["diagnostics"]]
         result["progress"] = done.stderr
         return result
 
     def plan(self, arguments):
-        return self.scud(f"{arguments} --dry-run")["payload"]["plan"]
+        result = self.scud(f"{arguments} --dry-run")
+        if result["payload"] is None:
+            print(json.dumps(result, indent=2))
+        expect(result["payload"] is not None, f"`{arguments}` has a plan")
+        return result["payload"]["plan"]
 
     def blocked(self, arguments):
         result = self.scud(f"{arguments} --dry-run")
@@ -39,6 +45,8 @@ class Packages:
         """Approves exactly the plan that the preview showed."""
         plan = self.plan(arguments)
         result = self.scud(f"{arguments} --plan {plan['id']}")
+        if result["status"] != "success":
+            print(json.dumps(result["codes"]), result["progress"], json.dumps((result["payload"] or {}).get("receipt"), indent=2))
         expect(result["status"] == "success", f"`{arguments}` succeeds")
         receipt = result["payload"]["receipt"]
         # What is in the cache by now is a cost and not a part of the plan.
@@ -65,7 +73,7 @@ class Packages:
         return {line.split()[0]: line.split()[1:] for line in text.splitlines()}
 
     def state(self):
-        return self.lab.environment("work")["state"]
+        return self.lab.environment(self.name)["state"]
 
 
 def lists(work):
