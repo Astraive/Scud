@@ -72,6 +72,13 @@ class Guest(Machine):
                              "sudo find /boot -type f -exec sha256sum {} + | sort; uname -r; cat /proc/sys/kernel/random/boot_id")
 
 
+def at_terminal(answer, early=""):
+    """A person at a terminal, which script(1) makes. `early` is typed before the plan is there."""
+    typed = "until sudo grep -aqs 'Apply this plan' /tmp/typescript; do sleep 0.2; done; sleep 1; echo " + answer
+    return (f"sudo rm -f /tmp/typescript; ({early}{typed}) | "
+            "sudo script -qefc '/usr/local/bin/scud install jq' /tmp/typescript")
+
+
 def lifecycle(guest):
     baseline, facts = guest.packages(), guest.facts()
     print(guest.operator("cat /etc/os-release | head -3; uname -r; systemd-detect-virt; pacman --version | grep Pacman; scud --version"))
@@ -82,12 +89,12 @@ def lifecycle(guest):
     expect((denied["exit"], denied["code"]) == (4, "permission-denied"), "that user may not apply it")
     expect(guest.packages() == baseline, "no package changed yet")
 
-    # A person at a terminal: script(1) gives Scud one.
-    ask = "echo {answer} | sudo script -qec '/usr/local/bin/scud install jq' /dev/null"
-    refused = guest.ssh("laboperator", ask.format(answer="n"), check=False)
+    refused = guest.ssh("laboperator", at_terminal("n"), check=False)
     expect("Apply this plan? [y/N]" in refused.stdout and refused.returncode == 2 and guest.packages() == baseline,
            "answering no changes nothing")
-    print(guest.operator(ask.format(answer="y")))
+    refused = guest.ssh("laboperator", at_terminal("n", early="echo y; "), check=False)
+    expect(refused.returncode == 2 and guest.packages() == baseline, "a yes typed before the plan was shown does not count")
+    print(guest.operator(at_terminal("y")))
     versions = {a["name"]: (a["afterVersionRaw"], a["reason"]) for a in plan["actions"]}
     expect(guest.packages() == baseline | versions, "answering yes installs exactly the two packages of the plan")
     expect(guest.user("echo '{\"lab\":7}' | jq .lab").strip() == "7", "the test account can run jq")
