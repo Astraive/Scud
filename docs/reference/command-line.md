@@ -188,7 +188,7 @@ An environment is a root of another distribution in a container of the user. Scu
 - Standard input, output and errors are the program's own. Scud writes nothing into them.
 - The exit code is the program's own. If Scud could not start it, the code is 127 when there is no such program and 125 for every other reason, and the message names the reason. With `--json`, that message is a result on standard output. After the program has started there is none.
 - The program gets a terminal only with `--tty`. Without it, and if your input is a terminal, it reads nothing and cannot wait for you.
-- An interruption with `SIGINT`, `SIGTERM` or `SIGHUP` goes to the program and everything that it started. What is still there after 5 seconds gets `SIGTERM`, and after 5 more `SIGKILL`. Other programs in the same environment go on. Scud returns in any case, and says on standard error if a program may have [escaped this](../decisions/scud-root-004.md#interruptions).
+- An interruption with `SIGINT`, `SIGTERM` or `SIGHUP` goes to the program and everything that it started. What is still there after 5 seconds gets `SIGTERM`, and after 5 more `SIGKILL`. Other programs in the same environment go on. The exit code is a failure then: 130 for `SIGINT` with Podman 6.2, but 1 with Podman 4.9. Scud returns in any case, and says on standard error if a program may have [escaped this](../decisions/scud-root-004.md#interruptions).
 - If Scud itself is killed, the program goes on and keeps the root running. The next `scud exec` stops the root once it is not needed.
 
 ### Packages in an environment
