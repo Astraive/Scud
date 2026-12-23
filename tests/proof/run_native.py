@@ -187,6 +187,8 @@ def system_update(guest):
     expect((guest.packages(), native()) == (before, untouched), "no package changed yet")
 
     result = guest.scud(f"update --plan {plan['id']}")
+    # Without a receipt the reason is only here, for example a mirror that did not answer.
+    print(json.dumps(result["diagnostics"], indent=2))
     receipt = result["payload"]["receipt"]
     print(json.dumps({key: receipt[key] for key in ("completion", "outcome")}, indent=2))
     after = guest.packages()
