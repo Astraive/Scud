@@ -45,6 +45,8 @@ class Packages:
         """Approves exactly the plan that the preview showed."""
         plan = self.plan(arguments)
         result = self.scud(f"{arguments} --plan {plan['id']}")
+        if result["status"] != "success":
+            print(json.dumps(result["codes"]), result["progress"], json.dumps((result["payload"] or {}).get("receipt"), indent=2))
         expect(result["status"] == "success", f"`{arguments}` succeeds")
         receipt = result["payload"]["receipt"]
         # What is in the cache by now is a cost and not a part of the plan.
