@@ -17,6 +17,7 @@ from exports import check_exports
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
 from routing import check_routing
+from slice import check_slice
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proof"))
 from run_proof import HERE, SSH_PORT, USER_DATA, Machine, Stop, file_sha256, new_overlay  # noqa: E402
@@ -81,6 +82,7 @@ def main():
         # The lists of the host's pacman are the pinned ones, fetched with its update.
         check_routing(lab, native=True)
         check_exports(lab, native=True)
+        check_slice(lab, native=True)
         machine.shut_down()
 
         heading("The same machine without KVM: every instruction is emulated")
