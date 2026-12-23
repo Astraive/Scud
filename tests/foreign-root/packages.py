@@ -316,7 +316,7 @@ def reconcile(work):
 Packages.scud_reconcile = reconcile
 
 
-def packages(lab):
+def check_packages(lab):
     started = time.monotonic()
     work = Packages(lab)
     for step in (lists, solver, lifecycle, refusals, failures, elsewhere):
