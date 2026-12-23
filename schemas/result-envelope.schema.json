@@ -10,7 +10,9 @@
     "schemaVersion": { "const": 1 },
     "operation": {
       "description": "Null when the command line was too malformed to name one.",
-      "enum": ["settings", "inventory", "search", "info", "install", "remove", "history", "reconcile", null]
+      "enum": [
+        "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "reconcile", null
+      ]
     },
     "status": {
       "enum": ["success", "unchanged", "rejected", "unauthorized", "verification-failed", "partial", "failed"]
@@ -43,6 +45,13 @@
       },
       {
         "properties": {
+          "operation": { "const": "refresh" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/refreshPayload" }
+        }
+      },
+      {
+        "properties": {
           "operation": { "const": "inventory" },
           "target": { "$ref": "#/$defs/target" },
           "payload": {
@@ -60,7 +69,7 @@
       },
       {
         "properties": {
-          "operation": { "enum": ["install", "remove"] },
+          "operation": { "enum": ["install", "remove", "update"] },
           "target": { "$ref": "#/$defs/target" },
           "payload": { "oneOf": [{ "$ref": "#/$defs/planPayload" }, { "$ref": "#/$defs/receiptPayload" }] }
         }
@@ -141,7 +150,7 @@
       }
     },
     "indexes": {
-      "description": "The local package lists that were looked through. They are never refreshed.",
+      "description": "The package lists that were looked through or fetched. Looking never refreshes one.",
       "type": "array",
       "items": {
         "type": "object",
@@ -168,6 +177,13 @@
         },
         "indexes": { "$ref": "#/$defs/indexes" }
       }
+    },
+    "refreshPayload": {
+      "description": "The package lists that were fetched for an update. The native ones were not changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["indexes"],
+      "properties": { "indexes": { "$ref": "#/$defs/indexes" } }
     },
     "infoPayload": {
       "type": "object",
@@ -369,7 +385,7 @@
               "type": "object",
               "additionalProperties": false,
               "required": ["kind"],
-              "properties": { "kind": { "enum": ["requested", "dependency"] } }
+              "properties": { "kind": { "enum": ["requested", "dependency", "update"] } }
             },
             {
               "type": "object",
@@ -411,12 +427,15 @@
       "additionalProperties": false,
       "required": [
         "id", "change", "package", "target", "policy", "inputs", "nothingToDo", "actions", "trust", "blockers",
-        "requiresRoot", "impact", "leftovers"
+        "requiresRoot", "impact", "leftovers", "synchronizes", "remarks"
       ],
       "properties": {
         "id": { "$ref": "#/$defs/planId" },
-        "change": { "enum": ["install", "remove"] },
-        "package": { "description": "The package as it was asked for.", "type": "string" },
+        "change": { "enum": ["install", "remove", "update"] },
+        "package": {
+          "description": "The package as it was asked for. Null when the change is about the whole environment.",
+          "type": ["string", "null"]
+        },
         "target": { "$ref": "#/$defs/target" },
         "policy": {
           "type": "object",
@@ -468,7 +487,7 @@
               "code": {
                 "enum": [
                   "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
-                  "partial-upgrade", "unsigned-source"
+                  "partial-upgrade", "package-lists", "unsigned-source"
                 ]
               },
               "message": { "type": "string" }
@@ -503,6 +522,15 @@
               }
             }
           ]
+        },
+        "synchronizes": {
+          "description": "Whether the change also replaces the native package lists, with exactly those in inputs.",
+          "type": "boolean"
+        },
+        "remarks": {
+          "description": "The backend's own remarks, for people. An approval does not include them.",
+          "type": "array",
+          "items": { "type": "string" }
         }
       }
     },
@@ -553,10 +581,20 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["succeeded", "messages"],
+              "required": ["succeeded", "messages", "failedSteps", "newConfiguration"],
               "properties": {
                 "succeeded": { "type": "boolean" },
-                "messages": { "type": "array", "items": { "type": "string" } }
+                "messages": { "type": "array", "items": { "type": "string" } },
+                "failedSteps": {
+                  "description": "Scripts and hooks that failed, although it reported success.",
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "newConfiguration": {
+                  "description": "Configuration files that somebody has to compare with the ones in use.",
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
               }
             }
           ]
