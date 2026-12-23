@@ -18,6 +18,8 @@ pub enum Operation {
     Info,
     Install,
     Remove,
+    Update,
+    Refresh,
     History,
     Reconcile,
 }
@@ -30,6 +32,7 @@ pub enum Capability {
     Inventory,
     Search,
     Info,
+    Refresh,
     Prepare,
     Verify,
     Apply,
@@ -44,6 +47,7 @@ impl fmt::Display for Capability {
             Self::Inventory => "inventory",
             Self::Search => "search",
             Self::Info => "info",
+            Self::Refresh => "refresh",
             Self::Prepare => "prepare",
             Self::Verify => "verify",
             Self::Apply => "apply",
@@ -227,6 +231,17 @@ pub trait Backend {
         request: &PackageRequest,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Lookup<PackageDetail>, BackendFailure>;
+
+    /// Fetches the current package lists of every repository for a later update. They are kept
+    /// apart from the native ones, which stay as they are, and replace the earlier fetched ones
+    /// only all together.
+    fn refresh(
+        &self,
+        _target: &Target,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<PackageIndex>, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
 
     /// What the native solver would do. It changes nothing, downloads nothing and takes no lock.
     /// An answer that it does not fully understand is an error.

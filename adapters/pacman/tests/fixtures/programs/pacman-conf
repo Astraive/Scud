@@ -2,7 +2,7 @@
 # A stand-in for pacman-conf. The database is the directory of the configuration file.
 replies=${2%/*}
 case $3 in
-    '') cat "$replies/configuration" 2>/dev/null || echo '[options]' ;;
+    '') if [ -s "$2" ]; then cat "$2"; else cat "$replies/configuration" 2>/dev/null || echo '[options]'; fi ;;
     LogFile) echo "$replies/pacman.log" ;;
     DBPath) echo "$replies/" ;;
     --repo-list) printf 'core\nextra\n' ;;

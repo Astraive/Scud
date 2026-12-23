@@ -5,9 +5,12 @@ if [ "$1" = --version ]; then
     exit 0
 fi
 replies=$(dirname "$2")
-[ -e "$replies/-Qi.out" ] || replies=$(dirname "$(sed 's/^Include = //' "$2")")
+# Scud's own configuration files include the real one, or have the fetched lists as a server.
+[ -e "$replies/-Qi.out" ] || replies=$(dirname "$(sed -n 's/^Include = //p; s#^Server = file://\(.*\)/lists/.*#\1/x#p' "$2" | head -n 1)")
 for query in "$@"; do
     case $query in -[A-Z]*) break ;; esac
+    [ "$previous" != --dbpath ] || database=$query
+    previous=$query
 done
 echo "$*" >>"$replies/queries"
 # In another locale pacman translates its replies.
@@ -17,13 +20,23 @@ echo "$*" >>"$replies/queries"
 [ ! -e "$replies/$query.err" ] || cat "$replies/$query.err" >&2
 [ ! -e "$replies/$query.out" ] || cat "$replies/$query.out"
 [ ! -e "$replies/$query.kill" ] || kill -9 $$
+case $query in
+    # A refresh puts the lists of the mirror where it was told to.
+    -Sy) mkdir "$database/sync" && cp "$replies/mirror/"*.db "$database/sync" ;;
+    -Syyu) cp "$replies/lists/native/sync/"*.db "$replies/sync" ;;
+esac
+[ ! -e "$replies/$query.moves" ] || echo moved >"$replies/sync/core.db"
 if [ -e "$replies/$query.ask" ]; then
     case $* in *--dbpath*) ;; *) [ -e "$replies/unlocked" ] || touch "$replies/db.lck" ;; esac
-    printf '%s ' "$(cat "$replies/$query.ask")" >&2
-    read -r answer || answer=none
-    echo "$answer" >>"$replies/answers"
+    while IFS= read -r question <&3 || [ -n "$question" ]; do
+        printf '%s ' "$question" >&2
+        read -r answer || answer=none
+        echo "$answer" | tee -a "$replies/answers" >&2
+    done 3<"$replies/$query.ask"
     rm -f "$replies/db.lck"
     [ "$answer" = y ] || exit 1
+    # What it prints while it makes the change.
+    [ ! -e "$replies/$query.then" ] || cat "$replies/$query.then" >&2
     # The transaction starts and fails.
     [ ! -e "$replies/$query.fails" ] || { cat "$replies/$query.fails" >&2; exit 1; }
 fi

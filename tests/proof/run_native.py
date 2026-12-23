@@ -1,7 +1,8 @@
-"""Install and remove jq with Scud in a disposable Arch VM: python3 tests/proof/run_native.py --work-dir DIR --scud FILE
+"""Install, remove and update packages with Scud in a disposable Arch VM: python3 tests/proof/run_native.py --work-dir DIR --scud FILE
 
 The guest is the pinned host image of target.json. It is started from an overlay that is thrown away, so every run
 begins with the same packages. This is no M0 proof: it uses that image and nothing else of it.
+The complete update goes to the later snapshot of update.json, by the SHA-256 of its package lists.
 Needs QEMU with KVM, cloud-localds and ssh.
 """
 import argparse
@@ -153,6 +154,63 @@ def after_power_cut(guest, plan, baseline):
            "then the installation works")
 
 
+def system_update(guest):
+    """The whole system to a later snapshot of Arch. The recovery is the image: the overlay is thrown away."""
+    cohort = json.loads((HERE / "update.json").read_text())
+
+    def digests(directory):
+        rows = [line.split() for line in guest.operator(f"sha256sum {directory}/*.db").splitlines()]
+        return {Path(path).stem: digest for digest, path in rows}
+
+    def native():
+        return guest.operator("sudo find /var/lib/pacman /var/log/pacman.log -type f -exec sha256sum {} + | sort")
+
+    mirror = f"Server = {cohort['packageSnapshot']}/$repo/os/$arch"
+    guest.operator(f"echo {shlex.quote(mirror)} | sudo tee /etc/pacman.d/mirrorlist")
+    before, untouched = guest.packages(), native()
+    print(json.dumps(guest.scud("sources refresh")["payload"], indent=2))
+    lists = digests("/var/lib/scud/lists/native/sync")
+    print(json.dumps(lists, indent=2))
+    expect(native() == untouched, "after the fetch, pacman's lists, packages and log are the same")
+    expect(lists == cohort["packageLists"], "the fetched lists are the pinned ones")
+    plan = guest.scud("update", user="scudlab")["payload"]["plan"]
+    for action in plan["actions"]:
+        print(f"  {action['effect']} {action['name']} {action['beforeVersionRaw']} -> {action['afterVersionRaw']}")
+    selected = guest.operator(
+        "rm -rf /tmp/other; mkdir /tmp/other; ln -s /var/lib/pacman/local /tmp/other/local;"
+        "cp -r /var/lib/scud/lists/native/sync /tmp/other; pacman --dbpath /tmp/other -Sup --print-format '%n %v %h'")
+    expect(sorted(selected.splitlines()) == sorted(f"{a['name']} {a['afterVersionRaw']} {a['artifact']['sha256']}"
+                                                   for a in plan["actions"] if a["artifact"]) != [],
+           f"an ordinary user sees the plan for {len(plan['actions'])} packages, and pacman by itself selects the same files")
+    expect((guest.packages(), native()) == (before, untouched), "no package changed yet")
+
+    result = guest.scud(f"update --plan {plan['id']}")
+    receipt = result["payload"]["receipt"]
+    print(json.dumps({key: receipt[key] for key in ("completion", "outcome")}, indent=2))
+    after = guest.packages()
+    planned = {a["name"]: (a["afterVersionRaw"], a["reason"]) for a in plan["actions"] if a["effect"] != "remove"}
+    removed = {a["name"] for a in plan["actions"] if a["effect"] == "remove"}
+    expect(result["exit"] == 0 and after == {n: row for n, row in (before | planned).items() if n not in removed},
+           "the approved update is made, and the packages are exactly the planned ones")
+    expect({(c["after"] or c["before"])["name"] for c in receipt["outcome"]["changes"]} == set(planned) | removed,
+           "the receipt accounts for each of them")
+    expect(digests("/var/lib/pacman/sync") == cohort["packageLists"] and not guest.operator("pacman -Qu || true"),
+           "pacman has the lists of the plan, and nothing is outdated")
+    pending = guest.operator("sudo find /etc -name '*.pacnew' -newer /etc/pacman.d/mirrorlist").split()
+    expect(sorted(receipt["completion"]["newConfiguration"]) == sorted(pending),
+           f"every configuration file that waits for a decision is in the receipt: {pending}")
+    return after
+
+
+def after_restart(guest, packages):
+    expect(guest.packages() == packages, "after a restart the system has the same packages")
+    kernel = guest.operator("uname -r").strip()
+    expect(kernel.replace("-arch", ".arch") == packages["linux"][0], f"it runs the updated kernel {kernel}")
+    expect(guest.scud("update")["status"] == "unchanged", "there is nothing left to update")
+    receipt = guest.scud("history")["payload"]["operations"][-1]
+    expect((receipt["plan"]["change"], receipt["outcome"]["state"]) == ("update", "succeeded"), "the record is still there")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", type=Path, required=True)
@@ -182,6 +240,10 @@ def main():
         guest.cut_power()
         guest = Guest(work, overlay)
         after_power_cut(guest, plan, baseline)
+        packages = system_update(guest)
+        guest.shut_down()
+        guest = Guest(work, overlay)
+        after_restart(guest, packages)
         guest.shut_down()
     finally:
         guest.kill()
