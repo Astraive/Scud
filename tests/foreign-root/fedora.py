@@ -1,5 +1,6 @@
 """What is special about a root with DNF 5 and RPM."""
 import json
+import time
 
 from lifecycle import expect, heading
 
@@ -158,23 +159,38 @@ def replacement(work):
 
 
 def interruption(work):
-    heading("fedora: a root that stops while RPM works")
-    plan = work.plan("install vim-enhanced")
-    print(f"     {len(plan['actions'])} packages")
+    heading("fedora: an interruption while RPM works")
     # RPM holds this lock from its first script to its last one.
     locked = 'grep -q " WRITE .*:$(stat -c %i /usr/lib/sysimage/rpm/.rpm.lock) " /proc/locks'
     running = f"podman exec {work.root} sh -c '{locked}' 2> /dev/null"
-    work.lab.user(f"scud install vim-enhanced --env fedora --plan {plan['id']} > /dev/null 2>&1 & builder=$!; until {running} "
-                  f"|| ! kill -0 $builder; do :; done; kill -KILL $builder; podman kill {work.root}")
-    expect(work.state() == "updating", "nobody could say how it ended")
-    done = work.scud_reconcile()
-    [outcome] = [one["outcome"] for one in done["payload"]["operations"] if one["target"]["name"] == "fedora"]
-    print(json.dumps({"status": done["status"], "codes": done["codes"], "outcome": outcome}, indent=2))
-    expect(outcome["state"] in ("needs-repair", "not-applied"), "that is not called a success")
+
+    def interrupt(arguments, more=""):
+        plan = work.plan(arguments)
+        print(f"     {len(plan['actions'])} packages")
+        work.lab.user(f"scud {arguments} --env fedora --plan {plan['id']} > /dev/null 2>&1 & builder=$!; until {running} "
+                      f"|| ! kill -0 $builder; do :; done; kill -KILL $builder; {more}")
+        expect(work.state() == "updating", "Scud was killed while RPM worked")
+        for _ in range(60):
+            done = work.scud_reconcile()
+            if done["codes"] != ["backend-busy"]:
+                break
+            time.sleep(2)
+        outcome = done["payload"]["operations"][0]["outcome"]
+        print(json.dumps({"status": done["status"], "codes": done["codes"], "outcome": outcome}, indent=2))
+        return plan, outcome
+
+    plan, outcome = interrupt("install vim-enhanced")
+    expect(outcome["state"] == "succeeded" and not outcome["problems"],
+           "DNF finished alone, and its history and RPM's database prove it")
+    found = work.installed()
+    expect(all(found[action["name"]]["versionRaw"] == action["afterVersionRaw"] for action in plan["actions"]),
+           "every package has the planned version")
+    _, outcome = interrupt("install emacs-nw", f"podman kill {work.root}")
+    expect(outcome["state"] in ("needs-repair", "not-applied"), "when the whole root stops, that is not called a success")
     rebuilt = work.lab.scud("rebuild fedora")
     expect(rebuilt["status"] == "success", "a rebuild gives a clean root in any case")
     work.root = rebuilt["payload"]["environment"]["generations"][1]["root"]
-    expect("vim-enhanced" not in work.installed() and work.state() == "ready", "without the packages of the old one")
+    expect(not {"vim-enhanced", "emacs-nw"} & set(work.installed()) and work.state() == "ready", "without the packages of the old one")
 
 
 def check_fedora(work, neighbors, round_trip):
