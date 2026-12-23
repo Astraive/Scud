@@ -20,6 +20,14 @@ const UNSAFE_OPTIONS: [&str; 5] = [
     "Acquire::Check-Valid-Until",
 ];
 
+/// Where APT has to look for repositories and keep their lists, as `apt-config shell` prints it.
+/// With another place, it could use a repository that Scud never sees.
+const PLACES: [(&str, &str); 3] = [
+    ("Dir::Etc::sourcelist/f", "/etc/apt/sources.list"),
+    ("Dir::Etc::sourceparts/d", "/etc/apt/sources.list.d/"),
+    ("Dir::State::lists/d", "/var/lib/apt/lists/"),
+];
+
 /// Reads the identity and the packages of a started root. Everything comes from programs inside
 /// it. A root that is not the approved one is an error that names every difference.
 pub fn observe(
@@ -105,6 +113,16 @@ pub fn repositories(
     let mut problems = Vec::new();
     let options = run(&["/usr/bin/apt-config", "dump"])?;
     problems.extend(unsafe_options(&options));
+    for (setting, expected) in PLACES {
+        let place = run(&["/usr/bin/apt-config", "shell", "place", setting])?;
+        if place.trim() != format!("place='{expected}'") {
+            let option = setting.rsplit_once('/').map_or(setting, |(name, _)| name);
+            problems.push(format!(
+                "APT's option {option} gives {} instead of {expected}",
+                place.trim().trim_start_matches("place=")
+            ));
+        }
+    }
     let (mut repositories, mut found) = (Vec::new(), Vec::new());
     let listed = run(&[
         "/usr/bin/find",
@@ -165,6 +183,10 @@ fn unsafe_options(dump: &str) -> Vec<String> {
     dump.lines()
         .filter_map(|line| {
             let (option, value) = line.trim_end_matches(';').split_once(' ')?;
+            // Every file in this list is a package list that belongs to no repository.
+            if option.eq_ignore_ascii_case("APT::Sources::With::") {
+                return Some(format!("APT's option {option} adds {value}"));
+            }
             let option = UNSAFE_OPTIONS
                 .into_iter()
                 .find(|known| known.eq_ignore_ascii_case(option))?;
@@ -352,6 +374,8 @@ mod tests {
             "Acquire::AllowInsecureRepositories \"true\";\nAcquire::check-valid-until \"no\";\n",
         );
         assert_eq!(found.len(), 2, "{found:?}");
+        let more = "APT::Sources::With \"\";\nAPT::Sources::With:: \"/tmp/Packages\";\n";
+        assert_eq!(unsafe_options(more).len(), 1);
     }
 
     #[test]

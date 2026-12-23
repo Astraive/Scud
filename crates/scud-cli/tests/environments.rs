@@ -179,6 +179,15 @@ impl Runtime for StandIn {
             }
             ["/usr/bin/apt-get", "--version"] => "apt 2.8.3 (amd64)\n".to_owned(),
             ["/usr/bin/apt-config", "dump"] => "APT::Architecture \"amd64\";\n".to_owned(),
+            ["/usr/bin/apt-config", "shell", name, setting] => {
+                let place = match *setting {
+                    "Dir::Etc::sourcelist/f" => "/etc/apt/sources.list",
+                    "Dir::Etc::sourceparts/d" => "/etc/apt/sources.list.d/",
+                    "Dir::State::lists/d" => "/var/lib/apt/lists/",
+                    other => panic!("{other}"),
+                };
+                format!("{name}='{place}'\n")
+            }
             ["/usr/bin/find", ..] => format!("{sources}\n"),
             ["/usr/bin/sha256sum", path] => format!("{}  {path}\n", "a".repeat(64)),
             ["/usr/bin/dpkg-query", ..] => {

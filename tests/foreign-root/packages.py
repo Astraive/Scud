@@ -99,6 +99,34 @@ def lists(work):
         expect(refused["codes"] == ["verification-failed"] and "other.list" in refused["progress"],
                f"`{command}` does not look there either: {refused['progress'].splitlines()[-1]}")
     work.inside(f"rm {source}")
+    hidden(work)
+
+
+def hidden(work):
+    """A repository without any signature that calls itself Ubuntu, in a place where only APT's options lead."""
+    work.inside("""set -e
+        mkdir -p /root/evil/DEBIAN /root/repository/dists/noble/main/binary-amd64 /etc/apt/other.d
+        printf 'Package: scudevil\\nVersion: 1\\nArchitecture: amd64\\nMaintainer: x\\nDescription: x\\n' > /root/evil/DEBIAN/control
+        cd /root/repository && dpkg-deb --build /root/evil scudevil_1_amd64.deb > /dev/null
+        { cat /root/evil/DEBIAN/control; echo Filename: scudevil_1_amd64.deb
+          echo Size: $(stat -c %s scudevil_1_amd64.deb)
+          echo SHA256: $(sha256sum < scudevil_1_amd64.deb | cut -d ' ' -f 1); } > dists/noble/main/binary-amd64/Packages
+        cd dists/noble && { printf 'Origin: Ubuntu\\nLabel: Ubuntu\\nSuite: noble\\nCodename: noble\\nVersion: 24.04\\n'
+          printf 'Architectures: amd64\\nComponents: main\\nDate: %s\\nSHA256:\\n' "$(date -Ru)"
+          echo " $(sha256sum < main/binary-amd64/Packages | cut -d ' ' -f 1) $(stat -c %s main/binary-amd64/Packages) main/binary-amd64/Packages"; } > Release
+        cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/other.d/
+        echo 'deb [trusted=yes] file:/root/repository noble main' > /etc/apt/other.d/other.list""")
+    options = "/etc/apt/apt.conf.d/99-other"
+    for option, fits in (('Dir::Etc::sourceparts "/etc/apt/other.d";', "sourceparts"),
+                         ('Dir::Etc::sourcelist "/etc/apt/other.d/other.list";', "sourcelist"),
+                         ('APT::Sources::With { "/root/repository/dists/noble/main/binary-amd64/Packages"; };', "With")):
+        work.inside(f"echo {shlex.quote(option)} > {options} && apt-get update -qq")
+        expect("scudevil" in work.inside("apt-get -s install scudevil"), f"APT itself would install it with {option}")
+        refused = work.scud("info scudevil")
+        expect(refused["codes"] == ["verification-failed"] and fits in refused["progress"],
+               f"Scud does not look there: {refused['progress'].splitlines()[-1]}")
+        expect(work.blocked("update") == {"unapproved-source"}, "and changes nothing")
+    work.inside(f"rm -r {options} /etc/apt/other.d /root/evil /root/repository && apt-get update -qq")
 
 
 def solver(work):
@@ -191,6 +219,15 @@ def lifecycle(work):
            "the changed configuration stays; nothing is purged")
     expect("nano" not in work.installed() and lab.user("scud exec work -- nano --version").returncode == 127,
            "that does not count as installed")
+    # `hello` belongs to one architecture. The version that it replaces fitted all of them.
+    work.inside("""set -e; mkdir -p /root/hello/DEBIAN; cd /root
+        printf 'Package: hello\\nVersion: 1.0\\nArchitecture: all\\nMaintainer: x\\nDescription: x\\n' > hello/DEBIAN/control
+        dpkg-deb --build hello > /dev/null; dpkg -i hello.deb > /dev/null""")
+    receipt = work.change("install hello")
+    expect([action["beforeVersionRaw"] for action in receipt["plan"]["actions"]] == ["1.0"],
+           "a package that gets another architecture is replaced like any other")
+    work.change("remove hello")
+
     listed = work.scud("list")["payload"]["packages"]
     expect(all(package["cause"] != "external" for package in work.scud("list")["payload"]["changes"]) and listed,
            "Scud's own changes are not called external")

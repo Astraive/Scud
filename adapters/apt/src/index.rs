@@ -58,6 +58,8 @@ pub struct Index {
     pub releases: BTreeMap<String, Release>,
     /// The suites without any package list.
     pub missing: Vec<String>,
+    /// The lists of repositories that are not the approved ones. Nothing may be read then.
+    pub unapproved: Vec<String>,
     /// Why some list does not belong to a signed release. Nothing may be installed then.
     pub problems: Vec<String>,
 }
@@ -70,6 +72,11 @@ struct Listed<'t> {
 }
 
 impl Listed<'_> {
+    fn is_of(&self, repository: &Repository, suite: &str) -> bool {
+        let address = |uri: &str| uri.trim_end_matches('/').to_owned();
+        self.suite == suite && address(self.uri) == address(&repository.uri)
+    }
+
     /// APT names all files of a release alike, up to the last part.
     fn release_file(&self) -> Option<String> {
         let own = self.key.replace('/', "_");
@@ -79,7 +86,8 @@ impl Listed<'_> {
 }
 
 impl Index {
-    /// Checks the lists of the repositories that the root uses. Every one of them is approved.
+    /// Checks the lists of the repositories that the root uses. Every one of them is approved, but
+    /// APT itself has to say that it has no lists of others.
     pub fn read(root: &Root, used: &[Repository], progress: Progress) -> Result<Self> {
         let done = root.execute(TARGETS, progress)?;
         if done.code != 0 {
@@ -100,15 +108,19 @@ impl Index {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut index = Self::default();
+        let mut index = Self {
+            unapproved: unapproved(&listed, used),
+            ..Self::default()
+        };
+        if !index.unapproved.is_empty() {
+            return Ok(index);
+        }
         let mut releases = Vec::new();
         for repository in used {
             for suite in &repository.suites {
-                let own = |list: &&Listed| {
-                    let uri = list.uri.trim_end_matches('/');
-                    list.suite == suite && uri == repository.uri.trim_end_matches('/')
-                };
-                match listed.iter().find(own).map(Listed::release_file) {
+                let mut lists = listed.iter();
+                let own = lists.find(|list| list.is_of(repository, suite));
+                match own.map(Listed::release_file) {
                     None => index.missing.push(suite.clone()),
                     Some(None) => return Err(malformed()),
                     Some(Some(file)) => releases.push((repository, suite, file)),
@@ -130,10 +142,8 @@ impl Index {
             return Err(malformed());
         }
         for ((repository, suite, _), text) in releases.into_iter().zip(signed) {
-            let own = listed.iter().zip(&digests).filter(|(list, _)| {
-                list.suite == suite
-                    && list.uri.trim_end_matches('/') == repository.uri.trim_end_matches('/')
-            });
+            let lists = listed.iter().zip(&digests);
+            let own = lists.filter(|(list, _)| list.is_of(repository, suite));
             let lists: Vec<_> = own.map(|(list, digest)| (list.key, *digest)).collect();
             let (release, problems) = check(repository, suite, text, &lists)?;
             index.problems.extend(problems);
@@ -180,6 +190,24 @@ impl Index {
         });
         found.chain(missing).collect()
     }
+}
+
+/// The names of suites prove nothing, so a list has to be from the address of its repository too.
+fn unapproved(listed: &[Listed], used: &[Repository]) -> Vec<String> {
+    let is_approved = |list: &&Listed| {
+        used.iter().any(|repository| {
+            let mut suites = repository.suites.iter();
+            suites.any(|suite| list.is_of(repository, suite))
+        })
+    };
+    let others = listed.iter().filter(|list| !is_approved(list));
+    let others = others.map(|list| {
+        format!(
+            "APT uses {} from {} {}, which is not approved",
+            list.file, list.uri, list.suite
+        )
+    });
+    others.collect()
 }
 
 /// Compares the lists of one suite, each with its digest, with the signed release.
@@ -247,14 +275,17 @@ mod tests {
 
     const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    fn found(text: &str, lists: &[(&str, &str)]) -> (Release, Vec<String>) {
-        let repository = Repository {
+    fn repository() -> Repository {
+        Repository {
             uri: "http://archive.ubuntu.com/ubuntu/".to_owned(),
             suites: vec!["noble".to_owned()],
             components: vec!["main".to_owned(), "universe".to_owned()],
             signed_by: "/usr/share/keyrings/ubuntu-archive-keyring.gpg".to_owned(),
-        };
-        check(&repository, "noble", text, lists).unwrap()
+        }
+    }
+
+    fn found(text: &str, lists: &[(&str, &str)]) -> (Release, Vec<String>) {
+        check(&repository(), "noble", text, lists).unwrap()
     }
 
     #[test]
@@ -280,6 +311,23 @@ mod tests {
         // Without an accepted signature there is nothing after the digest.
         let (release, problems) = found(&format!("{DIGEST}\n"), &[(main, "1111")]);
         assert!(release.signed_by.is_empty() && problems[0].contains("no signature"));
+    }
+
+    #[test]
+    fn a_list_from_another_address_is_not_approved_by_its_suite() {
+        let count = |uri, suite| {
+            let (key, file) = ("main/binary-amd64/Packages", "/var/lib/apt/lists/a");
+            let listed = Listed {
+                uri,
+                suite,
+                key,
+                file,
+            };
+            unapproved(&[listed], &[repository()]).len()
+        };
+        assert_eq!(count("http://archive.ubuntu.com/ubuntu", "noble"), 0);
+        assert_eq!(count("http://archive.ubuntu.com/ubuntu/", "resolute"), 1);
+        assert_eq!(count("http://archive.example.invalid/ubuntu/", "noble"), 1);
     }
 
     #[test]
