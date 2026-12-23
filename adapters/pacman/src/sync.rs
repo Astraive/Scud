@@ -149,10 +149,19 @@ impl PacmanBackend {
         let text = copy.configuration(&[], progress)?;
         let (added, others): (Vec<_>, Vec<_>) = text.lines().partition(|line| *line == server);
         let expected: Vec<_> = plain.lines().collect();
-        if others == expected && added.len() == plain.lines().filter(is_repository).count() {
+        // pacman 7.1 prints its default directories with a slash at the end and drops it when it
+        // reads them.
+        let same =
+            |before: &str, after: &str| before.trim_end_matches('/') == after.trim_end_matches('/');
+        let equal = others.len() == expected.len()
+            && expected
+                .iter()
+                .zip(&others)
+                .all(|(before, after)| same(before, after));
+        if equal && added.len() == plain.lines().filter(is_repository).count() {
             return Ok(());
         }
-        let differs = |(before, after): &(&&str, &&str)| before != after;
+        let differs = |(before, after): &(&&str, &&str)| !same(before, after);
         if let Some((before, after)) = expected.iter().zip(&others).find(differs) {
             progress(&format!(
                 "pacman-conf reads its own answer `{before}` as `{after}`"
