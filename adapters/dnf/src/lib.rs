@@ -91,6 +91,10 @@ impl Backend for DnfBackend<'_> {
         &self.id
     }
 
+    fn is_guest(&self) -> bool {
+        true
+    }
+
     fn environments(&self) -> Result<Vec<EnvironmentRecord>> {
         self.roots.environments()
     }

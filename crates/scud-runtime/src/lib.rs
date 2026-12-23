@@ -11,6 +11,7 @@ mod guest;
 mod image;
 mod roots;
 mod session;
+mod share;
 
 use environments::random_digits;
 
@@ -21,10 +22,11 @@ pub use image::{ApprovedImage, ApprovedImages};
 
 pub use roots::{Changed, Progress, Root, Roots, malformed, unknown};
 pub use session::Session;
+pub use share::Sharing;
 
 use std::process::Child;
 
-use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport};
+use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport, Share};
 
 type Result<T> = std::result::Result<T, EnvironmentError>;
 
@@ -35,8 +37,10 @@ pub struct Container<'a> {
     /// What Scud writes on it, so that it later removes only its own.
     pub owner: &'a str,
     pub image: &'a BaseImage,
-    /// The volume that holds `/home`. It is the only thing from outside that the root sees.
+    /// The volume that holds `/home`.
     pub home: Option<&'a str>,
+    /// The directories of the user that the root sees. There is nothing else from outside.
+    pub shares: &'a [Share],
 }
 
 /// A program inside a started root. It runs as root there, which is the user outside.

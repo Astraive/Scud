@@ -79,6 +79,7 @@ impl Lab {
             distribution: "ubuntu".parse().unwrap(),
             release: "24.04".to_owned(),
             arch: env::consts::ARCH.to_owned(),
+            shares: Vec::new(),
         };
         self.with(|environments| environments.build(&order, &mut |line| println!("{line}")))
     }
@@ -286,6 +287,7 @@ fn another_digest_or_owner_is_refused() {
         owner: "one",
         image: &image,
         home: None,
+        shares: &[],
     };
     podman_adapter.create(&container).unwrap();
     assert!(podman_adapter.remove(&name, "two").is_err());
@@ -383,6 +385,7 @@ fn a_container_with_processes_is_not_removed() {
             owner: "one",
             image: &image,
             home: None,
+            shares: &[],
         })
         .unwrap();
     adapter.start(&name).unwrap();

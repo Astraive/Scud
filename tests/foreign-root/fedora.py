@@ -98,7 +98,7 @@ def checks(work):
                                ("/etc/dnf/repos.override.d/other.repo", "[fedora]\\npkg_gpgcheck=0",
                                 "a repository that needs no signatures any more")):
         work.inside(f"mkdir -p $(dirname {path}); printf '{text}\\n' > {path}")
-        expect(work.blocked("install jq") == {"unapproved-source"}, f"{reason} stops everything")
+        expect(work.blocked("update") == {"unapproved-source"}, f"{reason} stops everything")
         looked = work.scud("info jq")
         expect(looked["codes"] == ["verification-failed"], f"also a look: {looked['progress'].strip().splitlines()[0]}")
         work.inside(f"rm {path}")

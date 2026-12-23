@@ -9,7 +9,7 @@ use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
     BackendId, BaseImage, Environment, EnvironmentError, EnvironmentId, EnvironmentName,
     EnvironmentState, Generation, GuestIdentity, InstalledPackage, Owner, Repository, RequestId,
-    RootGeneration, SourceId, TargetIdentity, Timestamp, Transition,
+    RootGeneration, Share, SourceId, TargetIdentity, Timestamp, Transition,
 };
 use serde::Deserialize;
 
@@ -37,6 +37,7 @@ pub struct NewRoot {
     pub repositories: Vec<Repository>,
     pub backend: BackendId,
     pub backend_version: String,
+    pub shares: Vec<Share>,
 }
 
 /// Where a new root belongs.
@@ -222,6 +223,7 @@ impl EnvironmentRegistry {
                 backend_version: root.backend_version.clone(),
                 root: name,
                 guest: None,
+                shares: root.shares.clone(),
                 starting_inventory: None,
                 failure: None,
             });
