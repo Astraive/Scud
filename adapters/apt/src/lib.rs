@@ -4,15 +4,14 @@
 //!
 //! `docs/decisions/scud-root-005.md` says how a change is planned and applied.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet};
 
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
-    EnvironmentRecord, EnvironmentState, EnvironmentView, Evidence, InstalledPackage, Lookup,
-    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
-    RootGeneration, SourceId, Target, TargetIdentity, Userland, UserlandRepository,
+    EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate, PackageChange,
+    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, SourceId, Target, TargetIdentity,
 };
-use scud_runtime::{Runtime, Session};
+use scud_runtime::{PackageManager, Roots, Runtime};
 use scud_store::EnvironmentRegistry;
 
 mod change;
@@ -22,20 +21,13 @@ mod root;
 mod solve;
 
 use index::Index;
-use root::{Progress, Root, failure};
+use root::{Progress, Root};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
-/// The distributions whose images Scud approves and that use APT.
-const DISTRIBUTIONS: [&str; 1] = ["ubuntu"];
-
 pub struct AptBackend<'a> {
     id: BackendId,
-    runtime: &'a dyn Runtime,
-    registry: EnvironmentRegistry,
-    /// The root that was used last keeps running until this backend is dropped, because one
-    /// command asks it many things.
-    session: RefCell<Option<Rc<Session<'a>>>>,
+    roots: Roots<'a>,
     /// The releases behind one state of the package lists.
     index: RefCell<Option<(String, Index)>>,
 }
@@ -45,25 +37,9 @@ impl<'a> AptBackend<'a> {
     pub fn new(runtime: &'a dyn Runtime, registry: EnvironmentRegistry) -> Self {
         Self {
             id: "apt".parse().expect("a valid identifier"),
-            runtime,
-            registry,
-            session: RefCell::default(),
+            roots: Roots::new(runtime, registry, PackageManager::Apt),
             index: RefCell::default(),
         }
-    }
-
-    /// The record knows a root by the runtime that holds it, not by its package manager.
-    fn of_runtime(&self, target: &TargetIdentity) -> TargetIdentity {
-        TargetIdentity {
-            backend: self.runtime.backend(),
-            ..target.clone()
-        }
-    }
-
-    fn views(&self, progress: Progress) -> Result<Vec<EnvironmentView>> {
-        let snapshot = self.registry.read();
-        let views = snapshot.map_err(|error| failure(&error, progress))?.views();
-        Ok(views.into_iter().filter(has_packages).collect())
     }
 
     /// Starts the root of an environment. An `unfinished` one can only be looked at.
@@ -73,38 +49,13 @@ impl<'a> AptBackend<'a> {
         unfinished: bool,
         progress: Progress,
     ) -> Result<Root<'a>> {
-        let target = self.of_runtime(target);
-        let open = || {
-            let registry = &self.registry;
-            let current = || match unfinished {
-                true => registry.read()?.current(&target),
-                false => registry.read()?.usable(&target),
-            };
-            let name = current()?.environment.root().root.clone();
-            let mut kept = self.session.borrow_mut();
-            let session = match kept.as_ref().filter(|session| session.root() == name) {
-                Some(session) => session.clone(),
-                None => {
-                    let open = match unfinished {
-                        true => Session::open_unfinished,
-                        false => Session::open,
-                    };
-                    let session = Rc::new(open(registry, self.runtime, &target)?);
-                    *kept = Some(session.clone());
-                    session
-                }
-            };
-            Ok(Root::new(session, self.runtime, &current()?))
-        };
-        open().map_err(|error| failure(&error, progress))
+        self.roots.open(target, unfinished, progress).map(Root)
     }
 
     /// The signed releases behind the root's package lists, and what about its repositories is
     /// not approved.
     fn index(&self, root: &Root, progress: Progress) -> Result<(Index, Vec<String>)> {
-        let run = |command: &[&str]| self.runtime.run(&root.record.root, command);
-        let examined = scud_runtime::repositories(run, &root.record.repositories);
-        let (used, problems) = examined.map_err(|error| failure(&error, progress))?;
+        let (used, problems) = root.repositories(progress)?;
         if !problems.is_empty() {
             // Nothing is read from a repository that nobody approved.
             return Ok((Index::default(), problems));
@@ -140,60 +91,17 @@ impl<'a> AptBackend<'a> {
     }
 }
 
-/// An environment that was removed or never finished has no packages to speak of.
-fn has_packages(view: &EnvironmentView) -> bool {
-    let unfinished = [EnvironmentState::Updating, EnvironmentState::NeedsRepair];
-    let distribution = view.environment.root().distribution.as_str();
-    view.environment.current.is_some()
-        && (view.state.is_usable() || unfinished.contains(&view.state))
-        && DISTRIBUTIONS.contains(&distribution)
-}
-
-/// What the record says about the root. Nobody has to start it for that.
-fn userland(root: &RootGeneration) -> Userland {
-    let guest = root.guest.as_ref();
-    let keyring = |path: &str| {
-        let mut known = guest?.keyrings.iter();
-        let found = known.find(|keyring| keyring.path == path)?;
-        found.sha256.clone().try_into().ok()
-    };
-    Userland {
-        distribution: root.distribution.to_string(),
-        release: root.release.clone(),
-        arch: guest.map_or_else(|| root.arch.clone(), |guest| guest.package_arch.clone()),
-        repositories: root
-            .repositories
-            .iter()
-            .map(|repository| UserlandRepository {
-                suites: repository.suites.clone(),
-                components: repository.components.clone(),
-                keyring_sha256: keyring(&repository.signed_by),
-            })
-            .collect(),
-    }
-}
-
 impl Backend for AptBackend<'_> {
     fn id(&self) -> &BackendId {
         &self.id
     }
 
+    fn is_guest(&self) -> bool {
+        true
+    }
+
     fn environments(&self) -> Result<Vec<EnvironmentRecord>> {
-        let views = self.views(&mut |_| {})?;
-        Ok(views
-            .into_iter()
-            .map(|view| {
-                let identity = view.identity();
-                EnvironmentRecord {
-                    environment_id: identity.environment_id,
-                    name: identity.name,
-                    owner: identity.owner,
-                    generation: identity.generation,
-                    sources: BTreeSet::from([view.environment.root().distribution.clone()]),
-                    userland: Some(userland(view.environment.root())),
-                }
-            })
-            .collect())
+        self.roots.environments()
     }
 
     fn capabilities(&self, _target: &Target) -> Result<BTreeSet<Capability>> {
@@ -210,12 +118,7 @@ impl Backend for AptBackend<'_> {
     }
 
     fn is_idle(&self, target: &Target) -> bool {
-        let root = || {
-            let target = self.of_runtime(target.identity());
-            let view = self.registry.read()?.current(&target)?;
-            self.runtime.state(&view.environment.root().root)
-        };
-        root().as_deref() != Ok("running")
+        self.roots.is_idle(target.identity())
     }
 
     fn installed_from(
@@ -302,7 +205,8 @@ impl Backend for AptBackend<'_> {
     }
 
     fn settle(&self, progress: Progress) -> Result<()> {
-        self.repaired(progress)
+        self.roots
+            .settle(progress, root::installed, root::has_ended)
     }
 
     fn apply(

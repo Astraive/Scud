@@ -3,6 +3,7 @@ name: Foreign roots
   pull_request:
     paths:
       - adapters/apt/**
+      - adapters/dnf/**
       - crates/**
       - runtimes/**
       - tests/foreign-root/**
@@ -50,10 +51,20 @@ jobs:
       - name: Scud against this Podman
         run: python3 -B tests/foreign-root/run_host.py
 
+  distributions:
+    name: Debian, Fedora and Kali on the runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *build
+      - name: Debian, Fedora and Kali beside Ubuntu
+        run: python3 -B tests/foreign-root/run_host.py distributions
+
   arch:
     name: Podman 6.2 in an Arch VM
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - *checkout
       - *build

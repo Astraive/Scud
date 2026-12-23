@@ -278,7 +278,14 @@ pub fn run(
         entry.receipt.outcome = Some(Outcome::not_applied(&entry.receipt.plan, now()));
     } else {
         let seen = router.observe(&entry.receipt.plan, progress);
-        let ending = applied.as_ref().map_or(Ending::Missing, reported);
+        let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
+            // Whoever ended the package manager may also have ended the report about it.
+            Ending::Missing => match router.ending(&entry.receipt.plan, &id) {
+                Ok(Ending::Started) => Ending::Started,
+                _ => Ending::Missing,
+            },
+            ending => ending,
+        };
         entry.receipt.outcome = seen
             .ok()
             .map(|packages| outcome(&entry, &packages, &ending, now()));

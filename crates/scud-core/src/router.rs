@@ -4,11 +4,11 @@ use std::{
 };
 
 use crate::{
-    AuthorizedPlan, Backend, BackendFailure, Capability, Cause, ChangeRequest, Completion,
-    Component, EffectiveSettings, Ending, EnvironmentId, EnvironmentRecord, Error, Evidence,
-    InstalledPackage, Layer, Lookup, Operation, PackageCandidate, PackageChange, PackageDetail,
-    PackageIndex, PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target,
-    TargetIdentity,
+    Action, AuthorizedPlan, Backend, BackendFailure, Blocker, BlockerCode, Capability, Cause,
+    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EnvironmentId,
+    EnvironmentRecord, Error, Evidence, HostComponent, InstalledPackage, Layer, Lookup, Operation,
+    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, PackageSelector,
+    Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -202,6 +202,13 @@ impl<'a> Router<'a> {
             }
             (ChangeRequest::Install, Some(selector)) => {
                 let (bound, request) = self.route(selector).map_err(refused)?;
+                // Decided by the name alone, before any root is started or any solver is asked.
+                if bound.backend.is_guest()
+                    && let Some(component) = HostComponent::of(request.name.as_str())
+                {
+                    let package = request.name.to_string();
+                    return Err(refused(Cause::HostOnly { package, component }));
+                }
                 let Answer { target, value } =
                     bound.dispatch(operation, Capability::Info, |target| {
                         let lookup = bound.backend.info(target, &request, progress)?;
@@ -219,7 +226,10 @@ impl<'a> Router<'a> {
         };
         let Answer { target, value } =
             bound.dispatch(operation, Capability::Prepare, |target| {
-                let proposal = bound.backend.prepare(target, &package, progress)?;
+                let mut proposal = bound.backend.prepare(target, &package, progress)?;
+                if bound.backend.is_guest() {
+                    proposal.blockers.extend(host_only(&proposal.actions));
+                }
                 // No effect at all has to be something that the backend states.
                 let explained = if proposal.actions.is_empty() {
                     proposal.nothing_to_do || proposal.synchronizes || !proposal.blockers.is_empty()
@@ -519,4 +529,17 @@ impl Bound<'_> {
             }),
         }
     }
+}
+
+/// New packages that others need and that make no sense in an environment.
+fn host_only(actions: &[Action]) -> Vec<Blocker> {
+    let new = actions.iter().filter(|one| one.effect == Effect::Install);
+    new.filter_map(|action| {
+        let component = HostComponent::of(&action.name)?;
+        Some(Blocker {
+            code: BlockerCode::HostOnly,
+            message: format!("it needs {}, which is {component}", action.name),
+        })
+    })
+    .collect()
 }
