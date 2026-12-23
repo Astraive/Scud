@@ -1,6 +1,11 @@
 //! `mimeapps.list`: which desktop entry opens a type of file.
 
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    fs, io,
+    io::ErrorKind,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 use rustix::fs::RenameFlags;
 use scud_core::DefaultHandler;
@@ -28,18 +33,37 @@ fn read(path: &PathBuf) -> Result<String> {
     }
 }
 
-/// The first entry counts.
-fn first(value: &str) -> Option<String> {
-    let mut entries = value.split(';').map(str::trim);
-    entries.find(|entry| !entry.is_empty()).map(str::to_owned)
+/// The desktop entry of an export.
+pub fn entry(name: &str) -> String {
+    format!("{name}.desktop")
+}
+
+/// The entries of a value. The first one counts.
+fn entries(value: &str) -> impl Iterator<Item = &str> {
+    let entries = value.split(';').map(str::trim);
+    entries.filter(|entry| !entry.is_empty())
+}
+
+/// A value without one entry, or `instead` if there was no other one.
+pub fn without(value: &str, name: &str, instead: Option<&str>) -> Option<String> {
+    let own = entry(name);
+    if entries(value).all(|entry| entry != own) {
+        return Some(value.to_owned());
+    }
+    let left: Vec<_> = entries(value).filter(|entry| *entry != own).collect();
+    match left.is_empty() {
+        true => instead.map(str::to_owned),
+        false => Some(left.join(";") + ";"),
+    }
 }
 
 /// The entry that opens a type now, and the file that says so.
 pub fn current(places: &Places, mime_type: &str) -> Result<Option<(String, PathBuf)>> {
     for path in std::iter::once(&places.handlers).chain(&places.system_handlers) {
         let text = read(path)?;
-        if let Some(entry) = find(&text, mime_type).and_then(|(_, value)| first(value)) {
-            return Ok(Some((entry, path.clone())));
+        let mut found = find(&text, mime_type).into_iter();
+        if let Some(entry) = found.find_map(|(_, value)| entries(value).next()) {
+            return Ok(Some((entry.to_owned(), path.clone())));
         }
     }
     Ok(None)
@@ -48,7 +72,7 @@ pub fn current(places: &Places, mime_type: &str) -> Result<Option<(String, PathB
 /// Writes the user's choice and returns the one before, if the user had one.
 pub fn choose(places: &Places, mime_type: &str, name: &str) -> Result<Option<String>> {
     let text = read(&places.handlers)?;
-    let line = format!("{mime_type}={name}.desktop");
+    let line = format!("{mime_type}={}", entry(name));
     let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
     let before = find(&text, mime_type).map(|(number, value)| (number, value.to_owned()));
     match &before {
@@ -65,9 +89,9 @@ pub fn choose(places: &Places, mime_type: &str, name: &str) -> Result<Option<Str
 /// Brings the choice of before back, unless the user has made another one since.
 pub fn restore(places: &Places, chosen: &DefaultHandler, name: &str) -> Result<()> {
     let text = read(&places.handlers)?;
-    let own = format!("{name}.desktop");
-    let Some((number, _)) = find(&text, &chosen.mime_type).filter(|(_, value)| *value == own)
-    else {
+    let is_own = |value: &str| entries(value).eq([entry(name).as_str()]);
+    let found = find(&text, &chosen.mime_type).filter(|(_, value)| is_own(value));
+    let Some((number, _)) = found else {
         return Ok(());
     };
     let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
@@ -80,11 +104,28 @@ pub fn restore(places: &Places, chosen: &DefaultHandler, name: &str) -> Result<(
 
 fn write(places: &Places, lines: &[String]) -> Result<()> {
     let text = lines.join("\n") + "\n";
+    replace(&places.handlers, text.as_bytes()).map_err(files)
+}
+
+/// Replaces the user's own file. It keeps its mode, and a link to it stays a link.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match fs::canonicalize(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if path.is_symlink() {
+                let reason = format!("{} is a link to a file that is not there", path.display());
+                return Err(io::Error::other(reason));
+            }
+            return place(path, bytes, 0o644, RenameFlags::empty());
+        }
+        found => found?,
+    };
+    let permissions = fs::metadata(&target)?.permissions();
     place(
-        &places.handlers,
-        text.as_bytes(),
-        0o644,
+        &target,
+        bytes,
+        permissions.mode() & 0o777,
         RenameFlags::empty(),
-    )
-    .map_err(files)
+    )?;
+    // A new file has only those bits that the umask allows.
+    fs::set_permissions(&target, permissions)
 }

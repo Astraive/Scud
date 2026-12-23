@@ -279,7 +279,9 @@ fn a_name_has_one_provider_and_others_have_to_choose() {
     let chosen = shell.ask("export jq --env work --as jq --override");
     assert_eq!(chosen["status"], "success");
     assert_eq!(fs::read_to_string(&host).unwrap(), "#!/bin/sh\n");
-    for bad in ["../jq", "-jq", "a/b", ".jq"] {
+    let id = chosen["payload"]["change"]["export"]["id"].as_str();
+    // The last one would be the name of one export and the ID of another.
+    for bad in ["../jq", "-jq", "a/b", ".jq", id.unwrap()] {
         let refused = shell.ask(&format!("export jq --env work --as={bad}"));
         assert_eq!(code(&refused), "invalid-identifier", "{bad}");
     }
@@ -403,6 +405,53 @@ fn looking_reports_each_problem_and_writes_nothing() {
         fs::read_to_string(commands.join("edited")).unwrap(),
         "my own"
     );
+}
+
+/// Whatever somebody puts in the place of a file stays, and no export hangs on it.
+#[test]
+fn an_export_goes_even_if_its_file_was_replaced() {
+    let shell = Shell::with_world();
+    shell.change("install jq --env work");
+    let commands = shell.places().commands;
+    fs::create_dir_all(&commands).unwrap();
+    let own = shell.path("home/own");
+    fs::write(&own, "my own").unwrap();
+    let replace = |name: &str| {
+        let made = shell.ask(&format!("export jq --env work --as {name}"));
+        assert_eq!(made["status"], "success", "{made:#}");
+        let file = commands.join(name);
+        fs::remove_file(&file).unwrap();
+        match name {
+            "link" => std::os::unix::fs::symlink(&own, &file).unwrap(),
+            _ => fs::create_dir(&file).unwrap(),
+        }
+        file
+    };
+    for name in ["link", "directory"] {
+        let file = replace(name);
+        let repair = format!("scud unexport {name}");
+        assert_eq!(
+            findings(&shell, name),
+            [("unreadable-file".to_owned(), repair)]
+        );
+        let repaired = shell.ask(&format!("exports {name} --repair"));
+        assert_eq!(repaired["status"], "unchanged");
+        let retired = shell.ask(&format!("unexport {name}"));
+        assert_eq!(retired["status"], "success", "{retired:#}");
+        assert_eq!(retired["payload"]["change"]["keptFiles"], json!([file]));
+        assert!(file.symlink_metadata().is_ok());
+        let _ = fs::remove_file(&file).or_else(|_| fs::remove_dir(&file));
+    }
+    // A removal takes the untouched ones along.
+    let replaced = [replace("link"), replace("directory")];
+    shell.ask("export jq --env work --as untouched");
+    let removed = shell.change("remove jq --env work");
+    assert_eq!(removed["diagnostics"], json!([]));
+    assert_eq!(removed["payload"]["exports"].as_array().unwrap().len(), 3);
+    assert_eq!(shell.ask("exports")["payload"]["exports"], json!([]));
+    assert!(!commands.join("untouched").exists());
+    assert!(replaced.iter().all(|file| file.symlink_metadata().is_ok()));
+    assert_eq!(fs::read_to_string(&own).unwrap(), "my own");
 }
 
 #[test]

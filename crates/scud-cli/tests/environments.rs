@@ -384,6 +384,7 @@ impl Shell {
         Places {
             commands: home("bin"),
             applications: home("applications"),
+            system_applications: vec![home("local/applications"), home("usr/applications")],
             icons: home("icons"),
             handlers: home("mimeapps.list"),
             system_handlers: vec![home("system-mimeapps.list")],

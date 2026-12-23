@@ -538,11 +538,8 @@ fn settle(
     if let Err(error) = requests::settle(receipt, packages, context) {
         warn(&journal_cause(&error));
     }
-    let changes = exports::settle(receipt, packages, router, context, progress);
-    let changes = changes.unwrap_or_else(|cause| {
-        warn(&cause);
-        Vec::new()
-    });
+    let (changes, problems) = exports::settle(receipt, packages, router, context, progress);
+    problems.iter().for_each(warn);
     (changes, warnings)
 }
 
