@@ -6,8 +6,8 @@
 
 | Field | Value |
 | --- | --- |
-| Revision under test | `09e38b6bfda1bede237d558257f3ae42b84ecc8d` |
-| Run | [Arch root, 51240617111](https://github.com/Astraive/Scud/actions/runs/51240617111): every check passed |
+| Revision under test | `540e3210e6914dd54945bb4316b254e26e7c74ec` |
+| Run | [Arch root, 51271890380](https://github.com/Astraive/Scud/actions/runs/51271890380): every check passed |
 | Root | [target.json](../arch-root/target.json): a pinned Arch root on a GitHub runner, **not a virtual machine**. [updates.py](../arch-root/updates.py) uses it with Arch's own lists of 2026-12-15 and a small signed repository that plays the mirror. |
 | Guest | The host image of [target.json](../proof/target.json): **a virtual machine with KVM**. [run_native.py](../proof/run_native.py) uses only Arch's own packages. |
 | Cohort of the guest | [update.json](../proof/update.json): Arch Linux Archive 2026-12-20, `core` and `extra`, by the SHA-256 of each list |
@@ -30,6 +30,7 @@
 | --- | --- |
 | The fetched lists can get newer while the installed state stays the same. | The fetched list of `lab` had another digest. Contents and dates of pacman's lists, packages, lock and log were equal, in the root and in the guest. |
 | No synchronization is hidden behind a lookup. | The same comparison after every preview. An installation still used pacman's own lists. Tracing `scud search`, `info` and `list` shows no attempt to write or connect ([receipt](scud-nat-003.md)). |
+| Everybody may plan with them. | Fetched with umask 077, and an ordinary user still got the same plan |
 | A failed fetch leaves a complete set. | One list was missing on the mirror: `backend-unavailable`, and the set of before was still in use |
 
 ## UPGRADE-002: the whole transition
@@ -38,6 +39,7 @@
 | --- | --- |
 | The first plan has every change. | Two upgrades, a new dependency and a replacement in the root; six packages, `linux` among them, in the guest. In both, the same versions and files that pacman selected without Scud. |
 | What is held back is visible. | `scud-held: ignoring package upgrade (1-1 => 2-1)` in the plan |
+| A list that nobody fetches is named. | With `Usage = Search Install Upgrade` for `lab`, the plan was blocked and named that setting. |
 | An open intervention blocks. | `installing scud-lib (2-1) breaks dependency 'scud-lib=1-1' required by scud-foreign`, and `2 providers available for scud-virtual`. No actions, the plan ID approved nothing, and pacman's lists were untouched. Once settled, the update worked. |
 
 ## UPGRADE-003: no part of an update
@@ -53,7 +55,8 @@
 | --- | --- |
 | The outcome accounts for each planned transition. | In the root and in the guest, the differences in the receipt, the installed packages and the plan were the same. pacman had exactly the planned lists, although the mirror in the root had newer ones by then. Nothing was outdated, apart from the package that is held back. |
 | The updated system works. | The guest restarted with its new kernel 7.3.9-arch1-1 and the same packages |
-| An open decision or failed hook stays visible. | `/etc/scud-tool.conf.pacnew` in the result, in the receipt and in `scud history`. A failed hook gives `needs-repair`, although pacman reported a success. |
+| An open decision or failed hook stays visible. | `/etc/scud-tool.conf.pacnew` in the result, in the receipt and in `scud history`. A failed hook gives `needs-repair`, although pacman reported a success. So does a hook that pacman did not start, because its `Depends` was not met. |
+| A held lock stops it. | Another program took the lock just before pacman wanted it: `backend-busy` and `not-applied`, with the same lists and packages |
 | An interruption is told apart. | Ended after the lists and before the packages: `not-applied`, with a note about the lists. Ended between the packages: `needs-repair` with 5 of 8 changes. Installations were refused, and the next update made the rest. |
 
 ## Not run
