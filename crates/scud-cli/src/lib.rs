@@ -21,7 +21,7 @@ use scud_core::{
     EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation, Owner,
     PackageSelector, Payload, Retry, Router, Scope, SelectorError, Severity, Status, Timestamp,
 };
-use scud_runtime::{ApprovedImages, Runtime};
+use scud_runtime::{ApprovedImages, Ended, Runtime};
 use scud_store::{EnvironmentRegistry, InventoryStore, StoreError, reconcile};
 
 use catalog::SearchFilters;
@@ -342,7 +342,16 @@ pub fn run(
     if let Some(result) = start(&parsed, context) {
         // Standard output belongs to the program. Scud only writes there if it never started one.
         let error = match result {
-            Ok(code) => return Ok(End::Program(code)),
+            Ok(ended) => {
+                if ended.left_behind {
+                    let _ = writeln!(
+                        stderr,
+                        "Not every process of the interrupted program is known to have ended. What \
+                         is left goes on in the environment."
+                    );
+                }
+                return Ok(End::Program(ended.code));
+            }
             Err(error) => error,
         };
         let is_unknown = |cause: &Cause| {
@@ -363,7 +372,7 @@ pub fn run(
 }
 
 /// Runs the commands that hand this process's streams to a program of an environment.
-fn start(arguments: &Arguments, context: &Context) -> Option<Result<u8, Error>> {
+fn start(arguments: &Arguments, context: &Context) -> Option<Result<Ended, Error>> {
     let settings = |operation| {
         effective_settings(arguments, context).map_err(|cause| Error::new(cause, Some(operation)))
     };

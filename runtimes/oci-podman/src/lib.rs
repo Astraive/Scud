@@ -332,7 +332,13 @@ impl Runtime for Podman {
     }
 
     fn execute(&self, name: &str, program: &Program) -> Result<Finished> {
-        self.podman(exec_arguments(name, program, &[]))?.finished()
+        let options: &[&str] = if program.sees_all {
+            &["--privileged"]
+        } else {
+            &[]
+        };
+        self.podman(exec_arguments(name, program, options))?
+            .finished()
     }
 
     fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child> {

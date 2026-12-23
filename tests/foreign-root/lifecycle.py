@@ -11,6 +11,9 @@ CREATE = "create {} --distro ubuntu --release 24.04"
 HOST_FILES = ("/etc/apt", "/usr/share/keyrings", "/var/lib/dpkg/status", "/etc/pacman.d", "/var/lib/pacman/local",
               "/etc/os-release", "/etc/subuid", "/etc/subgid", "/etc/containers")
 
+# Starts a program as another user of a root.
+OTHER = "setpriv --reuid 1000 --regid 1000 --clear-groups"
+
 
 class Failed(Exception):
     pass
@@ -253,13 +256,25 @@ def programs(lab):
     for sent, script, most in (("INT", "sleep 201 & sleep 202", 9), ("TERM", "sleep 201 & sleep 202", 9),
                                ("INT", 'trap "" INT TERM; sleep 201; sleep 202', 20),
                                # Only Scud gets this one. The others also reach Podman, as from a terminal.
-                               ("TERM --foreground", 'trap "" INT TERM; sleep 201; sleep 202', 20)):
+                               ("TERM --foreground", 'trap "" INT TERM; sleep 201; sleep 202', 20),
+                               # Another user of the root, whose processes the container's own root may not look into.
+                               ("TERM --foreground", f"exec {OTHER} sleep 201", 9),
+                               ("INT", f"{OTHER} sleep 201; sleep 202", 9),
+                               # Without the mark and, after its parent, without anything that leads to it.
+                               ("INT", f'trap "" TERM; {OTHER} env --ignore-environment sleep 201; sleep 202', 20)):
         begun = time.monotonic()
         lab.user(f"timeout --signal {sent} 3 scud exec tools -- sh -c '{script}'")
         took = time.monotonic() - begun - 3
         seen = observed()
         expect(seen == ("running", ["sleep"]) and took < most,
                f"{took:.1f} seconds after SIG{sent} all of that job is gone and the other one is not")
+    begun = time.monotonic()
+    done = lab.user("timeout --signal TERM --foreground 3 scud exec tools -- env --ignore-environment sleep 203")
+    took = time.monotonic() - begun - 3
+    print("     " + done.stderr.strip())
+    expect(took < 20 and "goes on" in done.stderr and observed() == ("running", ["sleep", "sleep"]),
+           f"a program that hides from the start is left behind after {took:.1f} seconds, and Scud says so")
+    lab.text(f"kill $(podman top {root} hpid args | awk '/sleep 203/ {{print $1}}')")
     expect(lab.scud("remove tools --yes")["codes"] == ["environment-not-ready"], "a root with a job is not removed")
     # Nothing can clean up after this signal, but the next one can tell.
     lab.user("pkill -KILL -f '^scud exec tools -- sleep 300'; sleep 1")
