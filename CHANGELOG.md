@@ -13,5 +13,6 @@
 - Added Debian 13, Fedora 45 and Kali 2026.4 environments. Each uses only its own distribution's repositories and keys. Fedora's packages are changed through its own DNF 5 and RPM.
 - Added `scud env create --share project=<directory>`. It first shows everything that the environment could reach. A whole home, a display, sound and devices are refused.
 - Kernels, drivers, firmware and boot loaders are refused in environments, because they belong to the host.
+- Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, installs a chosen package with the package manager of the environment that has its distribution, and shows what is missing if there is none.
 
 No software releases have shipped.

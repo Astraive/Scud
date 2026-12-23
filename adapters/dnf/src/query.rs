@@ -187,6 +187,8 @@ fn offer(line: &str, source: &SourceId) -> Result<Offer> {
             licenses: known(license).map(|license| vec![license]),
             download_size_raw: known(download).map(|size| format!("{size} B")),
             installed_size_raw: known(installed).map(|size| format!("{size} B")),
+            // DNF has answered for all of its lists, and not with a record.
+            raw: None,
         },
     })
 }

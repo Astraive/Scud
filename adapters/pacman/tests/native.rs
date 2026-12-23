@@ -16,7 +16,7 @@ use std::{
 use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
     Backend, EffectiveSettings, Error, InstallReason, InstalledPackage, LayerSettings, Lookup,
-    PackageCandidate, PackageDetail, PackageIndex, Router,
+    PackageCandidate, PackageDetail, Router,
 };
 use tempfile::TempDir;
 
@@ -156,7 +156,7 @@ impl Lab {
             .collect()
     }
 
-    fn info(&self, text: &str) -> Result<(PackageDetail, Vec<PackageIndex>), Error> {
+    fn info(&self, text: &str) -> Result<Lookup<PackageDetail>, Error> {
         self.ask(|router| {
             router.info(&text.parse().unwrap(), &mut |message| {
                 eprintln!("{message}")
@@ -236,8 +236,17 @@ fn versions_are_compared_by_pacman() {
 #[ignore = "needs pacman 7"]
 fn info_reads_one_record_and_leaves_unknown_fields_unknown() {
     let lab = Lab::new();
-    let (package, indexes) = lab.info("arch:one/jq").unwrap();
+    let one = |text: &str| {
+        let lookup = lab.info(text).unwrap();
+        let [package] = lookup.found.as_slice() else {
+            panic!("{text}: {:?}", lookup.found);
+        };
+        (package.clone(), lookup.indexes)
+    };
+    let (package, indexes) = one("arch:one/jq");
     assert_eq!(indexes.len(), 1);
+    let raw = package.raw.as_ref().unwrap();
+    assert!(raw.text.starts_with("Repository") && raw.text.contains(": 1.7.1-2\n"));
     assert_eq!(package.candidate.version_raw, "1.7.1-2");
     assert_eq!(
         package.candidate.description.as_deref(),
@@ -251,21 +260,17 @@ fn info_reads_one_record_and_leaves_unknown_fields_unknown() {
     assert_eq!(package.download_size_raw.as_deref(), Some("120.56 KiB"));
     assert_eq!(package.installed_size_raw.as_deref(), Some("638.99 KiB"));
 
-    let (package, _) = lab.info("two/jq").unwrap();
+    let (package, _) = one("two/jq");
     assert_eq!(package.candidate.version_raw, "1.8.1-1");
     assert_eq!(package.download_size_raw, None);
     assert_eq!(package.installed_size_raw, None);
     assert_eq!((package.url, package.licenses), (None, None));
 
-    let ambiguous = lab.info("jq").unwrap_err();
-    assert_eq!(ambiguous.cause.code(), "package-ambiguous");
-    let message = ambiguous.to_string();
-    assert!(message.contains("arch:one/jq, arch:two/jq"), "{message}");
+    assert_eq!(lab.info("jq").unwrap().found.len(), 2);
     // A constraint that only one candidate meets is a choice.
-    let (package, _) = lab.info("jq>1.8").unwrap();
+    let (package, _) = one("jq>1.8");
     assert_eq!(package.candidate.repository, "two");
-    let missing = lab.info("absent/jq").unwrap_err();
-    assert_eq!(missing.cause.code(), "package-not-found");
+    assert_eq!(lab.info("absent/jq").unwrap().found, []);
 }
 
 #[test]
@@ -390,7 +395,7 @@ fn no_query_changes_the_database_lists_or_configuration() {
     lab.search("jq").unwrap();
     lab.search("absent").unwrap();
     lab.info("one/jq").unwrap();
-    lab.info("jq").unwrap_err();
+    lab.info("jq").unwrap();
     lab.installed().unwrap();
     assert_eq!(lab.fingerprint(), before);
 

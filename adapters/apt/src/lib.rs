@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::BTreeSet};
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
     EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate, PackageChange,
-    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Target, TargetIdentity,
+    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, SourceId, Target, TargetIdentity,
 };
 use scud_runtime::{PackageManager, Roots, Runtime};
 use scud_store::EnvironmentRegistry;
@@ -115,6 +115,30 @@ impl Backend for AptBackend<'_> {
             Capability::Apply,
             Capability::Reconcile,
         ]))
+    }
+
+    fn is_idle(&self, target: &Target) -> bool {
+        self.roots.is_idle(target.identity())
+    }
+
+    fn installed_from(
+        &self,
+        target: &Target,
+        source: &SourceId,
+        progress: Progress,
+    ) -> Result<BTreeSet<String>> {
+        let root = self.open(target.identity(), true, progress)?;
+        if *source != root.record.distribution {
+            return Err(BackendFailure::Unsupported);
+        }
+        let (index, problems) = self.index(&root, progress)?;
+        if !problems.is_empty() || !index.missing.is_empty() {
+            // Without all of its lists nobody knows where a package came from.
+            return Err(BackendFailure::Unavailable);
+        }
+        let installed = root.inventory(progress)?;
+        let names: Vec<_> = installed.into_iter().map(|package| package.name).collect();
+        root.offered(&names, progress)
     }
 
     fn inventory(&self, target: &Target, progress: Progress) -> Result<Vec<InstalledPackage>> {

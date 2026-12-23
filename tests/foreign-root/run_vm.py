@@ -15,6 +15,7 @@ import sys
 from distributions import check_distributions
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
+from routing import check_routing
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proof"))
 from run_proof import HERE, SSH_PORT, USER_DATA, Machine, Stop, file_sha256, new_overlay  # noqa: E402
@@ -76,6 +77,8 @@ def main():
         check(lab, "virtual-machine", "kvm")
         check_packages(lab)
         check_distributions(lab)
+        # The lists of the host's pacman are the pinned ones, fetched with its update.
+        check_routing(lab, native=True)
         machine.shut_down()
 
         heading("The same machine without KVM: every instruction is emulated")

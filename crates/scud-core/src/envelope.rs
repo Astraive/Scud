@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Domain, EffectiveSettings, EnvironmentPayload, Error, Inventory, Operation, PackageCandidate,
-    PackageDetail, PackageIndex, Plan, Receipt, Retry, Status, TargetIdentity,
+    CatalogDetail, CatalogEntry, Cause, Domain, EffectiveSettings, EnvironmentPayload, Error,
+    Inventory, Operation, PackageIndex, PendingPlan, Plan, Receipt, Retry, Routing, SourceReport,
+    SourceReview, SourceSwitch, Status, TargetIdentity,
 };
 
 /// The version of `schemas/result-envelope.schema.json` that [`Envelope`] follows.
@@ -46,16 +47,32 @@ pub enum Severity {
 #[serde(untagged)]
 pub enum Payload {
     Search {
-        candidates: Vec<PackageCandidate>,
+        /// One part of all matches, which are `total`. It begins after `offset` of them.
+        candidates: Vec<CatalogEntry>,
+        total: usize,
+        offset: usize,
         indexes: Vec<PackageIndex>,
+        /// Every source that the request was about, with what decides whether it counts.
+        sources: Vec<SourceReport>,
     },
     Info {
-        package: Box<PackageDetail>,
+        package: Box<CatalogDetail>,
         indexes: Vec<PackageIndex>,
+        sources: Vec<SourceReport>,
     },
     /// The package lists that were fetched.
     Refresh {
         indexes: Vec<PackageIndex>,
+        sources: Vec<SourceReport>,
+    },
+    SourceReview {
+        review: Box<SourceReview>,
+    },
+    SourceSwitch {
+        switch: Box<SourceSwitch>,
+    },
+    Sources {
+        sources: Vec<SourceReport>,
     },
     Inventory(Box<Inventory>),
     Settings(Box<EffectiveSettings>),
@@ -63,6 +80,18 @@ pub enum Payload {
     /// A preview. Nothing was changed.
     Plan {
         plan: Box<Plan>,
+        /// How the package was chosen. `None` when there was nothing to choose from: no source is
+        /// configured, or the request is not an installation.
+        routing: Option<Box<Routing>>,
+    },
+    /// An installation that waits for an environment. Nothing was solved or created.
+    PendingPlan {
+        pending: Box<PendingPlan>,
+        routing: Box<Routing>,
+    },
+    /// Why nothing was chosen.
+    Routing {
+        routing: Box<Routing>,
     },
     Receipt {
         receipt: Box<Receipt>,
@@ -85,6 +114,12 @@ impl Envelope {
         }
     }
 
+    /// Something that did not stop the operation, and that its result has to be read with.
+    pub fn warn(&mut self, cause: &Cause) {
+        self.diagnostics
+            .push(Diagnostic::new(Severity::Warning, cause));
+    }
+
     pub fn failure(error: &Error) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -92,13 +127,19 @@ impl Envelope {
             status: error.cause.status(),
             target: error.target.as_deref().cloned(),
             payload: None,
-            diagnostics: vec![Diagnostic {
-                severity: Severity::Error,
-                code: error.cause.code().to_owned(),
-                domain: error.cause.domain(),
-                retry: error.cause.retry(),
-                message: error.to_string(),
-            }],
+            diagnostics: vec![Diagnostic::new(Severity::Error, &error.cause)],
+        }
+    }
+}
+
+impl Diagnostic {
+    pub fn new(severity: Severity, cause: &Cause) -> Self {
+        Self {
+            severity,
+            code: cause.code().to_owned(),
+            domain: cause.domain(),
+            retry: cause.retry(),
+            message: cause.to_string(),
         }
     }
 }
