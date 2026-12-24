@@ -5,8 +5,9 @@ use std::{fmt, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendId, ChangeRequest, Digest, EnvironmentId, InstallReason, Origin, PackageCandidate,
-    PackageDetail, PackageName, RepositoryName, SourceId, Timestamp,
+    BackendId, ChangeRequest, Digest, EnvironmentFit, EnvironmentId, EnvironmentProposal,
+    InstallReason, Origin, PackageCandidate, PackageDetail, PackageName, RepositoryName, SourceId,
+    Timestamp,
 };
 
 /// A configured source. It binds an ID to one authority: a distribution release, the repositories
@@ -323,6 +324,10 @@ pub struct Routing {
     /// What was asked for, as it was typed.
     pub request: String,
     pub considered: Vec<Considered>,
+    /// The environments of other distributions, when a package of a configured source was chosen.
+    pub environments: Vec<EnvironmentFit>,
+    /// The environment that this command made for the package.
+    pub created: Option<EnvironmentId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +370,9 @@ pub struct PendingPlan {
     pub package: CatalogDetail,
     /// What has to exist before a package manager can work out the whole change.
     pub missing: Vec<MissingEnvironment>,
+    /// The environment that Scud could make for it. `None` when it has no approved image for that,
+    /// or may not make one here.
+    pub proposal: Option<EnvironmentProposal>,
     /// Always `false`: which other packages the change needs is not known.
     pub solved: bool,
 }

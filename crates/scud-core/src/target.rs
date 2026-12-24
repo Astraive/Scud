@@ -2,7 +2,9 @@ use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BackendId, Digest, EnvironmentId, SourceDescriptor, SourceId};
+use crate::{
+    BackendId, Digest, EnvironmentId, EnvironmentState, Share, SourceDescriptor, SourceId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -60,6 +62,12 @@ pub struct EnvironmentRecord {
     /// `None` for the host's own system.
     #[serde(default)]
     pub userland: Option<Userland>,
+    /// `None` when the backend does not keep one, as for the host's own system.
+    #[serde(default)]
+    pub state: Option<EnvironmentState>,
+    /// The directories of the user that it can reach.
+    #[serde(default)]
+    pub shares: Vec<Share>,
 }
 
 /// The distribution of an environment, and where its package manager gets packages from.

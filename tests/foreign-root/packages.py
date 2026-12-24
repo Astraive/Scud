@@ -304,12 +304,14 @@ def failures(work):
     plan = work.plan("update")
     print(f"     an update of {len(plan['actions'])} packages, remarks {plan['remarks']}")
     running = f"podman top {work.root} args 2> /dev/null | grep -q 'dpkg .*--status-fd'"
-    work.lab.user(f"scud update --env work --plan {plan['id']} > /dev/null 2>&1 & builder=$!; until {running} || "
+    line = f"update --plan {plan['id']} --request killed"
+    work.lab.user(f"scud {line} --env work > /dev/null 2>&1 & builder=$!; until {running} || "
                   f"! kill -0 $builder; do :; done; kill -KILL $builder")
     expect(work.state() == "updating", "Scud was killed while dpkg worked")
     during = work.scud("list")
     expect(during["codes"] in (["backend-busy"], []), f"a look in between says {during['codes']}")
     expect(work.scud(f"install jq --plan {plan['id']}")["status"] != "success", "and nothing else starts")
+    expect(work.scud(line)["codes"][0] in ("operation-unresolved", "backend-busy"), "nor the same request again")
     for _ in range(150):
         done = work.scud_reconcile()
         if done["codes"] != ["backend-busy"]:
@@ -319,6 +321,14 @@ def failures(work):
     outcome = done["payload"]["operations"][0]["outcome"]
     expect(outcome["state"] == "succeeded" and not outcome["problems"],
            "APT finished alone, and its log and the packages prove it")
+    [operation] = done["payload"]["operations"]
+    events = [(one["ordinal"], one["state"], one["authority"]["kind"]) for one in operation["events"]]
+    print(f"     {events}")
+    expect([state for _, state, _ in events] == ["planned", "verified", "reconciled", "finalized"],
+           "nobody heard APT's report, and the history says so")
+    again = work.scud(line)
+    expect(again["status"] == "unchanged" and again["payload"]["receipt"] == operation,
+           "the same request has that answer now, and starts nothing")
     found = work.dpkg()
     expect(all(found[action["name"]] == [action["afterVersionRaw"], "installed"] for action in plan["actions"]),
            "every package has the planned version")

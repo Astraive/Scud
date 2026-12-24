@@ -481,7 +481,7 @@ fn refresh(
     };
     let (mut target, mut indexes) = (None, Vec::new());
     if wants_native {
-        match change::refresh(&router, context, progress) {
+        match change::refresh(&router, change::PATIENCE, context, progress) {
             Ok(answer) => {
                 worked = true;
                 target = Some(answer.target);

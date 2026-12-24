@@ -3,23 +3,27 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env::consts::ARCH,
+    time::Duration,
 };
 
 use scud_catalog::{Catalog, Looked};
 use scud_core::{
-    CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
-    EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness, HostComponent,
-    InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
-    PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Relation,
-    Requester, Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
-    VersionConstraint, cpu,
+    Asked, CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
+    EffectiveSettings, Envelope, EnvironmentFit, EnvironmentId, EnvironmentRecord, Error,
+    Freshness, HostComponent, InstalledInstance, InstalledPackage, Misfit, MissingEnvironment,
+    Operation, PackageCandidate, PackageDetail, PackageIndex, PackageSelector, Payload,
+    PendingPlan, Placement, Relation, RequestId, Requester, Router, Routing, SourceDescriptor,
+    SourceFailure, SourceId, SourceReport, TargetIdentity, Trust, VersionConstraint, cpu,
 };
 
 use crate::{
     Context,
     change::{self, ChangeOptions},
-    human, sources,
+    human, placement, sources,
 };
+
+/// How long somebody else may need to fetch the first package lists of an environment.
+const FIRST_LISTS: u16 = 300;
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
@@ -279,34 +283,61 @@ fn absent(
     }
 }
 
-/// `scud install`. An explicit source is never replaced by another one. Without one the native
-/// package manager comes first, and a configured source is only used if it alone is left.
+/// `scud install` as it was asked for.
+#[derive(Clone, Copy)]
+pub struct Installation<'a> {
+    pub selector: &'a PackageSelector,
+    pub requester: &'a Requester,
+    pub asked: &'a Asked,
+    pub options: &'a ChangeOptions,
+    /// The proposal of an environment that somebody accepted.
+    pub accepted: Option<&'a RequestId>,
+    pub json: bool,
+}
+
+/// An explicit source is never replaced by another one. Without one the native package manager
+/// comes first, and a configured source is only used if it alone is left.
 pub fn install(
-    selector: &PackageSelector,
-    requester: &Requester,
-    options: &ChangeOptions,
+    installation: &Installation,
     settings: &EffectiveSettings,
-    json: bool,
     context: &Context,
     progress: Progress,
 ) -> Result<Envelope, Error> {
+    let &Installation {
+        selector,
+        requester,
+        asked,
+        options,
+        accepted,
+        json,
+    } = installation;
     let operation = Operation::Install;
     let refused = |cause| Error::new(cause, Some(operation));
-    let router = Router::new(context.backends, settings);
-    let mut apply = || {
-        let request = change::Request {
-            change: ChangeRequest::Install,
-            package: Some(selector),
-            requester: Some(requester),
-            chosen: None,
-        };
-        change::run(&request, options, json, &router, context, progress)
+    // Whoever accepted an environment has seen that nothing else fits. That may have changed.
+    let unneeded = || {
+        let reason = "this package does not need a new environment";
+        refused(Cause::StaleProposal(reason.to_owned()))
     };
+    let router = Router::new(context.backends, settings);
+    let request = change::Request {
+        change: ChangeRequest::Install,
+        package: Some(selector),
+        requester: Some(requester),
+        asked,
+        chosen: None,
+    };
+    if let Some(answer) = change::answered(&request, options, &router, context)? {
+        return Ok(answer);
+    }
+    let mut apply = || change::run(&request, options, json, &router, context, progress);
     let directory = sources::directory(context);
     let scope =
         scope(selector, &BTreeSet::new(), settings, &directory, context).map_err(refused)?;
     if scope.configured.is_empty() {
-        return apply();
+        return match accepted {
+            Some(_) => Err(unneeded()),
+            None => apply(),
+        };
     }
     let mut answers = scope.ask(
         operation,
@@ -344,14 +375,19 @@ pub fn install(
             None => Decision::Selected,
         },
     });
-    let routing = Box::new(Routing {
+    let mut routing = Box::new(Routing {
         request: selector.to_string(),
         considered: considered.collect(),
+        environments: Vec::new(),
+        created: None,
     });
     let unchosen = |cause, routing| Envelope {
         payload: Some(Payload::Routing { routing }),
         ..Envelope::failure(&refused(cause))
     };
+    if native && accepted.is_some() {
+        return Err(unneeded());
+    }
     if native {
         let mut envelope = apply()?;
         if let Some(Payload::Plan { routing: shown, .. }) = &mut envelope.payload {
@@ -386,26 +422,60 @@ pub fn install(
     }
     let chosen = answers.found.iter().position(|hit| hit.unfit.is_none());
     let hit = answers.found.remove(chosen.expect("there is one"));
-    if !hit.placement.environments.is_empty() {
-        return in_environment(
-            &hit,
-            requester,
-            routing,
-            &answers.warnings,
-            options,
-            &scope,
-            json,
+    let mut sources = settings.configured_sources.iter();
+    let source = sources.find(|source| source.descriptor.id == hit.record.candidate.source_id);
+    let source = &source.expect("the package is from it").descriptor;
+    let actor = context.actor_uid;
+    routing.environments = placement::fits(source, settings, &scope.environments, actor);
+    let place = place(&routing.environments, settings, accepted);
+    let (cause, proposal) = match place.map_err(refused) {
+        Ok(Some(environment)) => {
+            return in_environment(
+                &hit,
+                &environment,
+                installation,
+                routing,
+                &answers.warnings,
+                &scope,
+                context,
+                progress,
+            );
+        }
+        Ok(None) => {
+            let proposal = placement::propose(source, settings, context).map_err(refused)?;
+            let userland = [&hit.placement.distribution, &hit.placement.release];
+            let userland: Vec<_> = userland.into_iter().flatten().map(String::as_str).collect();
+            let cause = Cause::EnvironmentRequired {
+                package: name_of(&hit),
+                userland: userland.join(" "),
+                unfit: same_userland(&routing.environments),
+            };
+            (cause, proposal)
+        }
+        Err(error) => return Ok(unchosen(*error.cause, routing)),
+    };
+    let accepted = match (accepted, &proposal, context.ask) {
+        (Some(accepted), ..) => Some(accepted.clone()),
+        (None, Some(proposal), Some(ask)) if !options.is_preview(json) => {
+            if !ask(&placement::question(proposal)) {
+                return Err(refused(Cause::NotApproved));
+            }
+            Some(proposal.id.clone())
+        }
+        _ => None,
+    };
+    if let Some(accepted) = accepted {
+        return in_new_environment(
+            &accepted,
+            source,
+            &routing.environments,
+            installation,
+            settings,
             context,
             progress,
         );
     }
     let placement = &hit.placement;
-    let userland = [&placement.distribution, &placement.release];
-    let userland: Vec<_> = userland.into_iter().flatten().map(String::as_str).collect();
-    let cause = Cause::EnvironmentRequired {
-        package: name_of(&hit),
-        userland: userland.join(" "),
-    };
     let pending = Box::new(PendingPlan {
         change: ChangeRequest::Install,
         missing: vec![MissingEnvironment {
@@ -413,6 +483,7 @@ pub fn install(
             release: placement.release.clone(),
             arch: hit.record.candidate.arch.clone(),
         }],
+        proposal,
         package: hit.into_detail(),
         solved: false,
     });
@@ -433,31 +504,121 @@ pub fn install(
     Ok(envelope)
 }
 
+/// Those that are of the right distribution, release and CPU, and still not taken.
+fn same_userland(fits: &[EnvironmentFit]) -> Vec<EnvironmentFit> {
+    let others = [Misfit::Distribution, Misfit::Release, Misfit::Architecture];
+    let is_other = |fit: &&EnvironmentFit| fit.misfits.iter().any(|one| others.contains(one));
+    fits.iter().filter(|fit| !is_other(fit)).cloned().collect()
+}
+
+/// The environment that a package goes into. One that fits is taken by itself. A named one only
+/// has to be the right place: naming it accepts what else there is against it.
+fn place(
+    fits: &[EnvironmentFit],
+    settings: &EffectiveSettings,
+    accepted: Option<&RequestId>,
+) -> Result<Option<EnvironmentId>, Cause> {
+    if let Some(named) = &settings.environment {
+        let mut fits = fits.iter();
+        let fit = fits.find(|fit| fit.environment_id == named.value);
+        let fit = fit.ok_or_else(|| Cause::UnknownEnvironment(named.value.clone()))?;
+        return match fit.misfits.iter().all(|misfit| misfit.is_a_choice()) {
+            true => Ok(Some(fit.environment_id.clone())),
+            false => Err(Cause::EnvironmentUnfit {
+                environment: fit.environment_id.clone(),
+                misfits: fit.misfits.clone(),
+            }),
+        };
+    }
+    // Somebody may have accepted the same proposal, and that environment is here by now.
+    if accepted.is_some() {
+        return Ok(None);
+    }
+    let fitting = fits.iter().filter(|fit| fit.misfits.is_empty());
+    let fitting: Vec<_> = fitting.map(|fit| fit.environment_id.clone()).collect();
+    match &fitting[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        _ => Err(Cause::AmbiguousEnvironment(fitting)),
+    }
+}
+
+/// Makes the accepted environment, gives it its package lists and goes on there.
+fn in_new_environment(
+    accepted: &RequestId,
+    source: &SourceDescriptor,
+    seen: &[EnvironmentFit],
+    installation: &Installation,
+    settings: &EffectiveSettings,
+    context: &Context,
+    progress: Progress,
+) -> Result<Envelope, Error> {
+    let refused = |cause| Error::new(cause, Some(Operation::Install));
+    let made = placement::provision(accepted, source, seen, settings, context, progress);
+    let (environment, is_new) = made.map_err(refused)?;
+    let router = Router::new(context.backends, settings);
+    // It may have been changed since, or have other keys than the source.
+    let fits = placement::fits(source, settings, &router.environments(), context.actor_uid);
+    let mut own = fits.iter().filter(|fit| fit.environment_id == environment);
+    let misfits = own.next().map(|fit| fit.misfits.clone());
+    let misfits = misfits.unwrap_or_else(|| vec![Misfit::Unfinished]);
+    if !misfits.is_empty() {
+        return Err(refused(Cause::EnvironmentUnfit {
+            environment,
+            misfits,
+        }));
+    }
+    if is_new {
+        progress(&format!(
+            "Made the environment {environment}. Fetching its package lists"
+        ));
+    }
+    let inside = settings.clone().within(environment.clone());
+    // Whoever accepted the same proposal at the same moment may be fetching them right now.
+    let router = Router::new(context.backends, &inside);
+    let wait = Duration::from_secs(FIRST_LISTS.into());
+    change::refresh(&router, wait, context, progress)?;
+    // Within a named environment, a package without a source would be the environment's own.
+    let selector = PackageSelector {
+        source: Some(source.id.clone()),
+        ..installation.selector.clone()
+    };
+    let mut envelope = install(
+        &Installation {
+            selector: &selector,
+            options: &installation.options.waiting(FIRST_LISTS),
+            accepted: None,
+            ..*installation
+        },
+        &inside,
+        context,
+        progress,
+    )?;
+    let routing = match &mut envelope.payload {
+        Some(Payload::Plan { routing, .. }) => routing.as_mut(),
+        Some(Payload::PendingPlan { routing, .. } | Payload::Routing { routing }) => Some(routing),
+        _ => None,
+    };
+    if let Some(routing) = routing {
+        routing.created = is_new.then_some(environment);
+    }
+    Ok(envelope)
+}
+
 /// Installs a candidate of a configured source into the environment that has its distribution, with
 /// that environment's own package manager.
 #[expect(clippy::too_many_arguments, reason = "the parts of one command")]
 fn in_environment(
     hit: &Hit<PackageDetail>,
-    requester: &Requester,
+    environment: &EnvironmentId,
+    installation: &Installation,
     routing: Box<Routing>,
     warnings: &[Cause],
-    options: &ChangeOptions,
     scope: &Scope,
-    json: bool,
     context: &Context,
     progress: Progress,
 ) -> Result<Envelope, Error> {
     let candidate = &hit.record.candidate;
-    let fitting = &hit.placement.environments;
-    let [environment] = &fitting[..] else {
-        return Ok(Envelope {
-            payload: Some(Payload::Routing { routing }),
-            ..Envelope::failure(&Error::new(
-                Cause::AmbiguousEnvironment(fitting.clone()),
-                Some(Operation::Install),
-            ))
-        });
-    };
     let mut records = scope.environments.iter();
     let record = records.find(|record| record.environment_id == *environment);
     let mut configured = scope.settings.configured_sources.iter();
@@ -480,13 +641,15 @@ fn in_environment(
     let request = change::Request {
         change: ChangeRequest::Install,
         package: Some(&selector),
-        requester: Some(requester),
+        requester: Some(installation.requester),
+        asked: installation.asked,
         chosen: Some(change::Chosen {
             name: name_of(hit),
             sha256: hit.placement.artifact_sha256.clone(),
         }),
     };
     let router = Router::new(context.backends, &settings);
+    let Installation { options, json, .. } = *installation;
     let mut envelope = change::run(&request, options, json, &router, context, progress)?;
     if let Some(Payload::Plan { routing: shown, .. }) = &mut envelope.payload {
         *shown = Some(routing);
