@@ -17,23 +17,33 @@ def shell(script):
 work = Guest(Lab(shell, shell), FEDORA)
 work.scud("sources refresh")
 wrong = 0
-interface(work)
-for turn in range(14):
-    checks(work)
-    first = work.inside(DUMP + "; true")
+for turn in range(8):
+    for step in (interface, replacement, identity, checks):
+        step(work)
+    before = work.inside("rpm -qa | sort")
     plan = work.scud("install jq --dry-run")["payload"]["plan"]
     work.inside(WRAPPER.format(case='*" replay "*) echo Complete!; exit 0 ;;'))
     claimed = work.scud(f"install jq --plan {plan['id']}")
-    odd = "receipt" not in claimed["payload"]
     print("turn", turn, claimed["codes"], flush=True)
-    if odd:
+    if "receipt" not in claimed["payload"]:
         wrong += 1
-        print(json.dumps([plan["inputs"]["authority"], claimed["payload"]["plan"]["inputs"]["authority"]], indent=1))
-        for _ in range(2):
-            text = work.inside(DUMP + "; true")
-            print("dump:", text == first)
-            print("\n".join(difflib.unified_diff(first.splitlines(), text.splitlines(), lineterm="", n=0))[:3000])
-        print(work.inside("rpm -q dnf5 rpm; ls -la /usr/bin/dnf5* /usr/share/pki/rpm-gpg | head -60; date"))
-    work.inside(UNWRAP)
+        third = work.scud("install jq --dry-run")["payload"]["plan"]
+        texts = [work.inside(DUMP + "; true") for _ in range(2)]
+        work.inside(UNWRAP)
+        fourth = work.scud("install jq --dry-run")["payload"]["plan"]
+        texts.append(work.inside(DUMP + "; true"))
+        for one in (plan, claimed["payload"]["plan"], third, fourth):
+            print("authority:", json.dumps(one["inputs"]["authority"]), one["id"])
+        for text in texts:
+            print("diff:", "\n".join(difflib.unified_diff(texts[0].splitlines(), text.splitlines(), lineterm="", n=0))[:3000])
+        print(texts[0][:6000])
+        print(work.inside("rpm -q dnf5 rpm; ls -la --time-style=full-iso /usr/bin/dnf5* /etc/dnf /etc/yum.repos.d; date"))
+    else:
+        work.inside(UNWRAP)
     work.scud_reconcile()
+    rebuilt = work.lab.scud("rebuild fedora")
+    work.environment = rebuilt["payload"]["environment"]
+    # The checks take the keyring and the root from here.
+    work.root = work.environment["generations"][-1]["root"]
+    work.scud("sources refresh")
 print("wrong:", wrong)
