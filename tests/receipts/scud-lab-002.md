@@ -12,11 +12,20 @@ Two kinds of evidence: offline fixtures, and rehearsal [cli-51064655851-1](https
 | A manifest that maps an ordinary home (fixture) | A home with personal data disqualifies the target. | `/home/person` is refused as the test home. As shared paths, `/home`, `/home/person`, `/root`, `/var/home/person`, `/mnt/person` and another account's runtime directory are refused. No home was opened; the manifests did not change. |
 | Mounts of the real container (VM) | Only declared paths. | 13 bind-mount sources, all declared; the only home was `/home/scudlab`. The [record](m0-cli-rehearsals.json) lists them. |
 | Session of the test account (VM) | Rootless Podman, no `sudo`, no display. | A normal SSH login: rootless with a mapped user range, `sudo` refused, no display variable or X11 socket. |
-| Graphical run | Its own approved session. | **Not run.** Needs an approved display session and [#8](https://github.com/Astraive/Scud/issues/8). |
+| Graphical run | Its own approved session. | **Not run** on this date, and no approved run since. [Rehearsed](scud-display-001.md) later. |
 
 Two earlier rehearsals stopped on real differences. [The first](https://github.com/Astraive/Scud/actions/runs/51058339559) found two undeclared mounts, `/dev/null` and `/etc/hostname`; Distrobox always makes them, so they are now declared. [The next](https://github.com/Astraive/Scud/actions/runs/51061259533) found a desktop entry and icon that `distrobox create` writes by default; the CLI run now turns them off. It also found Distrobox's empty cache directory, which preparation now creates before the baseline.
 
 Repeat the fixtures with `python3 -B -m unittest discover -s tests/proof -v` (class `Allocation`).
+
+## 2026-12-24 UTC: the graphical side
+
+The graphical manifest is used now, by a [rehearsal](scud-display-001.md) of its own. The issue stays open for the same reason.
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| Compare what both runs really asked for (VM) | Only the display run requests the named session. | The CLI rehearsals stop if a display can be reached. The graphical ones name `scud-lab-display`, and only the account's own grant opens it. |
+| Mounts of the graphical guest (VM) | Only declared paths. | 13 bind-mount sources, all declared; the only home was `/home/scudlab`. |
 
 ## Review record
 

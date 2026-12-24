@@ -16,6 +16,17 @@ The inputs are the records of two real rehearsals in disposable Arch VMs, kept i
 
 Repeat with `python3 -B -m unittest discover -s tests/proof -v` (classes `Identity` and `Rehearsals`).
 
+## 2026-12-24 UTC: runs of another kind
+
+The [graphical rehearsals](m0-display-rehearsals.json) have the same identity fields. The issue stays open for the same reason.
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| Compare the two graphical runs, which share the nickname `m0-gui` | Their immutable target and run IDs stay distinct. | Run ID, reset hash and overlay ID differ. The target ID is the same, because they tested the same display. |
+| Reconcile a graphical run with the teardown receipt of the other, or of a CLI run | A teardown receipt from one run cannot discharge the other. | Refused. For the CLI run the target ID differs too. |
+
+Repeat with `python3 -B -m unittest discover -s tests/display -v` (class `Rehearsals`).
+
 ## Review record
 
 | Field | Value |

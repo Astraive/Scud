@@ -16,6 +16,15 @@ The comparison covers the native inventory, pacman's transaction log, the resolu
 
 **Limits:** Podman's storage directory, `/run` and `/dev/shm` are not compared file by file. The virtual machine is discarded at the end, so this shows accounting inside it, not cleanup of a kept machine.
 
+## 2026-12-24 UTC: teardown after a graphical run
+
+[Two rehearsals](m0-display-rehearsals.json) of the graphical run removed more kinds of resources and looked again after a new start of the machine. The issue stays open for the same reason.
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| Remove only the listed resources beside a preserved marker and a preserved launcher | The preserved marker and native snapshot agree with baseline. | `complete`. Both were kept, and the native inventory was the one from before. |
+| Then add a file that the allocation does not list | An unowned residual file triggers review rather than broad cleanup. | `review`, naming only `/home/scudlab/unrelated-residual`, which stayed. |
+
 ## Review record
 
 | Field | Value |
