@@ -417,6 +417,11 @@ pub enum EnvironmentError {
     TerminalRequired,
     #[error("there is no program `{0}` that can be started in the root")]
     CommandNotFound(String),
+    #[error(
+        "{0} was replaced while the root runs, which still has the old directory; \
+         end the programs in the environment and try again"
+    )]
+    DirectoryReplaced(String),
     #[error("a root that is {from} cannot become {to}")]
     IllegalTransition {
         from: EnvironmentState,
@@ -489,6 +494,12 @@ impl EnvironmentError {
             Self::RootMissing(_) => ("root-missing", Domain::Target, Rejected, None),
             Self::TerminalRequired => ("terminal-required", Domain::Request, Rejected, None),
             Self::CommandNotFound(_) => ("command-not-found", Domain::Request, Rejected, None),
+            Self::DirectoryReplaced(_) => (
+                "directory-replaced",
+                Domain::Target,
+                Rejected,
+                Some(Retry::Safe),
+            ),
             Self::StorageOwned { .. } => ("storage-already-owned", Domain::Store, Rejected, None),
             Self::Busy(_) => ("environment-busy", Domain::Store, Failed, Some(Retry::Safe)),
             Self::ImageNotApproved { .. } => {

@@ -277,5 +277,17 @@ def directory(host):
         expect(where(place) == (0, "/home\n", ""), f"from {place} it starts in /home")
         code, output, errors = host.run(f"cd {place} && code-jq -r .name data.json < /dev/null")
         expect(code == 2 and output == "", f"and reads nothing there: {errors.strip()}")
+    # The project is replaced while the root runs, which goes on with the old one.
+    replace = f"mv {inside} {inside}-old && mkdir -p {inside}/new"
+    host.lab.text(f"scud exec work -- sleep 600 > /dev/null 2>&1 < /dev/null & "
+                  f"until podman top {host.roots['work']} args 2> /dev/null | grep -q 'sleep 600'; do sleep 0.2; done; {replace}")
+    for place in (inside, f"{inside}/new"):
+        code, output, errors = where(place)
+        print(f"     {code} {errors.strip()}")
+        expect(code == 125 and not output and "was replaced while the root runs" in errors,
+               "a program does not start in another directory than the caller's")
+    host.lab.text(f"rm -r {inside} && mv {inside}-old {inside}")
+    expect(where(inside)[1] == "/projects/scud-code\n", "with the old one back it goes on")
+    host.lab.text("pkill -x scud")
     expect(host.lab.text(mounts) == before and host.lab.scud("inspect work")["payload"]["access"] == access,
            "none of that changed what the environment can reach")
