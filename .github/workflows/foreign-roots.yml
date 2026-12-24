@@ -25,6 +25,10 @@ defaults:
 jobs:
   hosted:
     name: Podman 4.9 on the runner
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
