@@ -1,0 +1,34 @@
+{
+  "baseTargetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+  "session": {
+    "name": "scud-lab-display",
+    "account": "scudlab",
+    "protocol": "x11",
+    "seat": "seat0",
+    "terminal": "7",
+    "display": ":0",
+    "grant": "/run/user/1100/scud-lab-xauthority"
+  },
+  "packages": [
+    "xorg-server",
+    "xorg-xinit",
+    "xorg-xauth",
+    "xorg-xprop",
+    "xorg-xwininfo",
+    "openbox",
+    "ttf-dejavu"
+  ],
+  "preparedInventorySha256": "5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248",
+  "application": {
+    "package": "galculator",
+    "executable": "/usr/bin/galculator",
+    "desktopFile": "galculator.desktop",
+    "windowClass": "Galculator"
+  },
+  "writes": [
+    ".local/share/applications/{container}-galculator.desktop",
+    ".local/share/icons*",
+    ".config/galculator*",
+    ".cache/fontconfig*"
+  ]
+}
