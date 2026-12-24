@@ -11,6 +11,8 @@
 
 Whoever gives up a lock tries to get it alone. If that works and no process is left, it stops the root. While it does that, somebody who wants to use the root waits, and then starts it again.
 
+Looking whether the root runs and starting it needs another lock, and only one process at a time has it. Podman refuses to start a container that somebody else has just started, and a root that already runs may still be in the check of what it can reach. Whoever waited for the lock finds a root whose start is finished and checked. The lock ends before the program starts, so programs run beside each other.
+
 A removal needs all the locks alone and roots that do not run. If Podman does not answer, or with a word that Scud does not know, nothing is stopped or removed. A root that runs without any program is not removed either, because a program may be about to start in it. `scud exec <environment> -- true` stops it.
 
 The record keeps its own state. `scud env list` shows both, because they answer different questions: `ready` means that the root was built and checked, `missing` that Podman does not have it any more.
