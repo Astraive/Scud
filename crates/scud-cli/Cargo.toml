@@ -20,6 +20,7 @@ scud-adapter-dnf.workspace = true
 scud-adapter-pacman.workspace = true
 scud-catalog.workspace = true
 scud-core.workspace = true
+scud-exports.workspace = true
 scud-runtime.workspace = true
 scud-runtime-podman.workspace = true
 scud-store.workspace = true

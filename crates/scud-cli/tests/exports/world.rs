@@ -1,0 +1,384 @@
+//! A package manager for the roots of the stand-in runtime. It knows a few packages, who needs
+//! whom, and which files they have. The programs are real scripts of this machine.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    },
+};
+
+use scud_core::{
+    Action, ActionCause, Artifact, AuthorizedPlan, Backend, BackendFailure, BackendId, Blocker,
+    BlockerCode, Capability, Completion, Digest, Effect, EntryPoints, EnvironmentRecord, Evidence,
+    Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup, Owner, PackageCandidate,
+    PackageChange, PackageDetail, PackageRequest, Plan, Proposal, SignatureVerdict, Target,
+    Userland,
+};
+use scud_store::EnvironmentRegistry;
+
+type Result<T> = std::result::Result<T, BackendFailure>;
+type Progress<'p> = &'p mut dyn FnMut(&str);
+
+/// One package that every root can install.
+#[derive(Clone, Default)]
+pub struct Offer {
+    pub needs: Vec<&'static str>,
+    /// The commands, each with the script that it is.
+    pub commands: Vec<(&'static str, String)>,
+    pub desktop_files: Vec<(&'static str, String)>,
+    pub icons: Vec<(&'static str, Vec<u8>)>,
+}
+
+pub struct World {
+    id: BackendId,
+    /// Holds the files of every root.
+    pub directory: PathBuf,
+    registry: EnvironmentRegistry,
+    pub offers: RwLock<BTreeMap<&'static str, Offer>>,
+    /// The packages of each environment and generation.
+    installed: RwLock<BTreeMap<String, Vec<InstalledPackage>>>,
+    pub version: RwLock<String>,
+    pub applied: AtomicUsize,
+    /// The next change ends with an error and changes nothing.
+    pub fails: AtomicBool,
+    /// It does not say who needs whom.
+    pub is_silent: AtomicBool,
+}
+
+impl World {
+    pub fn new(directory: PathBuf, registry: EnvironmentRegistry) -> Self {
+        Self {
+            id: "apt".parse().unwrap(),
+            directory,
+            registry,
+            offers: RwLock::default(),
+            installed: RwLock::default(),
+            version: "1.0-1".to_owned().into(),
+            applied: AtomicUsize::new(0),
+            fails: AtomicBool::new(false),
+            is_silent: AtomicBool::new(false),
+        }
+    }
+
+    pub fn offer(&self, name: &'static str, offer: Offer) {
+        self.offers.write().unwrap().insert(name, offer);
+    }
+
+    fn key(target: &Target) -> String {
+        let identity = target.identity();
+        let generation = identity.generation.map_or(0, |generation| generation.0);
+        format!("{}-g{generation}", identity.environment_id)
+    }
+
+    fn package(&self, name: &str, reason: InstallReason) -> InstalledPackage {
+        InstalledPackage {
+            name: name.to_owned(),
+            arch: "amd64".to_owned(),
+            version_raw: self.version.read().unwrap().clone(),
+            reason,
+            incomplete: None,
+        }
+    }
+
+    /// The place of a file on this machine. It is the same for every generation, as in a root.
+    fn place(&self, target: &Target, path: &str) -> String {
+        let root = self
+            .directory
+            .join(target.identity().environment_id.as_str());
+        format!("{}{path}", root.display())
+    }
+
+    /// Changes the packages without Scud.
+    pub fn outside(&self, key: &str, name: &str, install: bool) {
+        let mut all = self.installed.write().unwrap();
+        let packages = all.entry(key.to_owned()).or_default();
+        packages.retain(|package| package.name != name);
+        if install {
+            packages.push(self.package(name, InstallReason::Explicit));
+        }
+    }
+
+    fn write(&self, target: &Target, name: &str) {
+        let offers = self.offers.read().unwrap();
+        let offer = &offers[name];
+        for (path, text) in offer.commands.iter().chain(&offer.desktop_files) {
+            let place = PathBuf::from(self.place(target, path));
+            fs::create_dir_all(place.parent().unwrap()).unwrap();
+            fs::write(&place, text).unwrap();
+            fs::set_permissions(&place, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+impl Backend for World {
+    fn id(&self) -> &BackendId {
+        &self.id
+    }
+
+    fn environments(&self) -> Result<Vec<EnvironmentRecord>> {
+        let views = self.registry.read().unwrap().views().into_iter();
+        let usable = views.filter(|view| view.environment.current.is_some() && view.name.is_some());
+        Ok(usable
+            .map(|view| {
+                let identity = view.identity();
+                EnvironmentRecord {
+                    environment_id: identity.environment_id,
+                    name: identity.name,
+                    owner: Owner::User { uid: 1000 },
+                    generation: identity.generation,
+                    sources: BTreeSet::from(["ubuntu".parse().unwrap()]),
+                    userland: Some(Userland {
+                        distribution: "ubuntu".to_owned(),
+                        release: "24.04".to_owned(),
+                        arch: "amd64".to_owned(),
+                        repositories: Vec::new(),
+                    }),
+                }
+            })
+            .collect())
+    }
+
+    fn capabilities(&self, _target: &Target) -> Result<BTreeSet<Capability>> {
+        let mut all = BTreeSet::from([
+            Capability::Inventory,
+            Capability::Info,
+            Capability::Prepare,
+            Capability::Verify,
+            Capability::Apply,
+            Capability::EntryPoints,
+        ]);
+        if !self.is_silent.load(Relaxed) {
+            all.insert(Capability::Dependents);
+        }
+        Ok(all)
+    }
+
+    fn inventory(&self, target: &Target, _: Progress) -> Result<Vec<InstalledPackage>> {
+        let all = self.installed.read().unwrap();
+        let base = vec![self.package("dpkg", InstallReason::Explicit)];
+        let own = all.get(&Self::key(target)).cloned().unwrap_or_default();
+        Ok(base.into_iter().chain(own).collect())
+    }
+
+    fn dependents(&self, target: &Target, _: Progress) -> Result<BTreeMap<String, Vec<String>>> {
+        let installed = self.inventory(target, &mut |_| {})?;
+        let offers = self.offers.read().unwrap();
+        let needs = |package: &InstalledPackage, name: &str| {
+            let offer = offers.get(package.name.as_str());
+            offer.is_some_and(|offer| offer.needs.contains(&name))
+        };
+        Ok(installed
+            .iter()
+            .map(|one| {
+                let own = installed.iter().filter(|other| needs(other, &one.name));
+                (one.name.clone(), own.map(|own| own.name.clone()).collect())
+            })
+            .collect())
+    }
+
+    fn entry_points(
+        &self,
+        target: &Target,
+        package: &InstalledPackage,
+        _: Progress,
+    ) -> Result<EntryPoints> {
+        let offers = self.offers.read().unwrap();
+        let offer = &offers[package.name.as_str()];
+        let places = |paths: Vec<&'static str>| -> Vec<String> {
+            paths.iter().map(|path| self.place(target, path)).collect()
+        };
+        Ok(EntryPoints {
+            commands: places(offer.commands.iter().map(|(path, _)| *path).collect()),
+            desktop_files: places(offer.desktop_files.iter().map(|(path, _)| *path).collect()),
+            icons: offer
+                .icons
+                .iter()
+                .map(|(path, _)| (*path).to_owned())
+                .collect(),
+        })
+    }
+
+    fn read_entry(&self, _: &Target, path: &str, limit: u32, _: Progress) -> Result<Vec<u8>> {
+        let offers = self.offers.read().unwrap();
+        let mut icons = offers.values().flat_map(|offer| &offer.icons);
+        let bytes = match icons.find(|(icon, _)| *icon == path) {
+            Some((_, bytes)) => bytes.clone(),
+            None => fs::read(path).unwrap(),
+        };
+        match bytes.len() <= limit as usize {
+            true => Ok(bytes),
+            false => Err(BackendFailure::Unsupported),
+        }
+    }
+
+    fn search(
+        &self,
+        _: &Target,
+        _: &PackageRequest,
+        _: Progress,
+    ) -> Result<Lookup<PackageCandidate>> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    fn info(
+        &self,
+        _: &Target,
+        request: &PackageRequest,
+        _: Progress,
+    ) -> Result<Lookup<PackageDetail>> {
+        let offers = self.offers.read().unwrap();
+        let found = offers.contains_key(request.name.as_str());
+        let detail = PackageDetail {
+            candidate: PackageCandidate {
+                name: request.name.to_string(),
+                source_id: "ubuntu".parse().unwrap(),
+                repository: "noble".to_owned(),
+                version_raw: self.version.read().unwrap().clone(),
+                arch: "amd64".to_owned(),
+                description: None,
+            },
+            url: None,
+            licenses: None,
+            download_size_raw: None,
+            installed_size_raw: None,
+            raw: None,
+        };
+        Ok(Lookup {
+            found: found.then_some(detail).into_iter().collect(),
+            indexes: Vec::new(),
+        })
+    }
+
+    fn prepare(&self, target: &Target, change: &PackageChange, _: Progress) -> Result<Proposal> {
+        let installed = self.inventory(target, &mut |_| {})?;
+        let has = |name: &str| installed.iter().find(|package| package.name == name);
+        let offers = self.offers.read().unwrap();
+        let version = self.version.read().unwrap().clone();
+        let mut proposal = Proposal {
+            inputs: Inputs {
+                authority: BTreeMap::new(),
+                installed: Digest::of_inventory(&installed),
+                package_lists: BTreeMap::new(),
+            },
+            nothing_to_do: false,
+            actions: Vec::new(),
+            trust: Vec::new(),
+            blockers: Vec::new(),
+            requires_root: false,
+            impact: Impact::default(),
+            leftovers: None,
+            synchronizes: false,
+            remarks: Vec::new(),
+        };
+        let mut add = |name: &str, cause: ActionCause| {
+            let before = has(name).map(|package| package.version_raw.clone());
+            if before.as_ref() == Some(&version) {
+                return;
+            }
+            let requested = cause != ActionCause::Dependency;
+            proposal.actions.push(Action {
+                effect: match before {
+                    Some(_) => Effect::Upgrade,
+                    None => Effect::Install,
+                },
+                cause,
+                name: name.to_owned(),
+                arch: "amd64".to_owned(),
+                before_version_raw: before,
+                after_version_raw: Some(version.clone()),
+                reason: has(name).map_or(InstallReason::of_new(requested), |known| known.reason),
+                artifact: Some(Artifact {
+                    source_id: "ubuntu".parse().unwrap(),
+                    repository: "noble".to_owned(),
+                    file_name: format!("{name}.deb"),
+                    sha256: Digest::of(name),
+                }),
+            });
+        };
+        match change {
+            PackageChange::Install(wanted) => {
+                for name in &offers[wanted.name.as_str()].needs {
+                    add(name, ActionCause::Dependency);
+                }
+                add(&wanted.name, ActionCause::Requested);
+            }
+            PackageChange::Update => {
+                for package in installed.iter().filter(|one| one.name != "dpkg") {
+                    add(&package.name, ActionCause::Update);
+                }
+            }
+            PackageChange::Remove(name) => {
+                let found = has(name.as_str()).ok_or(BackendFailure::Unsupported)?;
+                let graph = self.dependents(target, &mut |_| {})?;
+                for other in &graph[name.as_str()] {
+                    proposal.blockers.push(Blocker {
+                        code: BlockerCode::RequiredBy,
+                        message: format!("{other} needs {name}"),
+                    });
+                }
+                proposal.actions.push(Action {
+                    effect: Effect::Remove,
+                    cause: ActionCause::Requested,
+                    name: name.to_string(),
+                    arch: "amd64".to_owned(),
+                    before_version_raw: Some(found.version_raw.clone()),
+                    after_version_raw: None,
+                    reason: found.reason,
+                    artifact: None,
+                });
+                proposal.leftovers = Some(Leftovers {
+                    unneeded: Some(Vec::new()),
+                    kept_configuration: Some(vec![format!("/etc/{name}.conf")]),
+                });
+            }
+        }
+        proposal.nothing_to_do = proposal.actions.is_empty();
+        Ok(proposal)
+    }
+
+    fn verify(&self, _: &Target, plan: &Plan, _: Progress) -> Result<Vec<Evidence>> {
+        let actions = plan.proposal.actions.iter();
+        Ok(actions
+            .filter_map(|action| action.artifact.as_ref())
+            .map(|artifact| Evidence {
+                file_name: artifact.file_name.clone(),
+                sha256: artifact.sha256.clone(),
+                signature: SignatureVerdict::TrustedRelease,
+            })
+            .collect())
+    }
+
+    fn apply(
+        &self,
+        target: &Target,
+        plan: &AuthorizedPlan,
+        _: &str,
+        _: Progress,
+    ) -> Result<Completion> {
+        self.applied.fetch_add(1, Relaxed);
+        if self.fails.swap(false, Relaxed) {
+            return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));
+        }
+        for action in &plan.plan().proposal.actions {
+            let mut all = self.installed.write().unwrap();
+            let packages = all.entry(Self::key(target)).or_default();
+            packages.retain(|package| package.name != action.name);
+            if action.after_version_raw.is_some() {
+                packages.push(self.package(&action.name, action.reason));
+                drop(all);
+                self.write(target, &action.name);
+            }
+        }
+        Ok(Completion {
+            succeeded: true,
+            messages: Vec::new(),
+            failed_steps: Vec::new(),
+            new_configuration: Vec::new(),
+        })
+    }
+}

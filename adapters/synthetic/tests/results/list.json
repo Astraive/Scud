@@ -11,6 +11,7 @@
   },
   "payload": {
     "current": true,
+    "intents": [],
     "generation": 1,
     "firstObservedAt": "2026-12-23T04:26:40Z",
     "observedAt": "2026-12-23T04:26:40Z",

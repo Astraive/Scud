@@ -523,3 +523,109 @@ fn disabling_a_source_names_what_came_from_it_in_a_root() {
     assert_eq!(switch["dependants"].as_array().unwrap().len(), 1);
     assert_eq!(switch["dependants"][0]["name"], "jq-doc");
 }
+
+/// A root uses the kernel of the host and never boots.
+#[test]
+fn a_part_of_the_machine_goes_into_no_root() {
+    let key = Key::new();
+    let shell = with_guests(&key, &["work"], &listed());
+    let mut published = noble();
+    published.pages[0].1 += &package("linux-image-generic", "6.8.0-31.31", "Section: kernel\n");
+    sources(&shell, &key, &[("ubuntu-24.04", published)]);
+    let refused = shell.json("install ubuntu-24.04:linux-image-generic");
+    assert_eq!(codes(&refused), ["no-eligible-candidate"]);
+    assert_eq!(decisions(&refused), pairs([("ubuntu-24.04", "host-only")]));
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("a part of the machine"), "{message}");
+    for line in [
+        "install grub-efi-amd64 --env work",
+        "install ubuntu:linux-image-generic",
+    ] {
+        let refused = shell.json(line);
+        assert_eq!(codes(&refused), ["host-only"], "{line}");
+        assert_eq!(refused["target"]["environmentId"], "work");
+    }
+    // What is installed was looked up for the candidate, and nothing was solved.
+    let mut calls = shell.backend.calls().into_iter();
+    assert!(calls.all(|call| call.operation == scud_core::Capability::Inventory));
+    // It is still found, and a program goes on to the solver.
+    assert_eq!(shell.found("search ubuntu-24.04:linux-image").len(), 1);
+    let plan = shell.json("install ubuntu-24.04:jq --dry-run")["payload"]["plan"].clone();
+    assert_eq!(plan["target"]["environmentId"], "work");
+}
+
+/// Native jq and Ubuntu's, each with its own list, and a native row that is there twice.
+#[test]
+fn two_sources_with_one_name_keep_two_candidates_in_every_order() {
+    let key = Key::new();
+    let mut fixture: Value = serde_json::from_str(include_str!("../fixtures/lab.json")).unwrap();
+    let mut updates = noble();
+    (updates.suite, updates.codename) = ("noble-updates", "noble");
+    updates.pages[0].1 = package("yq", "3-1", "");
+    let mut all = [("ubuntu-24.04", noble()), ("ubuntu-updates", updates)];
+    let mut seen = Vec::new();
+    for repeats in [0, 1] {
+        let rows = fixture["environments"][0]["candidates"]
+            .as_array_mut()
+            .unwrap();
+        for _ in 0..repeats {
+            let row = rows.iter().find(|row| row["name"] == "jq").unwrap().clone();
+            rows.insert(0, row);
+        }
+        for _ in 0..2 {
+            let shell = Shell {
+                backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
+                ..Shell::new()
+            };
+            sources(&shell, &key, &all);
+            // Importing the same list again adds nothing.
+            shell.json("sources refresh --source ubuntu-24.04");
+            let found = shell.json("search jq --source arch --source ubuntu-24.04");
+            let names = names(&found["payload"]["candidates"]);
+            let exact = names.into_iter().filter(|name| !name.contains("jq-"));
+            seen.push(exact.collect::<Vec<_>>());
+            all.reverse();
+        }
+    }
+    let expected = [
+        "arch:extra/jq 1.7.1-2",
+        "ubuntu-24.04:main/jq 1.7.1-3build1",
+    ];
+    assert_eq!(seen, vec![expected.map(str::to_owned).to_vec(); 4]);
+}
+
+/// The same snapshot, once with a plain name and once with its source.
+#[test]
+fn a_plain_and_a_qualified_name_leave_their_own_trace() {
+    let key = Key::new();
+    let shell = with_guests(&key, &["work"], &listed());
+    sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let revision = shell.source("ubuntu-24.04")["snapshot"]["revision"].clone();
+    let plain = shell.json("install jq --dry-run");
+    assert_eq!(plain["target"]["environmentId"], "native");
+    assert_eq!(
+        decisions(&plain),
+        pairs([("arch", "selected"), ("ubuntu-24.04", "native-preferred")])
+    );
+    let qualified = shell.json("install ubuntu-24.04:jq --dry-run");
+    assert_eq!(qualified["target"]["environmentId"], "work");
+    assert_eq!(decisions(&qualified), pairs([("ubuntu-24.04", "selected")]));
+    assert_eq!(
+        shell.source("ubuntu-24.04")["snapshot"]["revision"],
+        revision
+    );
+
+    // Without its metadata the chosen source has no answer, and the native one is not asked.
+    fs::remove_dir_all(shell.settings("data/sources/ubuntu-24.04")).unwrap();
+    shell.approve("ubuntu-24.04");
+    let calls = shell.backend.calls().len();
+    let missing = shell.json("install ubuntu-24.04:jq --dry-run");
+    assert_eq!(codes(&missing), ["source-unavailable"]);
+    assert_eq!(missing["target"], Value::Null);
+    assert_eq!(shell.backend.calls().len(), calls);
+    // Nor when the source is not configured at all.
+    shell.configure(&[]);
+    let unknown = shell.json("install ubuntu-24.04:jq --dry-run");
+    assert_eq!(codes(&unknown), ["target-not-configured"]);
+    assert_eq!(shell.backend.check_read_only(), Ok(()));
+}

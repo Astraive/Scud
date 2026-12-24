@@ -60,6 +60,9 @@ impl<'a> Session<'a> {
         if root()?.root != found.root {
             return Err(EnvironmentError::Busy(target.environment_id.clone()));
         }
+        // Podman refuses to start a root that somebody else has just started, and one that runs may
+        // still be in the check of what it can reach.
+        let _starting = registry.starting(&found.root)?;
         Self::start(runtime, found, lease, &target.environment_id)
     }
 

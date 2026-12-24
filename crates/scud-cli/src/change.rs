@@ -2,20 +2,22 @@
 //! look at the result, in that order.
 
 use std::{
-    iter, thread,
+    iter,
+    path::Path,
+    thread,
     time::{Duration, Instant},
 };
 
 use scud_core::{
     ActionCause, Answer, Approval, ApprovalMethod, AuthorizedPlan, BackendFailure, Cause,
     ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope, Error,
-    InstalledPackage, NotAuthorized, Operation, Outcome, OutcomeState, Owner, PackageIndex,
-    PackageSelector, Payload, Plan, PlanId, Receipt, Retry, Router, Severity, Status,
-    TargetIdentity, Timestamp,
+    ExportChange, InstalledPackage, Intent, NotAuthorized, Operation, Outcome, OutcomeState, Owner,
+    PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, Requester, Retry, Router,
+    Severity, Status, TargetIdentity, Timestamp,
 };
-use scud_store::{Entry, Journal, StoreError};
+use scud_store::{Entry, Journal, Ledger, StoreError};
 
-use crate::{Context, VERSION, human};
+use crate::{Context, VERSION, exports, human, intents as requests};
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
@@ -45,24 +47,33 @@ impl ChangeOptions {
 /// Where the operations of one owner are recorded, and whether this user may write there.
 pub struct Records {
     pub journal: Journal,
-    is_writable: bool,
+    /// Who asked for the packages.
+    pub intents: Ledger<Intent>,
+    pub is_writable: bool,
+}
+
+/// Beside the operations, whoever they belong to.
+fn intents(operations: &Path) -> Ledger<Intent> {
+    Ledger::new(operations.with_file_name("intents.json"), VERSION)
 }
 
 /// The records of the machine, and those of the user's own environments.
 pub fn records(context: &Context) -> Vec<Records> {
     let system = Records {
         journal: Journal::new(&context.operations, VERSION),
+        intents: intents(&context.operations),
         is_writable: context.actor_uid == 0,
     };
     let own = context.foreign.as_ref().map(|foreign| Records {
         journal: Journal::new(&foreign.user_operations, VERSION),
+        intents: intents(&foreign.user_operations),
         is_writable: true,
     });
     iter::once(system).chain(own).collect()
 }
 
 /// The records that an operation in this environment belongs to.
-fn records_of(target: &TargetIdentity, context: &Context) -> Records {
+pub fn records_of(target: &TargetIdentity, context: &Context) -> Records {
     let mut all = records(context);
     match target.owner {
         // Only a frontend with foreign environments can have such a target.
@@ -81,6 +92,8 @@ pub struct Request<'a> {
     pub change: ChangeRequest,
     /// `None` for an update.
     pub package: Option<&'a PackageSelector>,
+    /// Whoever asks. `None` for an update.
+    pub requester: Option<&'a Requester>,
     pub chosen: Option<Chosen>,
 }
 
@@ -117,15 +130,26 @@ pub fn run(
     let &Request {
         change,
         package,
+        requester,
         ref chosen,
     } = request;
     let operation = Operation::from(change);
     let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
     let mut until = deadline();
     let now = || Timestamp::from((context.now)());
-    let plan = patiently(until, progress, |progress| {
-        router.prepare(change, package, progress)
-    })?;
+    // The requests of others are a part of the plan, like everything else that stands in its way.
+    let prepare = |progress: Progress| {
+        let plan = router.prepare(change, package, progress)?;
+        match (change, package, requester) {
+            (ChangeRequest::Remove, Some(selector), Some(requester)) => {
+                let blockers = requests::blockers(&plan, selector, requester, context);
+                let blockers = blockers.map_err(|cause| Error::new(cause, Some(operation)))?;
+                Ok(plan.blocked_by(blockers))
+            }
+            _ => Ok(plan),
+        }
+    };
+    let plan = patiently(until, progress, |progress| prepare(progress))?;
     let plan_target = plan.target.clone();
     let target = Some(plan.target.clone());
     let failed = |cause: Cause| Error {
@@ -135,15 +159,19 @@ pub fn run(
     let unusable = |error: StoreError| failed(journal_cause(&error));
 
     let preview = options.is_preview(json);
-    let may_apply = !preview && (options.plan.is_some() || context.ask.is_some());
     let is_root = context.actor_uid == 0;
     if plan.proposal.nothing_to_do {
-        let mut receipt = unchanged(plan, now());
+        let mut receipt = unchanged(plan, requester.cloned(), now());
         let Records {
             journal,
             is_writable,
+            ..
         } = records_of(&plan_target, context);
-        if may_apply && is_writable {
+        // Nothing is changed, so nobody has to agree. Only the record needs its owner.
+        if !preview && !is_writable && requester.is_some_and(|own| *own != Requester::Manual) {
+            return Err(failed(Cause::RootRequired));
+        }
+        if !preview && is_writable {
             let writer = journal.lock(until).map_err(unusable)?;
             let id = writer.new_id(&receipt.started_at);
             receipt.operation_id = Some(id.clone());
@@ -152,26 +180,30 @@ pub fn run(
                 baseline: Vec::new(),
             };
             writer.write(&id, &entry).map_err(unusable)?;
+            // The package is there already. Now one more asks for it.
+            let packages = router.observe(&receipt.plan, progress)?;
+            requests::settle(&receipt, &packages, context).map_err(unusable)?;
         }
         return Ok(Envelope {
             status: Status::Unchanged,
-            ..Envelope::success(operation, target, receipt_payload(receipt))
+            ..Envelope::success(operation, target, receipt_payload(receipt, Vec::new()))
         });
     }
     if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
-        return Ok(refused(plan, &failed(cause)));
+        return Ok(refused(plan, requester, &failed(cause)));
     }
     if let Some(approved) = &options.plan {
         let stale = approved.stale(&plan.id);
         if !stale.is_empty() {
-            return Ok(refused(plan, &failed(Cause::StalePlan(stale))));
+            return Ok(refused(plan, requester, &failed(Cause::StalePlan(stale))));
         }
     }
     if !plan.is_applicable() {
         let blocked = failed(Cause::PlanBlocked(plan.proposal.blockers.clone()));
-        return Ok(refused(plan, &blocked));
+        return Ok(refused(plan, requester, &blocked));
     }
     if preview {
+        let removal = requests::removal(&plan, context).map_err(failed)?;
         let plan = Box::new(plan);
         return Ok(Envelope::success(
             operation,
@@ -179,17 +211,20 @@ pub fn run(
             Payload::Plan {
                 plan,
                 routing: None,
+                requester: requester.cloned(),
+                removal,
             },
         ));
     }
     if plan.proposal.requires_root && !is_root {
-        return Ok(refused(plan, &failed(Cause::RootRequired)));
+        return Ok(refused(plan, requester, &failed(Cause::RootRequired)));
     }
     let method = match (&options.plan, context.ask) {
         (Some(_), _) => ApprovalMethod::PlanId,
-        (None, None) => return Ok(refused(plan, &failed(Cause::NotApproved))),
+        (None, None) => return Ok(refused(plan, requester, &failed(Cause::NotApproved))),
         (None, Some(ask)) => {
-            if !ask(&human::question(&plan)) {
+            let removal = requests::removal(&plan, context).map_err(failed)?;
+            if !ask(&human::question(&plan, removal.as_deref())) {
                 return Err(failed(Cause::NotApproved));
             }
             // Reading the plan does not count as waiting.
@@ -215,9 +250,7 @@ pub fn run(
         Vec::new()
     };
     // Downloading takes time, and so does an answer. Look again at everything.
-    let current = patiently(until, progress, |progress| {
-        router.prepare(change, package, progress)
-    })?;
+    let current = patiently(until, progress, |progress| prepare(progress))?;
     let baseline = patiently(until, progress, |progress| router.observe(&plan, progress))?;
     let authorized = match AuthorizedPlan::new(current.clone(), &approval, &evidence) {
         Ok(_) if Digest::of_inventory(&baseline) != current.proposal.inputs.installed => {
@@ -234,7 +267,7 @@ pub fn run(
     });
     let authorized = match authorized {
         Ok(authorized) => authorized,
-        Err(error) => return Ok(refused(current, &error)),
+        Err(error) => return Ok(refused(current, requester, &error)),
     };
 
     let started_at = now();
@@ -242,6 +275,7 @@ pub fn run(
     let mut entry = Entry {
         receipt: Receipt {
             operation_id: Some(id.clone()),
+            requester: requester.cloned(),
             plan: current,
             approval: Some(approval),
             evidence,
@@ -273,11 +307,12 @@ pub fn run(
         },
     });
     writer.write(&id, &entry).map_err(unusable)?;
+    let mut seen = None;
     if untouched {
         // The adapter vouches that the native package manager was stopped before any change.
         entry.receipt.outcome = Some(Outcome::not_applied(&entry.receipt.plan, now()));
     } else {
-        let seen = router.observe(&entry.receipt.plan, progress);
+        seen = router.observe(&entry.receipt.plan, progress).ok();
         let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
             // Whoever ended the package manager may also have ended the report about it.
             Ending::Missing => match router.ending(&entry.receipt.plan, &id) {
@@ -286,12 +321,15 @@ pub fn run(
             },
             ending => ending,
         };
-        entry.receipt.outcome = seen
-            .ok()
-            .map(|packages| outcome(&entry, &packages, &ending, now()));
+        let observed = seen.as_ref();
+        entry.receipt.outcome = observed.map(|packages| outcome(&entry, packages, &ending, now()));
     }
     writer.write(&id, &entry).map_err(unusable)?;
-    Ok(finished(operation, entry.receipt, applied.err()))
+    let packages = seen.unwrap_or_default();
+    let (exports, warnings) = settle(&entry.receipt, &packages, router, context, progress);
+    let mut envelope = finished(operation, entry.receipt, exports, applied.err());
+    envelope.diagnostics.extend(warnings);
+    Ok(envelope)
 }
 
 /// Fetches the package lists for a later update. The lists that an update uses must not change
@@ -354,6 +392,11 @@ pub fn reconcile(
                 Timestamp::from((context.now)()),
             ));
             writer.write(&id, &entry).map_err(unusable)?;
+            for change in settle(&entry.receipt, &packages, router, context, progress).0 {
+                exports::lines(&change)
+                    .iter()
+                    .for_each(|line| progress(line));
+            }
             repairs.extend(not_as_planned(&entry.receipt).filter(|_| {
                 entry
                     .receipt
@@ -444,9 +487,10 @@ fn outcome(
     Outcome::observe(&entry.receipt.plan, &entry.baseline, packages, ending, now)
 }
 
-fn unchanged(plan: Plan, now: Timestamp) -> Receipt {
+fn unchanged(plan: Plan, requester: Option<Requester>, now: Timestamp) -> Receipt {
     Receipt {
         operation_id: None,
+        requester,
         plan,
         approval: None,
         evidence: Vec::new(),
@@ -461,25 +505,52 @@ fn unchanged(plan: Plan, now: Timestamp) -> Receipt {
     }
 }
 
-fn receipt_payload(receipt: Receipt) -> Payload {
+fn receipt_payload(receipt: Receipt, exports: Vec<ExportChange>) -> Payload {
     Payload::Receipt {
         receipt: Box::new(receipt),
+        exports,
     }
 }
 
+/// Brings Scud's other records up to date with a finished operation. The packages are as they
+/// are, so a record that cannot be written is a warning.
+fn settle(
+    receipt: &Receipt,
+    packages: &[InstalledPackage],
+    router: &Router,
+    context: &Context,
+    progress: Progress,
+) -> (Vec<ExportChange>, Vec<Diagnostic>) {
+    let mut warnings = Vec::new();
+    let mut warn = |cause: &Cause| warnings.push(Diagnostic::new(Severity::Warning, cause));
+    if let Err(error) = requests::settle(receipt, packages, context) {
+        warn(&journal_cause(&error));
+    }
+    let (changes, problems) = exports::settle(receipt, packages, router, context, progress);
+    problems.iter().for_each(warn);
+    (changes, warnings)
+}
+
 /// A refusal that shows the plan that counts now.
-fn refused(plan: Plan, error: &Error) -> Envelope {
+fn refused(plan: Plan, requester: Option<&Requester>, error: &Error) -> Envelope {
     Envelope {
         payload: Some(Payload::Plan {
             plan: Box::new(plan),
             routing: None,
+            requester: requester.cloned(),
+            removal: None,
         }),
         ..Envelope::failure(error)
     }
 }
 
 /// What the installed packages show decides, not what the native package manager reported.
-fn finished(operation: Operation, receipt: Receipt, error: Option<Error>) -> Envelope {
+fn finished(
+    operation: Operation,
+    receipt: Receipt,
+    exports: Vec<ExportChange>,
+    error: Option<Error>,
+) -> Envelope {
     let target = receipt.plan.target.clone();
     let state = receipt.outcome.as_ref().map(|outcome| outcome.state);
     let failure = match state {
@@ -497,7 +568,11 @@ fn finished(operation: Operation, receipt: Receipt, error: Option<Error>) -> Env
             operation: Some(operation),
             target: Some(Box::new(target)),
         }),
-        None => Envelope::success(operation, Some(target), receipt_payload(receipt.clone())),
+        None => Envelope::success(
+            operation,
+            Some(target),
+            receipt_payload(receipt.clone(), Vec::new()),
+        ),
     };
     let files = receipt
         .completion
@@ -513,7 +588,7 @@ fn finished(operation: Operation, receipt: Receipt, error: Option<Error>) -> Env
             "compare these files with the ones in use, and keep what you need: {files}"
         ),
     }));
-    envelope.payload = Some(receipt_payload(receipt));
+    envelope.payload = Some(receipt_payload(receipt, exports));
     envelope
 }
 

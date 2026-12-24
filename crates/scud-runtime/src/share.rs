@@ -48,7 +48,7 @@ impl Sharing {
             };
             let share = self.project(Path::new(path), request.read_only);
             let share = share.and_then(|share| {
-                apart(&share, self.taken.iter().chain(&shares))?;
+                share.apart(self.taken.iter().chain(&shares))?;
                 Ok(share)
             });
             match share {
@@ -72,7 +72,7 @@ impl Sharing {
             .filter_map(|share| {
                 let now = self.project(Path::new(&share.source), share.read_only);
                 match now {
-                    Ok(now) if now == *share => apart(share, self.taken.iter().chain(shares)).err(),
+                    Ok(now) if now == *share => share.apart(self.taken.iter().chain(shares)).err(),
                     Ok(now) => Some(format!("{} leads to {} by now", share.source, now.source)),
                     Err(problem) => Some(problem),
                 }
@@ -164,26 +164,6 @@ fn canonical(path: &Path) -> PathBuf {
 
 fn overlap(one: &Path, other: &Path) -> bool {
     one.starts_with(other) || other.starts_with(one)
-}
-
-/// Refuses a directory inside of another shared one, in whatever environment, and the other way
-/// round. A program that can write in the outer one could put a symbolic link in the place of the
-/// inner one. Two environments may share the same directory, because neither can replace it.
-fn apart<'s>(
-    share: &Share,
-    mut others: impl Iterator<Item = &'s Share>,
-) -> std::result::Result<(), String> {
-    let path = |share: &Share| PathBuf::from(&share.source);
-    let other =
-        others.find(|other| other.source != share.source && overlap(&path(share), &path(other)));
-    match other {
-        None => Ok(()),
-        Some(other) => Err(format!(
-            "{} and {}, which an environment has or would get, are one inside the other, and a \
-             program in the outer one could exchange the inner one",
-            share.source, other.source
-        )),
-    }
 }
 
 /// The places below a directory where something is mounted. The kernel writes a space and a few

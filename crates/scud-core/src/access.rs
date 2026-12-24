@@ -3,7 +3,7 @@
 //! `docs/decisions/scud-grant-001.md` describes each resource. An environment gets nothing by
 //! itself, and a request that cannot be met is refused. It never becomes a wider one.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, path::Path, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +96,27 @@ pub struct Share {
     /// In the environment.
     pub target: String,
     pub read_only: bool,
+}
+
+impl Share {
+    /// Refuses a directory inside of another shared one, in whatever environment, and the other
+    /// way round. A program that can write in the outer one could put a symbolic link in the place
+    /// of the inner one. Two environments may share the same directory, because neither can
+    /// replace it.
+    pub fn apart<'s>(&self, mut others: impl Iterator<Item = &'s Self>) -> Result<(), String> {
+        let source = Path::new(&self.source);
+        let nested = |other: &Path| source.starts_with(other) || other.starts_with(source);
+        let other =
+            others.find(|other| other.source != self.source && nested(Path::new(&other.source)));
+        match other {
+            None => Ok(()),
+            Some(other) => Err(format!(
+                "{} and {}, which an environment has or would get, are one inside the other, and \
+                 a program in the outer one could exchange the inner one",
+                self.source, other.source
+            )),
+        }
+    }
 }
 
 /// One row of what an environment can reach.

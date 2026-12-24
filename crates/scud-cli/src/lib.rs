@@ -20,7 +20,8 @@ use scud_adapter_dnf::DnfBackend;
 use scud_core::{
     Backend, Cause, ChangeRequest, Diagnostic, Domain, EffectiveSettings, Envelope,
     EnvironmentError, Error, Inventory, Layer, LayerSettings, Observation, Operation, Owner,
-    PackageSelector, Payload, Retry, Router, Scope, SelectorError, Severity, Status, Timestamp,
+    PackageSelector, Payload, Requester, RequesterError, Retry, Router, Scope, SelectorError,
+    Severity, Status, Timestamp,
 };
 use scud_runtime::{ApprovedImages, Ended, Runtime};
 use scud_store::{EnvironmentRegistry, InventoryStore, StoreError, reconcile};
@@ -31,10 +32,13 @@ use change::ChangeOptions;
 mod catalog;
 mod change;
 mod environments;
+mod exports;
 mod human;
+mod intents;
 mod sources;
 
 pub use environments::Foreign;
+pub use scud_exports::Places;
 
 /// One package interface for native and foreign Linux packages.
 #[derive(Parser)]
@@ -99,6 +103,16 @@ enum Command {
     Install {
         /// `[source:][repository/]name[version]`.
         package: String,
+        /// Whoever asks: `manual`, `profile:<name>` or `project:<name>`. The package stays as
+        /// long as one of them wants it.
+        #[arg(long = "for", value_name = "REQUESTER", default_value = "manual")]
+        requester: String,
+        /// Also make a command on the host that starts the package's program.
+        #[arg(long)]
+        export: bool,
+        /// The name of that command.
+        #[arg(long = "as", value_name = "NAME", requires = "export")]
+        name: Option<String>,
         #[command(flatten)]
         options: ChangeOptions,
     },
@@ -106,6 +120,9 @@ enum Command {
     Remove {
         /// The name of an installed package.
         package: String,
+        /// Whoever does not want it any more. A request of anybody else stands in the way.
+        #[arg(long = "for", value_name = "REQUESTER", default_value = "manual")]
+        requester: String,
         #[command(flatten)]
         options: ChangeOptions,
     },
@@ -119,6 +136,39 @@ enum Command {
     Sources {
         #[command(subcommand)]
         command: SourcesCommand,
+    },
+    /// Explain why an installed package stays.
+    Why {
+        /// The name of an installed package.
+        package: String,
+    },
+    /// Take one request for a package back. The package stays, and `scud why` says who still
+    /// wants it.
+    Release {
+        /// The name of the package.
+        package: String,
+        /// Whoever does not want it any more.
+        #[arg(long = "for", value_name = "REQUESTER")]
+        requester: String,
+        /// Only show what would be left.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Make a command or a desktop entry on the host that starts a program of an environment.
+    Export(exports::ExportArguments),
+    /// Show the exports and whether their files and programs are still there.
+    Exports(exports::ExportsArguments),
+    /// Remove an export. A file that somebody changed stays.
+    Unexport {
+        /// Its name or ID.
+        name: String,
+    },
+    /// Start the program of an export. The files that `scud export` makes do this.
+    Launch {
+        /// Its ID or name.
+        export: String,
+        #[arg(last = true)]
+        arguments: Vec<OsString>,
     },
     /// Show the recorded operations.
     History {
@@ -198,6 +248,8 @@ pub struct Context<'a> {
     pub width: Option<usize>,
     /// What holds the environments of other distributions. Absent when nothing does.
     pub foreign: Option<Foreign<'a>>,
+    /// Where commands and desktop entries belong. Absent without a home directory.
+    pub places: Option<Places>,
 }
 
 /// Runs the process's own command line.
@@ -243,6 +295,16 @@ pub fn main(
     if let Some((apt, dnf)) = &guests {
         backends.extend([apt as &dyn Backend, dnf]);
     }
+    let data = base("XDG_DATA_HOME", ".local/share");
+    let records = data.as_ref().map(|data| data.join("scud"));
+    let places = exports::places(
+        base("HOME", "").as_deref(),
+        data.as_deref(),
+        base("XDG_CONFIG_HOME", ".config").as_deref(),
+        env::var_os("XDG_DATA_DIRS"),
+        env::var_os("PATH"),
+        records.as_deref(),
+    );
     let context = Context {
         backends: &backends,
         system_settings: system_settings.as_ref(),
@@ -259,6 +321,7 @@ pub fn main(
             .map(|size| size.ws_col.into())
             .filter(|columns| *columns > 0),
         foreign,
+        places,
     };
     match run(
         env::args_os(),
@@ -305,13 +368,16 @@ fn ask(question: &str) -> bool {
 
 /// Scud's directory in one of the XDG base directories. The specification ignores relative paths.
 fn xdg(variable: &str, default: &str) -> Option<PathBuf> {
+    Some(base(variable, default)?.join("scud"))
+}
+
+fn base(variable: &str, default: &str) -> Option<PathBuf> {
     let absolute = |name| {
         env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let base = absolute(variable).or_else(|| Some(absolute("HOME")?.join(default)))?;
-    Some(base.join("scud"))
+    absolute(variable).or_else(|| Some(absolute("HOME")?.join(default)))
 }
 
 /// Runs one command line and writes its result. Fails only when the result cannot be written.
@@ -397,6 +463,13 @@ fn start(arguments: &Arguments, context: &Context) -> Option<Result<Ended, Error
             settings(Operation::EnvironmentEnter)
                 .and_then(|settings| environments::enter(target, &settings, arguments, context)),
         ),
+        Command::Launch {
+            export,
+            arguments: words,
+        } => Some(
+            settings(Operation::Launch)
+                .and_then(|settings| exports::launch(export, words, &settings, context)),
+        ),
         _ => None,
     }
 }
@@ -456,18 +529,83 @@ fn execute(
             let operation = command.operation();
             environments::run(command, &settings(operation)?, arguments, context, progress)
         }
-        Command::Install { package, options } => catalog::install(
-            &selector(package, Operation::Install)?,
+        Command::Install {
+            package,
+            requester,
+            export,
+            name,
             options,
-            &settings(Operation::Install)?,
-            arguments.json,
-            context,
-            progress,
-        ),
-        Command::Remove { package, options } => change::run(
+        } => {
+            let operation = Operation::Install;
+            let selector = selector(package, operation)?;
+            let requester = asked_by(requester, operation)?;
+            let settings = settings(operation)?;
+            let json = arguments.json;
+            let mut envelope = catalog::install(
+                &selector, &requester, options, &settings, json, context, progress,
+            )?;
+            if *export && matches!(envelope.payload, Some(Payload::Plan { .. })) {
+                progress("The plan is about packages only. Pass `--export` again to apply it.");
+            }
+            if *export {
+                let wish = exports::Wish {
+                    name: name.as_deref(),
+                };
+                exports::after_install(
+                    &mut envelope,
+                    &selector,
+                    &wish,
+                    &settings,
+                    context,
+                    progress,
+                );
+            }
+            Ok(envelope)
+        }
+        Command::Why { package } => {
+            let operation = Operation::Why;
+            let router_settings = settings(operation)?;
+            let router = Router::new(context.backends, &router_settings);
+            intents::why(&selector(package, operation)?, &router, context, progress)
+        }
+        Command::Release {
+            package,
+            requester,
+            dry_run,
+        } => {
+            let operation = Operation::Release;
+            let router_settings = settings(operation)?;
+            intents::release(
+                &selector(package, operation)?,
+                &asked_by(requester, operation)?,
+                *dry_run,
+                &Router::new(context.backends, &router_settings),
+                context,
+                progress,
+            )
+        }
+        Command::Export(asked) => {
+            let operation = Operation::Export;
+            let router_settings = settings(operation)?;
+            let router = Router::new(context.backends, &router_settings);
+            let selector = selector(&asked.package, operation)?;
+            exports::export(&selector, asked, &router, context, progress)
+        }
+        Command::Exports(asked) => {
+            let router_settings = settings(Operation::Exports)?;
+            let router = Router::new(context.backends, &router_settings);
+            exports::inspect(asked, &router, arguments.json, context)
+        }
+        Command::Unexport { name } => exports::unexport(name, context),
+        Command::Remove {
+            package,
+            requester,
+            options,
+        } => change::run(
             &change::Request {
                 change: ChangeRequest::Remove,
                 package: Some(&selector(package, Operation::Remove)?),
+                requester: Some(&asked_by(requester, Operation::Remove)?),
                 chosen: None,
             },
             options,
@@ -480,6 +618,7 @@ fn execute(
             &change::Request {
                 change: ChangeRequest::Update,
                 package: None,
+                requester: None,
                 chosen: None,
             },
             options,
@@ -498,7 +637,7 @@ fn execute(
             context,
             progress,
         ),
-        Command::Exec(_) => unreachable!("it was started before"),
+        Command::Exec(_) | Command::Launch { .. } => unreachable!("it was started before"),
         Command::Settings => {
             let operation = Operation::Settings;
             Ok(Envelope::success(
@@ -508,6 +647,11 @@ fn execute(
             ))
         }
     }
+}
+
+fn asked_by(text: &str, operation: Operation) -> Result<Requester, Error> {
+    text.parse()
+        .map_err(|error: RequesterError| Error::new(error, Some(operation)))
 }
 
 fn selector(package: &str, operation: Operation) -> Result<PackageSelector, Error> {
@@ -527,10 +671,11 @@ fn list(
         .state
         .as_ref()
         .map(|state| InventoryStore::new(state.join("inventory"), VERSION));
-    let payload = |current, observation| {
+    let payload = |current, observation, intents| {
         Payload::Inventory(Box::new(Inventory {
             current,
             observation,
+            intents,
         }))
     };
     // From here on the read that follows is newer than any stored one.
@@ -545,7 +690,8 @@ fn list(
             if let (Some(store), Some(target)) = (&store, &error.target) {
                 match store.last(target) {
                     Ok(last) => {
-                        envelope.payload = last.map(|observation| payload(false, observation));
+                        envelope.payload =
+                            last.map(|observation| payload(false, observation, Vec::new()));
                     }
                     Err(error) => envelope.diagnostics.push(store_warning(&error)),
                 }
@@ -571,6 +717,13 @@ fn list(
             Err(error) => unreadable.push(store_warning(&error)),
         }
     }
+    let intents = match intents::observe(&answer.target, &answer.value, &now, context) {
+        Ok(intents) => intents,
+        Err(error) => {
+            unreadable.push(store_warning(&error));
+            Vec::new()
+        }
+    };
     let recorded = recorder.map(|recorder| {
         recorder.and_then(|lock| lock.record(answer.value.clone(), now.clone(), &operations))
     });
@@ -588,7 +741,7 @@ fn list(
     let mut envelope = Envelope::success(
         Operation::Inventory,
         Some(answer.target),
-        payload(true, observation),
+        payload(true, observation, intents),
     );
     envelope.diagnostics.extend(
         warning

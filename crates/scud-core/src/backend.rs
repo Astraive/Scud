@@ -1,11 +1,14 @@
-use std::{collections::BTreeSet, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AuthorizedPlan, BackendId, Completion, Component, Ending, EnvironmentRecord, Evidence,
-    PackageChange, PackageName, Plan, Proposal, RawRecord, RepositoryName, SourceId, Target,
-    Timestamp, VersionConstraint,
+    AuthorizedPlan, BackendId, Completion, Component, Ending, EntryPoints, EnvironmentRecord,
+    Evidence, PackageChange, PackageName, Plan, Proposal, RawRecord, RepositoryName, SourceId,
+    Target, Timestamp, VersionConstraint,
 };
 
 /// What Scud was asked to do, as it appears in results.
@@ -35,6 +38,16 @@ pub enum Operation {
     EnvironmentRemove,
     EnvironmentEnter,
     Exec,
+    /// Why a package stays.
+    Why,
+    /// Takes one request for a package back.
+    Release,
+    Export,
+    /// Looks at exports, and repairs one if asked to.
+    Exports,
+    Unexport,
+    /// Starts the program behind an export.
+    Launch,
 }
 
 /// Something a backend may support in one environment. None implies another: a backend that can
@@ -52,6 +65,10 @@ pub enum Capability {
     Reconcile,
     Recovery,
     Offline,
+    /// Says which installed package needs which other one.
+    Dependents,
+    /// Names the programs of a package and reads its desktop files and icons.
+    EntryPoints,
 }
 
 impl fmt::Display for Capability {
@@ -67,6 +84,8 @@ impl fmt::Display for Capability {
             Self::Reconcile => "reconcile",
             Self::Recovery => "recovery",
             Self::Offline => "offline",
+            Self::Dependents => "dependents",
+            Self::EntryPoints => "entry-points",
         })
     }
 }
@@ -233,11 +252,6 @@ pub trait Backend {
 
     /// The environments that this backend owns and the calling user may use, with their current
     /// generations.
-    /// Whether its environments run on the kernel of a host whose packages another backend has.
-    fn is_guest(&self) -> bool {
-        false
-    }
-
     fn environments(&self) -> Result<Vec<EnvironmentRecord>, BackendFailure>;
 
     /// What this backend can do in `target`. A probe that fails is an error, not an empty set,
@@ -264,6 +278,37 @@ pub trait Backend {
         _source: &SourceId,
         _progress: &mut dyn FnMut(&str),
     ) -> Result<BTreeSet<String>, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// For each installed package, the installed ones that need it directly.
+    fn dependents(
+        &self,
+        _target: &Target,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<BTreeMap<String, Vec<String>>, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// The programs, desktop files and icons of an installed package. All of them exist.
+    fn entry_points(
+        &self,
+        _target: &Target,
+        _package: &InstalledPackage,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<EntryPoints, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// One file that [`entry_points`](Self::entry_points) named, unless it has more than `limit`
+    /// bytes.
+    fn read_entry(
+        &self,
+        _target: &Target,
+        _path: &str,
+        _limit: u32,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<u8>, BackendFailure> {
         Err(BackendFailure::Unsupported)
     }
 

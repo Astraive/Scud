@@ -16,7 +16,7 @@ use scud_runtime::{
 };
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
-use crate::{Arguments, Context, VERSION};
+use crate::{Arguments, Context, VERSION, exports};
 
 /// Where the environments of other distributions live and what may be in them.
 #[derive(Clone)]
@@ -451,6 +451,7 @@ fn execute(
                 return Ok(Done::new(Some(target), payload));
             }
             let removed = environments.remove(&target, progress)?;
+            exports::forget(&target.environment_id, context, progress);
             Ok(Done::changed(
                 removed.environment,
                 removed.transitions,
@@ -465,11 +466,6 @@ fn sharing(
     foreign: &Foreign,
     registry: &EnvironmentRegistry,
 ) -> std::result::Result<Sharing, EnvironmentError> {
-    let views = registry.read()?.views();
-    let roots = views.iter().flat_map(|view| &view.environment.generations);
-    // One that a newer one replaced can still have programs.
-    let gone = [EnvironmentState::Failed, EnvironmentState::Removed];
-    let roots = roots.filter(|root| !gone.contains(&root.state));
     Ok(Sharing {
         uid: foreign.uid,
         homes: foreign
@@ -480,7 +476,7 @@ fn sharing(
             .collect(),
         records: foreign.user_records.clone(),
         session: foreign.session.clone(),
-        taken: roots.flat_map(|root| root.shares.clone()).collect(),
+        taken: registry.read()?.shares(),
     })
 }
 

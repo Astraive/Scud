@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scud_core::{
     Environment, EnvironmentError, EnvironmentId, EnvironmentName, EnvironmentState,
-    EnvironmentView, ImageDigest, OwnedStorage, Owner, Retirement, Scope, StorageKind,
+    EnvironmentView, ImageDigest, OwnedStorage, Owner, Retirement, Scope, Share, StorageKind,
     TargetIdentity,
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,17 @@ impl Snapshot {
     pub(super) fn name_of(&self, id: &EnvironmentId) -> Option<&EnvironmentName> {
         let named = self.names.iter().find(|(_, named)| *named == id);
         named.map(|(name, _)| name)
+    }
+
+    /// What environments can reach of the user's directories. A root that a newer one replaced can
+    /// still have programs.
+    pub fn shares(&self) -> Vec<Share> {
+        let gone = [EnvironmentState::Failed, EnvironmentState::Removed];
+        let roots = self.environments.iter().flat_map(|one| &one.generations);
+        roots
+            .filter(|root| !gone.contains(&root.state))
+            .flat_map(|root| root.shares.clone())
+            .collect()
     }
 
     pub fn environment(&self, id: &EnvironmentId) -> Result<&Environment, EnvironmentError> {

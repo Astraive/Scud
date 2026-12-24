@@ -14,7 +14,9 @@ mod digest;
 mod envelope;
 mod environment;
 mod error;
+mod export;
 mod identifier;
+mod intent;
 mod inventory;
 mod placement;
 mod plan;
@@ -41,9 +43,18 @@ pub use environment::{
     RootGeneration, StorageKind, Transition,
 };
 pub use error::{Cause, Domain, Error, Retry};
+pub use export::{
+    DefaultHandler, EntryPoints, Export, ExportChange, ExportEffect, ExportError, ExportKind,
+    ExportState, Finding, FindingCode, HandlerChange, HandlerChoice, InspectedExport, ManagedFile,
+    Provider,
+};
 pub use identifier::{
-    BackendId, EnvironmentId, EnvironmentName, IdentifierError, PackageName, RepositoryName,
-    RequestId, SourceId,
+    BackendId, EnvironmentId, EnvironmentName, ExportId, IdentifierError, PackageName,
+    RepositoryName, RequestId, SourceId,
+};
+pub use intent::{
+    Dependent, Intent, KeptData, Release, Removal, Requester, RequesterError, Retention,
+    RetentionReason,
 };
 pub use inventory::{
     Change, ChangeCause, ChangeKind, Difference, Inventory, Observation, ObservedPackage,

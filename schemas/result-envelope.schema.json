@@ -13,7 +13,8 @@
       "enum": [
         "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "reconcile", "sources",
         "source-approve", "source-disable", "source-enable", "environment-doctor", "environment-list", "environment-inspect",
-        "environment-create", "environment-rebuild", "environment-rename", "environment-remove", "environment-enter", "exec", null
+        "environment-create", "environment-rebuild", "environment-rename", "environment-remove", "environment-enter", "exec",
+        "why", "release", "export", "exports", "unexport", "launch", null
       ]
     },
     "status": {
@@ -60,6 +61,41 @@
             "allOf": [{ "$ref": "#/$defs/inventoryPayload" }],
             "properties": { "current": { "const": true } }
           }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "why" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/retentionPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "release" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/releasePayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "export" },
+          "target": { "$ref": "#/$defs/target" },
+          "payload": { "$ref": "#/$defs/exportPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "exports" },
+          "target": { "type": "null" },
+          "payload": { "oneOf": [{ "$ref": "#/$defs/exportsPayload" }, { "$ref": "#/$defs/exportPayload" }, { "$ref": "#/$defs/handlerPayload" }] }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "unexport" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/exportPayload" }
         }
       },
       {
@@ -174,7 +210,8 @@
           { "$ref": "#/$defs/pendingPlanPayload" },
           { "$ref": "#/$defs/routingPayload" },
           { "$ref": "#/$defs/sourceReviewPayload" },
-          { "$ref": "#/$defs/refreshPayload" }
+          { "$ref": "#/$defs/refreshPayload" },
+          { "$ref": "#/$defs/handlerPayload" }
         ]
       },
       "diagnostics": {
@@ -958,7 +995,7 @@
               "decision": {
                 "enum": [
                   "selected", "native-preferred", "other-repository-first", "ambiguous", "source-disabled",
-                  "source-excluded", "policy-changed", "stale-metadata", "wrong-architecture"
+                  "source-excluded", "policy-changed", "stale-metadata", "wrong-architecture", "host-only"
                 ]
               }
             },
@@ -1027,8 +1064,9 @@
     "inventoryPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["current", "generation", "firstObservedAt", "observedAt", "packages", "changes"],
+      "required": ["current", "generation", "firstObservedAt", "observedAt", "packages", "changes", "intents"],
       "properties": {
+        "intents": { "type": "array", "items": { "$ref": "#/$defs/intent" } },
         "current": {
           "description": "False when the backend could not be read and this is the last observation.",
           "type": "boolean"
@@ -1342,7 +1380,7 @@
                 "enum": [
                   "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
                   "partial-upgrade", "package-lists", "unsigned-source", "unapproved-source", "host-only", "held",
-                  "incomplete"
+                  "incomplete", "still-requested"
                 ]
               },
               "message": { "type": "string" }
@@ -1392,11 +1430,15 @@
     "receipt": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["operationId", "plan", "approval", "evidence", "startedAt", "completion", "outcome"],
+      "required": ["operationId", "requester", "plan", "approval", "evidence", "startedAt", "completion", "outcome"],
       "properties": {
         "operationId": {
           "description": "Null when nothing had to change and nothing was recorded.",
           "type": ["string", "null"]
+        },
+        "requester": {
+          "description": "Whoever asked for the package. Null for an update, and in older records.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/requester" }]
         },
         "plan": { "$ref": "#/$defs/plan" },
         "approval": {
@@ -1487,9 +1529,41 @@
     "planPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["plan", "routing"],
+      "required": ["plan", "routing", "requester", "removal"],
       "properties": {
         "plan": { "$ref": "#/$defs/plan" },
+        "requester": {
+          "description": "Whoever asks for the change. Null for an update, and in the plan of a refused change.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/requester" }]
+        },
+        "removal": {
+          "description": "What else ends with a removal, and what stays. Null for any other change.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["intents", "exports", "keptData"],
+              "properties": {
+                "intents": { "type": "array", "items": { "$ref": "#/$defs/intent" } },
+                "exports": { "type": "array", "items": { "$ref": "#/$defs/export" } },
+                "keptData": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "owner", "mayBePurged"],
+                    "properties": {
+                      "path": { "type": "string" },
+                      "owner": { "description": "Null when nobody recorded whose it is.", "type": ["string", "null"] },
+                      "mayBePurged": { "type": "boolean" }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
         "routing": {
           "description": "Null when there was nothing to choose from.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/routing" }]
@@ -1499,8 +1573,236 @@
     "receiptPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["receipt"],
-      "properties": { "receipt": { "$ref": "#/$defs/receipt" } }
+      "required": ["receipt", "exports"],
+      "properties": {
+        "receipt": { "$ref": "#/$defs/receipt" },
+        "exports": {
+          "description": "What became of the exports of the changed packages.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/exportChange" }
+        }
+      }
+    },
+    "requester": { "type": "string", "pattern": "^(manual|(profile|project):[A-Za-z0-9@_+][A-Za-z0-9@._+-]*)$" },
+    "intent": {
+      "description": "One request for one package in one environment.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requester", "environmentId", "name", "requested", "requestedAt", "instance", "missingSince"],
+      "properties": {
+        "requester": { "$ref": "#/$defs/requester" },
+        "environmentId": { "$ref": "#/$defs/id" },
+        "name": { "type": "string" },
+        "requested": { "type": "string" },
+        "requestedAt": { "$ref": "#/$defs/time" },
+        "instance": { "$ref": "#/$defs/installedPackage", "unevaluatedProperties": false },
+        "missingSince": {
+          "description": "When Scud found that the package is gone. Null while it is installed.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/time" }]
+        }
+      }
+    },
+    "retention": {
+      "description": "Everything that keeps one installed package.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environmentId", "package", "intents", "installedBy", "requiredBy", "exports", "reasons"],
+      "properties": {
+        "environmentId": { "$ref": "#/$defs/id" },
+        "package": { "$ref": "#/$defs/installedPackage", "unevaluatedProperties": false },
+        "intents": { "type": "array", "items": { "$ref": "#/$defs/intent" } },
+        "installedBy": { "description": "An operation. Null when the package came from outside.", "type": ["string", "null"] },
+        "requiredBy": {
+          "description": "Null when the native package manager did not say.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reason", "needs", "requesters"],
+            "properties": {
+              "name": { "type": "string" },
+              "reason": { "$ref": "#/$defs/installReason" },
+              "needs": { "type": "string" },
+              "requesters": { "type": "array", "items": { "$ref": "#/$defs/requester" } }
+            }
+          }
+        },
+        "exports": { "type": "array", "items": { "$ref": "#/$defs/export" } },
+        "reasons": {
+          "description": "Empty when nothing keeps the package. Its removal still takes a plan and an approval.",
+          "type": "array",
+          "items": { "enum": ["requested", "required", "installed-outside", "unknown"] }
+        }
+      }
+    },
+    "retentionPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["retention"],
+      "properties": { "retention": { "$ref": "#/$defs/retention" } }
+    },
+    "releasePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["release"],
+      "properties": {
+        "release": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["applied", "released", "retention"],
+          "properties": {
+            "applied": { "type": "boolean" },
+            "released": { "$ref": "#/$defs/intent" },
+            "retention": {
+              "description": "What still keeps the package. Null when it is not installed any more.",
+              "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/retention" }]
+            }
+          }
+        }
+      }
+    },
+    "exportFields": {
+      "description": "A file of the host that starts one program of one installed package.",
+      "type": "object",
+      "required": [
+        "id", "kind", "name", "scope", "provider", "createdAt", "checkedAt", "state", "reason", "files", "defaults"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["command", "desktop-entry"] },
+        "name": { "type": "string" },
+        "scope": { "enum": ["user"] },
+        "ownerUid": { "type": "integer", "minimum": 0 },
+        "provider": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["environmentId", "generation", "sourceId", "package", "arch", "versionRaw", "executable"],
+          "properties": {
+            "environmentId": { "$ref": "#/$defs/id" },
+            "generation": { "type": ["integer", "null"], "minimum": 0 },
+            "sourceId": { "$ref": "#/$defs/id" },
+            "package": { "type": "string" },
+            "arch": { "type": "string" },
+            "versionRaw": { "type": "string" },
+            "executable": { "type": "string" }
+          }
+        },
+        "createdAt": { "$ref": "#/$defs/time" },
+        "checkedAt": { "$ref": "#/$defs/time" },
+        "state": {
+          "description": "Pending: the name was not free, so there is no file. Disabled: the program was gone when Scud last looked.",
+          "enum": ["active", "pending", "disabled"]
+        },
+        "reason": { "description": "Null while it is active.", "type": ["string", "null"] },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": { "path": { "type": "string" }, "sha256": { "$ref": "#/$defs/sha256" } }
+          }
+        },
+        "defaults": {
+          "description": "The file types that somebody chose this desktop entry for.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mimeType", "replaced"],
+            "properties": { "mimeType": { "type": "string" }, "replaced": { "type": ["string", "null"] } }
+          }
+        }
+      }
+    },
+    "export": { "$ref": "#/$defs/exportFields", "unevaluatedProperties": false },
+    "exportChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effect", "export", "keptFiles"],
+      "properties": {
+        "effect": {
+          "enum": ["proposed", "created", "updated", "unchanged", "pending", "disabled", "retired"]
+        },
+        "export": { "$ref": "#/$defs/export" },
+        "keptFiles": {
+          "description": "Files that somebody changed, so Scud left them.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "exportPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["change"],
+      "properties": { "change": { "$ref": "#/$defs/exportChange" } }
+    },
+    "exportsPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exports"],
+      "properties": {
+        "exports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exportFields",
+            "required": ["findings"],
+            "properties": {
+              "findings": {
+                "description": "What is not as Scud recorded it. Nothing was changed.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["code", "path", "message", "repair"],
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "missing-file", "edited-file", "unreadable-file", "pending", "disabled", "environment-gone",
+                        "other-generation"
+                      ]
+                    },
+                    "path": { "type": ["string", "null"] },
+                    "message": { "type": "string" },
+                    "repair": { "description": "The command that settles it.", "type": "string" }
+                  }
+                }
+              }
+            },
+            "unevaluatedProperties": false
+          }
+        }
+      }
+    },
+    "handlerPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handler"],
+      "properties": {
+        "handler": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mimeType", "current", "proposed", "applied"],
+          "properties": {
+            "mimeType": { "type": "string" },
+            "current": {
+              "description": "Null when nobody chose a program for the type.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["entry", "setIn"],
+                  "properties": { "entry": { "type": "string" }, "setIn": { "type": "string" } }
+                }
+              ]
+            },
+            "proposed": { "type": "string" },
+            "applied": { "type": "boolean" }
+          }
+        }
+      }
     },
     "historyPayload": {
       "type": "object",

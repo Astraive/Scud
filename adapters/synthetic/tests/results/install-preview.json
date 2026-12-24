@@ -112,7 +112,9 @@
       "synchronizes": false,
       "remarks": []
     },
-    "routing": null
+    "routing": null,
+    "requester": "manual",
+    "removal": null
   },
   "diagnostics": []
 }

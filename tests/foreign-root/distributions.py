@@ -202,7 +202,7 @@ def host_only(ubuntu, first, fedora):
         expect(refused["codes"] == ["host-only"] and refused["status"] == "rejected" and work.lab.text(started) == before,
                f"{refused['diagnostics'][0]['message']} The root was not even started.")
     # The name says nothing, but it needs a kernel.
-    expect("host-only" in ubuntu.blocked("install linux-virtual"), "nor as a dependency")
+    expect("host-only" in ubuntu.blocked("install linux-aws"), "nor as a dependency")
     # Fedora calls the library of this utility as it calls drivers.
     for work, name in ((first, "kmod"), (fedora, "kmod"), (fedora, "kmod-devel")):
         expect(not work.plan(f"install {name}")["blockers"], f"{work.name}: the utility {name} can go on")

@@ -1,6 +1,8 @@
 //! `scud env` over a stand-in for the container runtime, which records every call and can fail or
 //! stop at any of them. What Podman really does is tested in `runtimes/oci-podman`.
 
+mod exports;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -13,10 +15,11 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use scud_cli::{Context, End, Foreign, run};
+use exports::world::World;
+use scud_cli::{Context, End, Foreign, Places, run};
 use scud_core::{
-    BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner, RuntimeProblem,
-    RuntimeReport, Share, Status, StorageReport,
+    Backend, BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner,
+    RuntimeProblem, RuntimeReport, Share, Status, StorageReport,
 };
 use scud_runtime::{ApprovedImages, Container, Finished, Program, Runtime, Streams};
 use scud_store::EnvironmentRegistry;
@@ -149,7 +152,15 @@ impl Runtime for StandIn {
     fn start(&self, name: &str, shares: &[Share]) -> Result<(), EnvironmentError> {
         assert_eq!(self.held().shares[name], shares);
         self.call("start", name)?;
-        self.held().containers.get_mut(name).unwrap().1 = "running".to_owned();
+        // It takes a moment, and Podman does not start a container twice.
+        thread::sleep(Duration::from_millis(5));
+        let mut held = self.held();
+        let state = &mut held.containers.get_mut(name).unwrap().1;
+        if state == "running" {
+            let reason = "container state improper".to_owned();
+            return Err(EnvironmentError::Runtime(reason));
+        }
+        *state = "running".to_owned();
         Ok(())
     }
 
@@ -323,6 +334,11 @@ struct Shell {
     runtime: StandIn,
     images: ApprovedImages,
     directory: TempDir,
+    /// The package manager of the roots, for tests that need one.
+    world: Option<World>,
+    /// What the user answers when asked. Without one nobody can be asked.
+    answer: Option<bool>,
+    asked: Mutex<String>,
     uid: u32,
 }
 
@@ -332,6 +348,9 @@ impl Shell {
             runtime: StandIn::default(),
             images: ApprovedImages::from_json(IMAGES).unwrap(),
             directory: tempfile::tempdir().unwrap(),
+            world: None,
+            answer: None,
+            asked: Mutex::default(),
             uid: 1000,
         }
     }
@@ -350,8 +369,17 @@ impl Shell {
 
     /// Runs any command line. The input of the tests is never a terminal unless they say so.
     fn start(&self, words: &[&str], terminal: bool) -> (End, String, String) {
+        let backends: Vec<_> = self
+            .world
+            .iter()
+            .map(|world| world as &dyn Backend)
+            .collect();
+        let ask = |question: &str| {
+            question.clone_into(&mut self.asked.lock().unwrap());
+            self.answer.unwrap()
+        };
         let context = Context {
-            backends: &[],
+            backends: &backends,
             system_settings: &self.path("system.toml"),
             user_settings: None,
             state: None,
@@ -360,8 +388,9 @@ impl Shell {
             now: &|| UNIX_EPOCH + Duration::from_secs(1_798_000_000),
             operations: self.path("operations"),
             actor_uid: 1000,
-            ask: None,
+            ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: None,
+            places: Some(self.places()),
             foreign: Some(Foreign {
                 runtime: &self.runtime,
                 images: &self.images,
@@ -381,6 +410,21 @@ impl Shell {
         let end = run(line.map(Into::into), &context, &mut stdout, &mut stderr).unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (end, text(stdout), text(stderr))
+    }
+
+    fn places(&self) -> Places {
+        let home = |name: &str| self.path("home").join(name);
+        Places {
+            commands: home("bin"),
+            applications: home("applications"),
+            system_applications: vec![home("local/applications"), home("usr/applications")],
+            icons: home("icons"),
+            handlers: home("mimeapps.list"),
+            system_handlers: vec![home("system-mimeapps.list")],
+            search: vec![home("bin"), home("host")],
+            launcher: home("scud"),
+            records: home("exports"),
+        }
     }
 
     /// Runs a program that is refused, and returns the code of the only diagnostic.
@@ -1273,6 +1317,25 @@ fn a_root_is_free_only_after_its_last_job() {
     });
     assert_eq!(state(), "exited");
     assert_eq!(shell.json("remove dev --yes")["status"], "success");
+}
+
+/// Every one of them finds the root idle, and only one may start it.
+#[test]
+fn users_of_an_idle_root_who_come_at_once_all_get_it() {
+    let shell = Shell::new();
+    shell.create("dev");
+    let root = shell.root("dev");
+    for _ in 0..10 {
+        thread::scope(|scope| {
+            let jobs = [(); 5]
+                .map(|()| scope.spawn(|| shell.start(&["exec", "dev", "--", "true"], false)));
+            for job in jobs {
+                let (end, _, stderr) = job.join().unwrap();
+                assert_eq!((end, stderr.as_str()), (End::Program(0), ""));
+            }
+        });
+        assert_eq!(shell.runtime.held().containers[&root].1, "exited");
+    }
 }
 
 #[test]

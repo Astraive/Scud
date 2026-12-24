@@ -8,10 +8,10 @@ use std::{
 use scud_catalog::{Catalog, Looked};
 use scud_core::{
     CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
-    EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness,
+    EffectiveSettings, Envelope, EnvironmentId, EnvironmentRecord, Error, Freshness, HostComponent,
     InstalledInstance, InstalledPackage, MissingEnvironment, Operation, PackageCandidate,
     PackageDetail, PackageIndex, PackageSelector, Payload, PendingPlan, Placement, Relation,
-    Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
+    Requester, Router, Routing, SourceFailure, SourceId, SourceReport, TargetIdentity, Trust,
     VersionConstraint, cpu,
 };
 
@@ -70,7 +70,7 @@ impl<T> Hit<T> {
     fn is_shown(&self) -> bool {
         matches!(
             self.unfit,
-            None | Some(Decision::StaleMetadata | Decision::WrongArchitecture)
+            None | Some(Decision::StaleMetadata | Decision::WrongArchitecture | Decision::HostOnly)
         )
     }
 }
@@ -283,6 +283,7 @@ fn absent(
 /// package manager comes first, and a configured source is only used if it alone is left.
 pub fn install(
     selector: &PackageSelector,
+    requester: &Requester,
     options: &ChangeOptions,
     settings: &EffectiveSettings,
     json: bool,
@@ -296,6 +297,7 @@ pub fn install(
         let request = change::Request {
             change: ChangeRequest::Install,
             package: Some(selector),
+            requester: Some(requester),
             chosen: None,
         };
         change::run(&request, options, json, &router, context, progress)
@@ -387,6 +389,7 @@ pub fn install(
     if !hit.placement.environments.is_empty() {
         return in_environment(
             &hit,
+            requester,
             routing,
             &answers.warnings,
             options,
@@ -435,6 +438,7 @@ pub fn install(
 #[expect(clippy::too_many_arguments, reason = "the parts of one command")]
 fn in_environment(
     hit: &Hit<PackageDetail>,
+    requester: &Requester,
     routing: Box<Routing>,
     warnings: &[Cause],
     options: &ChangeOptions,
@@ -476,6 +480,7 @@ fn in_environment(
     let request = change::Request {
         change: ChangeRequest::Install,
         package: Some(&selector),
+        requester: Some(requester),
         chosen: Some(change::Chosen {
             name: name_of(hit),
             sha256: hit.placement.artifact_sha256.clone(),
@@ -670,11 +675,15 @@ impl Scope<'_> {
                 operation,
                 &mut installed,
             );
+            // It would have to go into an environment.
+            let is_host_only = !is_native && HostComponent::of(&candidate(&record).name).is_some();
             let wrong_cpu = placement.cpu_fits == Some(false);
             answers.found.push(Hit {
                 record,
                 is_native,
-                unfit: unfit.or_else(|| wrong_cpu.then_some(Decision::WrongArchitecture)),
+                unfit: unfit
+                    .or_else(|| wrong_cpu.then_some(Decision::WrongArchitecture))
+                    .or_else(|| is_host_only.then_some(Decision::HostOnly)),
                 placement,
             });
         }

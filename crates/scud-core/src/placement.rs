@@ -28,7 +28,7 @@ impl fmt::Display for HostComponent {
     }
 }
 
-/// The names in Arch, Debian, Fedora, Kali and Ubuntu, where `*` stands for any characters. Kernel
+/// The names in Arch, Debian, Fedora, Kali, openSUSE and Ubuntu, where `*` stands for any characters. Kernel
 /// headers are not among them: they are files for a compiler.
 const NAMES: [(HostComponent, &[&str]); 4] = [
     (
@@ -43,9 +43,13 @@ const NAMES: [(HostComponent, &[&str]); 4] = [
             "linux-modules-*",
             "linux-generic",
             "linux-generic-*",
+            "linux-virtual*",
+            "linux-lowlatency*",
             "kernel",
             "kernel-core",
+            "kernel-default*",
             "kernel-modules*",
+            "kernel-preempt*",
             "kernel-rt*",
             "kernel-uki-*",
         ],
@@ -58,6 +62,7 @@ const NAMES: [(HostComponent, &[&str]); 4] = [
             "akmods",
             "akmod-*",
             "kmod-*",
+            "*-kmp-*",
             "nvidia-driver*",
             "nvidia-kernel-*",
             "xserver-xorg-video-*",
@@ -69,11 +74,13 @@ const NAMES: [(HostComponent, &[&str]); 4] = [
         &[
             "linux-firmware*",
             "firmware-*",
+            "kernel-firmware*",
             "intel-microcode",
             "amd64-microcode",
             "microcode_ctl",
             "intel-ucode",
             "amd-ucode*",
+            "ucode-*",
         ],
     ),
     (
@@ -105,12 +112,15 @@ impl HostComponent {
         if LIBRARIES.contains(&package) {
             return None;
         }
-        let fits = |pattern: &&str| match pattern.split_once('*') {
-            Some((start, end)) => {
+        let fits = |pattern: &&str| match pattern.split('*').collect::<Vec<_>>()[..] {
+            [name] => package == name,
+            [start, end] => {
                 let rest = package.strip_prefix(start);
                 rest.is_some_and(|rest| rest.ends_with(end))
             }
-            None => package == *pattern,
+            // Between two stars, as in `*-kmp-*`.
+            [_, middle, ..] => package.contains(middle),
+            [] => false,
         };
         let mut names = NAMES.iter();
         let (component, _) = names.find(|(_, names)| names.iter().any(fits))?;
@@ -146,6 +156,10 @@ mod tests {
             ("v4l2loopback-dkms", HostComponent::Driver),
             ("akmod-nvidia", HostComponent::Driver),
             ("kmod-nvidia", HostComponent::Driver),
+            ("nvidia-gfxG06-kmp-default", HostComponent::Driver),
+            ("kernel-default", HostComponent::Kernel),
+            ("linux-virtual-hwe-24.04", HostComponent::Kernel),
+            ("kernel-firmware-iwlwifi", HostComponent::Firmware),
             ("microcode_ctl", HostComponent::Firmware),
             ("grub-efi-amd64", HostComponent::Boot),
             ("initramfs-tools-core", HostComponent::Boot),
