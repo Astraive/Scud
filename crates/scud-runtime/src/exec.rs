@@ -37,8 +37,10 @@ const LAST: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(100);
 
 /// The first word is looked up in the root as the runtime does it, before anything is started.
-/// The second one says which directory this has to be, if that matters.
-const FIND: &str = r#"test -z "$2" || test "$(stat --format %d:%i .)" = "$2" || exit 3
+/// The others are the directory that it starts in and which one that has to be, if there is one.
+const FIND: &str = r#"if test -n "$2"; then
+    cd "$2" 2> /dev/null && test "$(stat --format %d:%i .)" = "$3" || exit 3
+fi
 case $1 in
     */*) test -f "$1" && test -x "$1" && exit ;;
     ?*)
@@ -94,16 +96,16 @@ impl Environments<'_> {
                 let now = fs::metadata(own).map_err(failed)?;
                 (inside.as_str(), format!("{}:{}", now.dev(), now.ino()))
             }
-            None => (HOME, String::new()),
+            None => ("", String::new()),
         };
+        // It starts in a directory that every root has, because the runtime refuses any other.
         let find = Program {
-            directory,
-            ..Program::new(["/usr/bin/sh", "-c", FIND, "sh", name, &identity])
+            directory: HOME,
+            ..Program::new(["/usr/bin/sh", "-c", FIND, "sh", name, directory, &identity])
         };
         match (self.runtime.execute(root, &find)?.code, &own) {
             (0, _) => {}
-            // The runtime cannot start anything in a directory that is not there.
-            (REPLACED | 126.., Some((own, _))) => {
+            (REPLACED, Some((own, _))) => {
                 let own = own.display().to_string();
                 return Err(EnvironmentError::DirectoryReplaced(own));
             }
@@ -116,7 +118,7 @@ impl Environments<'_> {
         }
         let program = Program {
             arguments: job.arguments.iter().map(String::as_str).collect(),
-            directory,
+            directory: own.as_ref().map_or(HOME, |(_, inside)| inside),
             variables,
         };
         let mut processes = Processes {
