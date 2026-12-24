@@ -17,6 +17,16 @@ Rehearsals: A [cli-51063157788-1](https://github.com/Astraive/Scud/actions/runs/
 
 This replaces the two-column `pacman -Q` capture of the [target sheet](../../docs/decisions/scud-lab-001.md) for harness runs, because that one cannot show a changed architecture or install reason. Repeat the offline checks with `python3 -B -m unittest discover -s tests/proof -v` (class `NativeInventory`).
 
+## 2026-12-24 UTC: a second baseline
+
+The graphical run has a baseline with more packages, and calibrates the comparison on its own capture before it uses it. The issue stays open for the same reason.
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| The capture in the guest's machine with its rows reordered (VM) | Ordering alone yields an empty delta. | Empty delta. |
+| One version changed in a copy of it (VM) | The version change names its package and stops attribution. | `native inventory changed, attribution stopped: zlib (x86_64)` with both versions. |
+| Prepare that host again from the same inputs (VM) | The same inventory. | [Both runs](m0-display-rehearsals.json): `5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248`. The host below it had the pinned inventory of the CLI run. |
+
 ## Review record
 
 | Field | Value |
