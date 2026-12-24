@@ -18,9 +18,13 @@ use crate::{
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
-/// Prints the versions and the digest of the whole effective configuration.
-const AUTHORITY: &str = r"rpm --query --queryformat '%{EVR}\n' dnf5 rpm &&
-    { dnf5 --dump-main-config; dnf5 '--dump-repo-config=*'; } | sha256sum | cut -d ' ' -f 1";
+/// Prints the versions, the digest of the effective options of DNF and that of its repositories.
+/// A part that DNF did not print completely must not look like a changed configuration.
+const AUTHORITY: &str = r#"dump() {
+    text=$(dnf5 "$1") || { echo "dnf5 $1 ended with $?" >&2; exit 1; }
+    printf '%s\n' "$text" | sha256sum | cut -d ' ' -f 1
+}
+rpm --query --queryformat '%{EVR}\n' dnf5 rpm && dump --dump-main-config && dump '--dump-repo-config=*'"#;
 
 /// Checks package files with the keys of one keyring and nothing else, whatever RPM trusts
 /// otherwise. Prints for each file, on lines of their own, what RPM says and how it ended.
@@ -108,7 +112,7 @@ impl DnfBackend<'_> {
         let ids: Vec<_> = used.iter().flat_map(|one| one.suites.clone()).collect();
         let indexes = root.indexes(&ids, progress)?;
         let text = root.script(AUTHORITY, &[], progress)?;
-        let [dnf, rpm, configuration] = text.lines().collect::<Vec<_>>()[..] else {
+        let [dnf, rpm, options, repositories] = text.lines().collect::<Vec<_>>()[..] else {
             return Err(malformed());
         };
         let lists = indexes.iter();
@@ -117,7 +121,8 @@ impl DnfBackend<'_> {
                 authority: [
                     ("dnf", dnf),
                     ("rpm", rpm),
-                    ("configuration", configuration),
+                    ("options", options),
+                    ("repositories", repositories),
                     ("root", &root.record.root),
                 ]
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
@@ -544,7 +549,44 @@ fn completion(done: &Finished, printed: &str) -> Completion {
 
 #[cfg(test)]
 mod tests {
+    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+
     use super::*;
+
+    #[test]
+    fn a_configuration_that_was_not_printed_is_no_other_one() {
+        let programs = tempfile::tempdir().unwrap();
+        let program = |name: &str, script: &str| {
+            let path = programs.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let run = || {
+            let path = env::var("PATH").unwrap();
+            let done = Command::new("/bin/sh")
+                .args(["-c", AUTHORITY])
+                .env("PATH", format!("{}:{path}", programs.path().display()))
+                .output()
+                .unwrap();
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            (done.status.code(), text(done.stdout), text(done.stderr))
+        };
+        program("rpm", "printf '5.2-1\\n4.20-1\\n'");
+        program("dnf5", "echo \"$1\"");
+        let (code, text, _) = run();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!((code, lines.len()), (Some(0), 4), "{text}");
+        assert_ne!(lines[2], lines[3]);
+        for broken in ["--dump-main-config", "--dump-repo-config=*"] {
+            program(
+                "dnf5",
+                &format!("echo half; test \"$1\" != '{broken}' || {{ echo no lock >&2; exit 3; }}"),
+            );
+            let (code, _, errors) = run();
+            assert_eq!(code, Some(1), "{broken}");
+            assert_eq!(errors, format!("no lock\ndnf5 {broken} ended with 3\n"));
+        }
+    }
 
     #[test]
     fn a_digest_alone_is_no_signature() {
