@@ -18,6 +18,8 @@ Two runs of one pinned pair have the same `targetId`, because they test the same
 
 The container and the run directory carry the run ID in their names. The launcher keeps the readable name `ubuntu-jq`; its text names the container. The record lists the full container, image and volume IDs before teardown.
 
+The graphical run has the same fields. Its `targetId` is the SHA-256 of [display.json](../../tests/display/display.json), which names the pair, and `baseTargetId` repeats that one. `baseResetSha256` is the sealed disk below its own.
+
 ## Discharge rule
 
 A teardown receipt repeats the whole identity and a verdict. It settles a run only if **every** identity field is present and equal and the verdict is `complete`. A shared nickname, or a copied run ID, is not enough. A run without its own receipt keeps its cleanup open.
