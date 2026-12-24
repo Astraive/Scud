@@ -1,4 +1,5 @@
 """One package from two authorities, from the search to its removal, and what each authority has at every step."""
+import hashlib
 import json
 import shlex
 
@@ -62,6 +63,14 @@ def changed(before, after):
     return {" ".join(key) for key in before if before[key] != after[key]}
 
 
+def show(moment, state):
+    """One digest for the packages and one for the repositories of each authority."""
+    print(f"     {moment}:")
+    for key, text in state.items():
+        digest = hashlib.sha256("\n".join(text).encode()).hexdigest()
+        print(f"       {' '.join(key)}: {len(text)} lines, {digest}")
+
+
 def lines(before, after, name):
     key = (name, "packages")
     return set(after[key]) - set(before[key]), set(before[key]) - set(after[key])
@@ -95,9 +104,9 @@ def refresh(host):
     before = host.now()
     expect(host.scud("sources refresh --env play")["status"] == "success", "the root fetches its lists")
     after = host.now()
+    show("before the root fetched its lists", before)
+    show("after that", after)
     print(f"     changed: {changed(before, after)}")
-    for key, state in after.items():
-        print(f"     {' '.join(key)}: {len(state)}")
     expect(changed(before, after) == {"play repositories"}, "only the repositories of that root changed, and no package")
     # The control: the comparison has to notice a source of the host, although no package changed.
     source = "/etc/pacman.d/scud-control" if host.native else "/etc/apt/sources.list.d/scud-control.list"
@@ -155,6 +164,7 @@ def first(host, routing):
     own = host.run("command -v jq && jq --version")
     expect(own[0] == 0, f"the host has its own jq: {' '.join(own[1].split())}")
     files_before, before = host.unmanaged(), host.now()
+    show("before the installation", before)
     rows = [one for one in host.scud("search jq")["payload"]["candidates"] if one["name"] == "jq"]
     for one in rows:
         print(f"     {one['sourceId']}:{one['repository']}/{one['name']} {one['versionRaw']} {one['arch']}")
@@ -176,6 +186,7 @@ def first(host, routing):
     for event in receipt["events"]:
         print(f"       {event['ordinal']}. {event['state']} at {event['at']}, by {event['authority']}")
     during = host.now()
+    show("with the package", during)
     again = host.scud(line)
     expect(again["status"] == "unchanged" and again["payload"]["receipt"] == receipt and host.now() == during,
            "the same request again has the recorded answer and changes nothing")
@@ -216,6 +227,7 @@ def first(host, routing):
     for name in sorted(new, key=lambda name: name != "libjq1"):
         host.change(f"remove {name} --env play")
     after = host.now()
+    show("after the removal", after)
     expect(changed(before, after) == set(), "after its dependencies everything is as before, in every authority")
     different = files_before ^ host.unmanaged()
     print(f"     {len(files_before)} files, different: {sorted(different)}")
