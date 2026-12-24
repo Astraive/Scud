@@ -43,7 +43,10 @@ The differences are the ones that were asked for: the lists that `play` fetched,
 | LAUNCH-003 | A program starts where its caller is, if that is shared. | From `~/scud-code` and `~/scud-code/src` it started in `/projects/scud-code` and `/projects/scud-code/src`, and `code-jq .name data.json` read the file there. From the home, `/etc`, another directory and a link in the project that leads to it, it started in `/home`, and jq ended with 2 because there was no `data.json`. The mounts and the access of the root stayed the same. |
 | TXN-001, JOURNAL-001 | One request, one operation in each root. | `play` had the operation with five states, from `planned` to `finalized`. The same request again gave the same record, and dpkg did not change. In `work` it was an operation of its own, and after a rebuild of `work` it was `request-already-used`. |
 | TXN-001 | A lost end is not made up. | Scud was killed while dpkg worked. The same request was `operation-unresolved`. After `scud reconcile` the states were `planned`, `verified`, `reconciled` and `finalized`, and the same request got that record. |
+| TXN-001 | Repeating a command never applies it twice, whatever Scud would choose by now. | For `install ubuntu-updates:python3 --plan … --request later`, without `--env`, Scud and the root were killed while dpkg worked. The same command was `operation-unresolved`, and after `scud reconcile` it was `needs-repair`, from the same record, with and without `--env`. No root was made. The same package **without** the request was `environment-required`, and named `ubuntu-24.04` with its reason. Fixture: also after an operation that ended as `needs-repair`, after the source had a newer version, and with `--new-env`. |
+| JOURNAL-001 | An interruption after the change loses nothing. | Fixture: Scud ended after the packages had changed and before its other records had. The operation was unresolved, and `scud reconcile` added the requester and the new version of the export. |
 | JOURNAL-001 | An event of something else is no history. | Fixture: another generation, environment, request, operation or plan in one event, a gap, a wrong order, a state twice and a missing end each made the record invalid, and no change was started. A record of the first format stayed without a history. |
+| LAUNCH-003 | A program does not start in another directory than its caller's. | The project was renamed and made again while the root ran. From the new one, and from a directory that only the new one has, the answer was `directory-replaced` and 125. With the old one back it went on. |
 
 ## Review record
 
@@ -59,6 +62,18 @@ The differences are the ones that were asked for: the lists that `play` fetched,
 | Provider | `ubuntu:jq` 1.7.1-3ubuntu0.24.04.4, amd64, `/usr/bin/jq` of `play` |
 | Command in the project | `code-jq`, `exp-a5d51b510e106906fae4b51ee760caa4`, of `work` in generation 2; exit code 0 in the project and 2 outside |
 
+## Checks after the review
+
+The rows about a repeated command, an interruption after the change and a replaced project were added after the first review. They ran at `307850f2`: [the runner](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143477) and [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143923).
+
+These jobs of this branch were red for a reason that was not in the change under test:
+
+| Job | What failed | What is known |
+| --- | --- | --- |
+| Fedora: [1](https://github.com/Astraive/Scud/actions/runs/51461477846/job/159027653614), [2](https://github.com/Astraive/Scud/actions/runs/51474878425/job/159073084268) | An approved installation was refused before anything changed, in the second job with `stale-plan`. The first log does not have the code. | **The cause is not proven.** The script behind the digest of DNF's configuration hid it when `dnf5` could not print that configuration, and an incomplete text has another digest. That is the likely cause. It is an error with DNF's own message now, and DNF's options and its repositories have a digest each. |
+| [Scud in an Arch virtual machine](https://github.com/Astraive/Scud/actions/runs/51489838472/job/159122801139), first attempt | After the power cut, the installation was `verification-failed`. The second attempt was green. | Very likely a file in pacman's cache without all of its contents; the log does not have pacman's own message. Scud lets pacman delete such a file, and now also download it once more. [The Arch root](https://github.com/Astraive/Scud/actions/runs/51507341422/job/159180143451) checks that with an empty file and with a part of one. |
+| [Scud against pacman](https://github.com/Astraive/Scud/actions/runs/51474878463/job/159072936977) | The package lists could not be fetched. | The archive of Arch did not answer in ten seconds. |
+
 ## Cleanup
 
 The test took its own changes of the host back, and its packages and repositories were what they were. The environments, their volumes, the test files and Scud's records were removed.
@@ -67,5 +82,4 @@ The test took its own changes of the host back, and its packages and repositorie
 
 - A physical computer, a desktop session, and a power failure during a change. Killing Scud leaves the page cache of the machine alone.
 - A root without these repositories that somebody made without Scud. Scud knows only its own.
-- An operation that ended with `repair-required` on a real root in this run is only covered by the [checks of APT's failures](scud-root-005.md) and the fixtures.
 - This shows that each package manager keeps its own records and providers. **It is no statement about security**: programs of an environment run on the host's kernel, as the user.
