@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{StoreError, store::replace};
 
-const FORMAT: u32 = 1;
+/// The first format had no events. A record of that time keeps it, also when its outcome is added.
+const WITHOUT_EVENTS: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// The operations that changed one machine, or tried to. Each has one JSON file, which exists
 /// before the native package manager is started and is only ever replaced as a whole.
@@ -75,6 +77,11 @@ impl Journal {
         paths.iter().map(|path| self.read(path)).collect()
     }
 
+    /// Whether anybody ever changed something here through Scud, or is about to.
+    pub fn exists(&self) -> bool {
+        self.directory.exists()
+    }
+
     /// Waits until the deadline for another process that changes the machine through Scud.
     pub fn lock(&self, deadline: Instant) -> Result<JournalWriter<'_>, StoreError> {
         // Everybody may see what changed the system, as in the native log.
@@ -129,10 +136,27 @@ impl Journal {
             });
         }
         let document: Document = serde_json::from_slice(&contents).map_err(invalid)?;
-        Ok(Entry {
+        let entry = Entry {
             receipt: document.receipt,
             baseline: document.baseline,
-        })
+        };
+        let id = path.file_stem().and_then(|name| name.to_str());
+        let has_events = !entry.receipt.events.is_empty();
+        let problem = if entry.receipt.operation_id.as_deref() != id {
+            Some("it is the record of another operation".to_owned())
+        } else if has_events != (format > WITHOUT_EVENTS) {
+            Some("its history is missing or does not belong to its format".to_owned())
+        } else {
+            let checked = entry.receipt.check_history();
+            checked.err().map(|error| error.to_string())
+        };
+        match problem {
+            Some(reason) => Err(StoreError::Invalid {
+                path: path.to_owned(),
+                reason,
+            }),
+            None => Ok(entry),
+        }
     }
 }
 
@@ -147,11 +171,27 @@ impl JournalWriter<'_> {
     }
 
     /// Stores the entry and reads it back from the file, so that whoever continues has a record
-    /// that a later process can read too.
+    /// that a later process can read too. What was recorded before cannot be taken back.
     pub fn write(&self, id: &str, entry: &Entry) -> Result<(), StoreError> {
         let path = self.journal.path(id);
+        let refused = |reason: String| StoreError::Invalid {
+            path: path.clone(),
+            reason,
+        };
+        let checked = entry.receipt.check_history();
+        checked.map_err(|error| refused(error.to_string()))?;
+        if path.exists() {
+            let known = self.journal.read(&path)?;
+            if !entry.receipt.events.starts_with(&known.receipt.events) {
+                let reason = "the new record does not go on from the events in it";
+                return Err(refused(reason.to_owned()));
+            }
+        }
         let document = Document {
-            format: FORMAT,
+            format: match entry.receipt.events.is_empty() {
+                true => WITHOUT_EVENTS,
+                false => FORMAT,
+            },
             written_by: self.journal.written_by.clone(),
             receipt: entry.receipt.clone(),
             baseline: entry.baseline.clone(),

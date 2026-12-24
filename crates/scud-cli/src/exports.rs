@@ -676,6 +676,7 @@ pub fn launch(
                 .terminal_type
                 .clone()
                 .filter(|_| streams == Streams::Terminal),
+            directory: foreign.directory.clone(),
         };
         let environments = Environments {
             registry: &registry,

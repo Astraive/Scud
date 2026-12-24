@@ -28,7 +28,7 @@ fn jq() -> Offer {
 
 impl Shell {
     /// Two environments of one distribution, and packages for both.
-    fn with_world() -> Self {
+    pub fn with_world() -> Self {
         let mut shell = Self::new();
         let owner = Owner::User { uid: 1000 };
         let registry = EnvironmentRegistry::new(shell.path("user"), owner, "test");
@@ -42,12 +42,12 @@ impl Shell {
         shell
     }
 
-    fn world(&self) -> &World {
+    pub fn world(&self) -> &World {
         self.world.as_ref().unwrap()
     }
 
     /// Runs any command with `--json`.
-    fn ask(&self, line: &str) -> Value {
+    pub fn ask(&self, line: &str) -> Value {
         let words: Vec<_> = line.split_whitespace().chain(["--json"]).collect();
         let (end, stdout, _) = self.start(&words, false);
         let result = self.check(&stdout);
@@ -57,13 +57,13 @@ impl Shell {
         result
     }
 
-    fn text(&self, line: &str) -> String {
+    pub fn text(&self, line: &str) -> String {
         let words: Vec<_> = line.split_whitespace().collect();
         self.start(&words, false).1
     }
 
     /// Previews a change and tells Scud to do exactly that.
-    fn decide(&self, line: &str) -> Value {
+    pub fn decide(&self, line: &str) -> Value {
         let shown = self.ask(&format!("{line} --dry-run"));
         let payload = &shown["payload"];
         let plan = [&payload["plan"]["id"], &payload["receipt"]["plan"]["id"]];
@@ -72,13 +72,13 @@ impl Shell {
         self.ask(&format!("{line} --plan {plan}"))
     }
 
-    fn change(&self, line: &str) -> Value {
+    pub fn change(&self, line: &str) -> Value {
         let done = self.decide(line);
         assert_eq!(done["status"], "success", "{line}: {done:#}");
         done
     }
 
-    fn environment(&self, name: &str) -> String {
+    pub fn environment(&self, name: &str) -> String {
         let found = self.json(&format!("inspect {name}"));
         found["target"]["environmentId"]
             .as_str()
@@ -86,7 +86,7 @@ impl Shell {
             .to_owned()
     }
 
-    fn installed(&self, name: &str) -> Vec<String> {
+    pub fn installed(&self, name: &str) -> Vec<String> {
         let listed = self.ask(&format!("list --env {name}"));
         let packages = listed["payload"]["packages"].as_array().unwrap().iter();
         packages

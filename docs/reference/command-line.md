@@ -98,11 +98,11 @@ The keyring is a binary OpenPGP keyring. An `rpm` source has one repository, and
 
 `scud install <name>` takes the native package if there is one, and the plan lists the other candidates with the reason for each. `ubuntu-24.04:jq` means exactly that source, and never falls back to another. If nothing native has the name, one source that fits is chosen, and two are a question.
 
-A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`. The environment prefers the corrections of its release. If a chosen package needs exactly an older library, the plan is blocked with `unsatisfied-dependency`: configure the suite with the corrections, such as `noble-updates`, as a source of its own and choose from that.
+A chosen package goes into the [environment](#environments-of-other-distributions) of its release and CPU, and the environment's own package manager plans and installs it. The plan has the same version, and Scud compares the file's SHA-256 with the one that the source lists. With several such environments, name one with `--env`. One that needs repair is never taken. One that can reach your directories, or that trusts other keys than the source, is only taken if you name it. The result lists every environment with the reasons against it. If the environment cannot be used or does not have that version, nothing is installed anywhere: fetch its lists with `scud sources refresh --env <environment>`. The environment prefers the corrections of its release. If a chosen package needs exactly an older library, the plan is blocked with `unsatisfied-dependency`: configure the suite with the corrections, such as `noble-updates`, as a source of its own and choose from that.
 
 A package that changes the kernel, drivers, firmware or the boot loader is no candidate for an environment, because every root uses those of the host. Scud knows the [names](../../crates/scud-core/src/placement.rs) that the distributions give to such packages, and refuses them before it starts or solves anything.
 
-Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest.
+Without such an environment the answer is an incomplete preview with `environment-required`: which environment is missing, and the size of this package alone. It has no plan ID, because no package manager has worked out the rest. If Scud has an approved image for it, the answer also has a proposal: the name, the image and its size, and what the environment could reach. On a terminal Scud asks. Otherwise `--new-env <ID>` makes exactly that environment, fetches its package lists and shows the plan of the package, which needs its own approval. Accepting it twice makes one environment. [How this is decided](../decisions/scud-cat-001.md#a-new-environment).
 
 The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scud/sources` (`~/.local/share` by default).
 
@@ -118,6 +118,8 @@ The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scu
 | Otherwise, without a terminal or without root | The plan and its ID, and a failure: `not-approved` or `permission-denied`. A script does not go on as if the change was made. |
 
 There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
+
+With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. It does not matter what Scud would choose by now: the record has the command as it was typed, and the answer is the one of the first time, also when that needs repair or when nobody knows how it ended. The ID counts for exactly this command, and only as long as the environment has the same root. Naming another environment with `--env` asks for another operation there.
 
 - **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
@@ -145,6 +147,8 @@ Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its 
 | `not-applied` | Nothing changed. |
 | `needs-repair` | Something else than the plan was found, a script, a hook or another step failed, or nothing shows that all of them have finished. |
 | none | Nobody has looked yet, for example after a power failure. No other change starts before `scud reconcile`. |
+
+`scud history <operation>` also shows the states that it went through, with the time and who answers for each: `planned`, `verified`, `applied`, `reconciled`, and `finalized` or `repair-required`. [What they mean](../decisions/scud-txn-001.md) has its own page.
 
 pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.
 
@@ -198,7 +202,7 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 
 ### Programs in an environment
 
-`scud exec work -- jq .name` runs `jq` in the environment `work`. The program gets its arguments exactly as they are, runs as root of the environment, which is you outside, and starts in `/home`. It gets none of your environment variables. If the root does not run, it is started, and stopped again when nobody needs it any more. [How that is decided](../decisions/scud-root-004.md).
+`scud exec work -- jq .name` runs `jq` in the environment `work`. The program gets its arguments exactly as they are, runs as root of the environment, which is you outside, and starts in `/home`, or in the same place as you if you are in a [directory that you share](#what-an-environment-can-reach). If that directory was replaced since the root was started, the program does not start, with `directory-replaced`. It gets none of your environment variables. If the root does not run, it is started, and stopped again when nobody needs it any more. [How that is decided](../decisions/scud-root-004.md).
 
 - Standard input, output and errors are the program's own. Scud writes nothing into them.
 - The exit code is the program's own. If Scud could not start it, the code is 127 when there is no such program and 125 for every other reason, and the message names the reason. With `--json`, that message is a result on standard output. After the program has started there is none.
@@ -238,11 +242,11 @@ A package manager knows only whether somebody asked for a package. Scud also kee
 
 - **Which program.** The package has to be installed. Exports are supported for environments with APT, and not for Fedora yet. If it has several commands, the one with its own name is meant, or name one with `--entry`. A package without a command is `no-entry-point`. `--dry-run` shows the result and writes nothing.
 - **Names.** The name says where the program is from. `--as <name>` gives another one, and one name has one program: a second request for it is refused. A file that Scud did not write is never replaced. A name that hides a command which your shell finds now needs `--override`. This holds for that user only, and `scud unexport` brings the other command back. The ID of a desktop entry in one of the directories of `XDG_DATA_DIRS` is always refused, because the new entry would replace that program in the menu and for its file types.
-- **Starting.** The file calls `scud launch` with its ID and all arguments as they are, and [the rules for programs](#programs-in-an-environment) hold, with a terminal if you have one. The program starts in `/home` of the environment and sees no file of the host but those in a [directory that you share](#what-an-environment-can-reach). Scud looks up the record each time. If the environment, the package or the program is gone, or the environment needs repair, nothing starts, the message says why, and the exit code is 125. Another program of the same name is never taken instead.
+- **Starting.** The file calls `scud launch` with its ID and all arguments as they are, and [the rules for programs](#programs-in-an-environment) hold, with a terminal if you have one. The program starts in `/home` of the environment, or in the same place as you if you are in a [directory that you share](#what-an-environment-can-reach), and sees no other file of the host. So `jq-ubuntu-24.04 . data.json` works there, and a complete path of the host does not. Scud looks up the record each time. If the environment, the package or the program is gone, or the environment needs repair, nothing starts, the message says why, and the exit code is 125. Another program of the same name is never taken instead.
 - **After changes.** An update or a rebuild keeps the export as long as the package has that program. `scud remove` and `scud env remove` retire the exports they affect. A failed removal keeps them.
 - **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed, or replaced with a link or a directory, stays as it is, here and when its export is retired. The result then names it.
 - **Together with an installation.** `scud install <package> --export` (and `--as <name>`) exports afterwards. If the name is not free, the package stays, the export waits as `pending` and the result is `partial`. `scud export <package> --as <other name>` finishes it without another installation.
-- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but the program finds only files that are in a shared directory, and there under another path.
+- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but under a path of the host, which the program does not have.
 - **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since. An entry that is gone never comes back as a default. If `mimeapps.list` is a link, the file behind it is changed.
 
 The files belong to you: `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_DATA_HOME/icons/hicolor`. The record is `$XDG_DATA_HOME/scud/exports`.
@@ -298,7 +302,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `version-incomparable` | A version without a source, over several package systems. |
 | `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
 | `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
-| `environment-required` | The package needs an environment of its distribution, and there is none. |
+| `environment-required` | The package needs an environment of its distribution, and none fits. The message has the reasons against each that there is. |
 | `application-no-package` | The name is an application. The message names its packages. |
 | `target-not-configured` | No such environment. |
 | `target-ambiguous` | More than one environment fits. |
@@ -315,9 +319,10 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `environment-busy` | Another Scud command works on the environment. |
 | `environment-record-unusable` | The record of environments cannot be read or written. |
 | `storage-already-owned` | The record gives one storage item to two environments. |
-| `request-already-used` | The request ID was used for something else, or that request failed. |
+| `request-already-used` | The request ID was used for something else or for an older generation of the environment, or that request failed. |
 | `image-not-approved` | There is no approved image for this distribution, release and architecture. |
 | `share-refused` | A share cannot be given as it was asked for. The message has every reason. Nothing was created. |
+| `directory-replaced` | The directory that you are in was replaced while the environment's root runs, which still has the old one. Nothing was started. |
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
@@ -340,6 +345,8 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
 | `stale-plan` | The approved plan is not the current one. The message names what changed, and the payload has the current plan. |
+| `environment-unfit` | The named environment is the wrong place for the package, or needs repair. The message has every reason. |
+| `stale-proposal` | This is not the environment that Scud would make now. Look at the proposal again. |
 | `host-only` | The package is a kernel, a driver, firmware or a part of the boot process. Those belong to the host. |
 | `plan-blocked` | Something in the plan has to be settled first. |
 | `not-approved` | The answer was no, or nobody could be asked. |

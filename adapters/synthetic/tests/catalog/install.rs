@@ -330,12 +330,22 @@ fn a_native_package_manager_without_an_answer_is_no_reason_to_go_elsewhere() {
 
 /// The planning fixture beside Ubuntu roots that can install jq from the file with this digest.
 fn with_guests(key: &Key, guests: &[&str], sha256: &Digest) -> Shell {
+    with_changed_guests(key, guests, sha256, |_, _| {})
+}
+
+/// The same with a `change` of each root by its name.
+fn with_changed_guests(
+    key: &Key,
+    guests: &[&str],
+    sha256: &Digest,
+    change: impl Fn(&str, &mut Value),
+) -> Shell {
     let mut fixture: Value = serde_json::from_str(include_str!("../fixtures/change.json")).unwrap();
     let version = "1.7.1-3build1";
     let jq = json!({ "name": "jq", "versionRaw": version, "arch": "amd64", "reason": "explicit" });
     let mut guest = fixture["environments"][0].clone();
     let more = json!({
-        "name": "Lab", "scope": "user", "ownerUid": 1000, "sources": ["ubuntu"],
+        "name": "Lab", "scope": "user", "ownerUid": 0, "sources": ["ubuntu"],
         "userland": {
             "distribution": "ubuntu", "release": "24.04", "arch": "amd64",
             "repositories": [{
@@ -367,8 +377,10 @@ fn with_guests(key: &Key, guests: &[&str], sha256: &Digest) -> Shell {
     }]);
     for id in guests {
         guest["environmentId"] = json!(id);
+        let mut guest = guest.clone();
+        change(id, &mut guest);
         let environments = fixture["environments"].as_array_mut().unwrap();
-        environments.push(guest.clone());
+        environments.push(guest);
     }
     Shell {
         backend: SyntheticBackend::from_json(&fixture.to_string()).unwrap(),
@@ -627,5 +639,89 @@ fn a_plain_and_a_qualified_name_leave_their_own_trace() {
     shell.configure(&[]);
     let unknown = shell.json("install ubuntu-24.04:jq --dry-run");
     assert_eq!(codes(&unknown), ["target-not-configured"]);
+    assert_eq!(shell.backend.check_read_only(), Ok(()));
+}
+
+/// One request in two roots. Each has a transaction of its own, which is complete without the
+/// other one.
+#[test]
+fn one_request_has_a_history_in_each_root() {
+    let key = Key::new();
+    let shell = with_guests(&key, &["work", "play"], &listed());
+    for name in ["work", "play"] {
+        let line = format!("install jq --env {name}");
+        let shown = shell.json(&format!("{line} --dry-run"));
+        let plan = shown["payload"]["plan"]["id"].as_str().unwrap().to_owned();
+        let done = shell.json(&format!("{line} --plan {plan} --request both"));
+        assert_eq!(done["status"], "success", "{done}");
+        // It is known by now, in this root and not in the other one.
+        let again = shell.json(&format!("{line} --request both"));
+        assert_eq!(again["status"], "unchanged");
+        assert_eq!(again["payload"]["receipt"], done["payload"]["receipt"]);
+    }
+    let history = shell.json("history");
+    let operations = history["payload"]["operations"].as_array().unwrap();
+    let mut environments = Vec::new();
+    for operation in operations {
+        for (place, event) in operation["events"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(event["requestId"], "both");
+            assert_eq!(event["ordinal"], place + 1);
+            assert_eq!(event["transactionId"], operation["operationId"]);
+            assert_eq!(
+                event["environmentId"],
+                operation["plan"]["target"]["environmentId"]
+            );
+        }
+        environments.push(operation["plan"]["target"]["environmentId"].clone());
+    }
+    assert_eq!(environments, ["work", "play"]);
+}
+
+/// Four roots of the right release. Only one belongs to the user, is ready and reaches nothing.
+#[test]
+fn owner_state_and_access_decide_between_roots_of_one_release() {
+    let key = Key::new();
+    let guests = ["mine", "system", "wide", "broken"];
+    let shell = with_changed_guests(&key, &guests, &listed(), |id, guest| match id {
+        "system" => {
+            guest["scope"] = json!("system");
+            guest.as_object_mut().unwrap().remove("ownerUid");
+        }
+        "wide" => {
+            guest["shares"] = json!([{
+                "source": "/home/me/app", "target": "/projects/app", "readOnly": true
+            }]);
+        }
+        "broken" => guest["state"] = json!("needs-repair"),
+        _ => guest["state"] = json!("ready"),
+    });
+    sources(&shell, &key, &[("ubuntu-24.04", noble())]);
+    let line = "install ubuntu-24.04:jq --dry-run --scope user";
+    let shown = shell.json(line);
+    let fits = shown["payload"]["routing"]["environments"].as_array();
+    let fits = fits
+        .unwrap()
+        .iter()
+        .map(|fit| (&fit["environmentId"], &fit["misfits"]));
+    let expected = [
+        json!([]),
+        json!(["owner"]),
+        json!(["access"]),
+        json!(["unfinished"]),
+    ];
+    let ids = guests.map(|id| json!(id));
+    assert!(fits.eq(ids.iter().zip(&expected)), "{shown:#}");
+    let target = &shown["payload"]["plan"]["target"];
+    assert_eq!(
+        (&target["environmentId"], &target["generation"]),
+        (&json!("mine"), &json!(1))
+    );
+    // Without a chosen scope, the one of the system could be meant too.
+    let open = shell.json("install ubuntu-24.04:jq --dry-run");
+    assert_eq!(codes(&open), ["target-ambiguous"]);
+    for (name, code) in [("wide", None), ("broken", Some("environment-unfit"))] {
+        let named = shell.json(&format!("{line} --env {name}"));
+        assert_eq!(codes(&named), Vec::from_iter(code), "{name}");
+    }
     assert_eq!(shell.backend.check_read_only(), Ok(()));
 }
