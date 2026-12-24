@@ -225,14 +225,17 @@ impl Runtime for StandIn {
         assert_eq!(self.held().containers[name].1, "running");
         // The directories that the root got when it was started.
         let shares = self.held().shares[name].clone();
-        let shared = shares.iter().find_map(|share| {
-            let rest = program.directory.strip_prefix(&share.target)?;
-            Some(format!("{}{rest}", share.source))
-        });
         let moved = self.held().moved.clone();
+        let outside = |word: &&str| {
+            let place = shares.iter().find_map(|share| {
+                let source = moved.clone().unwrap_or(PathBuf::from(&share.source));
+                let rest = word.strip_prefix(&share.target)?;
+                Some(format!("{}{rest}", source.display()))
+            });
+            place.unwrap_or((*word).to_owned())
+        };
         let done = Command::new(program.arguments[0])
-            .args(&program.arguments[1..])
-            .current_dir(moved.or(shared.map(PathBuf::from)).unwrap_or("/".into()))
+            .args(program.arguments[1..].iter().map(outside))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .output()
@@ -1549,21 +1552,22 @@ fn a_project_is_shared_only_after_a_preview_and_never_replaced_by_more() {
     let old = home.join("code/old");
     fs::rename(&project, &old).unwrap();
     fs::create_dir(&project).unwrap();
-    shell.directory_of_caller = Some(project.clone());
+    fs::create_dir(project.join("new")).unwrap();
     shell.runtime.held().moved = Some(old.clone());
     shell.calls();
-    let (end, _, errors) = shell.start(&["exec", "dev", "--", "true"], false);
-    assert_eq!(end, End::Program(125));
-    assert!(
-        errors.contains("was replaced while the root runs"),
-        "{errors}"
-    );
+    for place in [project.join("new"), project.clone()] {
+        shell.directory_of_caller = Some(place);
+        let (end, _, errors) = shell.start(&["exec", "dev", "--", "true"], false);
+        assert_eq!(end, End::Program(125));
+        let reason = "was replaced while the root runs";
+        assert!(errors.contains(reason), "{errors}");
+    }
     assert!(!shell.calls().iter().any(|call| call.starts_with("attach")));
     // The next start of the root has the new one.
     shell.runtime.held().moved = None;
     let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
     assert_eq!(end, End::Program(0));
-    fs::remove_dir(&project).unwrap();
+    fs::remove_dir_all(&project).unwrap();
     fs::rename(&old, &project).unwrap();
     // Nobody else gets a directory in it, where a program of this one could exchange it.
     fs::create_dir(project.join("part")).unwrap();
