@@ -553,6 +553,7 @@ fn execute(
             let request = catalog::Installation {
                 selector: &selector,
                 requester: &requester,
+                asked: &change::asked(Some(&selector), &settings),
                 options,
                 accepted: accepted.as_ref(),
                 json,
@@ -615,32 +616,34 @@ fn execute(
             package,
             requester,
             options,
-        } => change::run(
-            &change::Request {
+        } => {
+            let selector = selector(package, Operation::Remove)?;
+            let requester = asked_by(requester, Operation::Remove)?;
+            let settings = settings(Operation::Remove)?;
+            let request = change::Request {
                 change: ChangeRequest::Remove,
-                package: Some(&selector(package, Operation::Remove)?),
-                requester: Some(&asked_by(requester, Operation::Remove)?),
+                package: Some(&selector),
+                requester: Some(&requester),
+                asked: &change::asked(Some(&selector), &settings),
                 chosen: None,
-            },
-            options,
-            arguments.json,
-            &Router::new(context.backends, &settings(Operation::Remove)?),
-            context,
-            progress,
-        ),
-        Command::Update { options } => change::run(
-            &change::Request {
+            };
+            let router = Router::new(context.backends, &settings);
+            let json = arguments.json;
+            change::answer_or_run(&request, options, json, &router, context, progress)
+        }
+        Command::Update { options } => {
+            let settings = settings(Operation::Update)?;
+            let request = change::Request {
                 change: ChangeRequest::Update,
                 package: None,
                 requester: None,
+                asked: &change::asked(None, &settings),
                 chosen: None,
-            },
-            options,
-            arguments.json,
-            &Router::new(context.backends, &settings(Operation::Update)?),
-            context,
-            progress,
-        ),
+            };
+            let router = Router::new(context.backends, &settings);
+            let json = arguments.json;
+            change::answer_or_run(&request, options, json, &router, context, progress)
+        }
         Command::Sources { command } => {
             let settings = settings(command.operation())?;
             sources::run(command, &settings, arguments.json, context, progress)

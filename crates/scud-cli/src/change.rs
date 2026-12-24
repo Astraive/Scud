@@ -9,11 +9,12 @@ use std::{
 };
 
 use scud_core::{
-    ActionCause, Answer, Approval, ApprovalMethod, Authority, AuthorizedPlan, BackendFailure,
-    Cause, ChangeRequest, Completion, Component, Diagnostic, Digest, Domain, Ending, Envelope,
-    Error, ExportChange, HistoryError, InstalledPackage, Intent, NotAuthorized, Operation, Outcome,
-    OutcomeState, Owner, PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, RequestId,
-    Requester, Retry, Router, Severity, Status, TargetIdentity, Timestamp, TransactionState,
+    ActionCause, Answer, Approval, ApprovalMethod, Asked, Authority, AuthorizedPlan,
+    BackendFailure, Cause, ChangeRequest, Completion, Component, Diagnostic, Digest, Domain,
+    EffectiveSettings, Ending, Envelope, Error, ExportChange, HistoryError, InstalledPackage,
+    Intent, Layer, NotAuthorized, Operation, Origin, Outcome, OutcomeState, Owner, PackageIndex,
+    PackageSelector, Payload, Plan, PlanId, Receipt, RequestId, Requester, Retry, Router, Severity,
+    Status, TargetIdentity, Timestamp, TransactionState,
 };
 use scud_store::{Entry, Journal, Ledger, StoreError};
 
@@ -49,6 +50,10 @@ impl ChangeOptions {
             wait: self.wait.max(seconds),
             ..self.clone()
         }
+    }
+
+    fn deadline(&self) -> Instant {
+        Instant::now() + Duration::from_secs(self.wait.into())
     }
 
     /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
@@ -107,7 +112,21 @@ pub struct Request<'a> {
     pub package: Option<&'a PackageSelector>,
     /// Whoever asks. `None` for an update.
     pub requester: Option<&'a Requester>,
+    /// What the command said, whatever Scud chose for it since.
+    pub asked: &'a Asked,
     pub chosen: Option<Chosen>,
+}
+
+/// What a command asks for, before anything is chosen.
+pub fn asked(package: Option<&PackageSelector>, settings: &EffectiveSettings) -> Asked {
+    let is_typed = |origin: &Origin| origin.layer == Layer::Invocation;
+    let environment = settings.environment.as_ref();
+    let environment = environment.filter(|named| is_typed(&named.origin));
+    Asked {
+        package: package.map(ToString::to_string),
+        environment: environment.map(|named| named.value.clone()),
+        scope: is_typed(&settings.scope.origin).then_some(settings.scope.value),
+    }
 }
 
 /// A candidate of a configured source. The environment's own package manager has to install
@@ -132,6 +151,21 @@ impl Chosen {
     }
 }
 
+/// A change that needs no choice between sources.
+pub fn answer_or_run(
+    request: &Request,
+    options: &ChangeOptions,
+    json: bool,
+    router: &Router,
+    context: &Context,
+    progress: Progress,
+) -> Result<Envelope, Error> {
+    match answered(request, options, router, context)? {
+        Some(answer) => Ok(answer),
+        None => run(request, options, json, router, context, progress),
+    }
+}
+
 pub fn run(
     request: &Request,
     options: &ChangeOptions,
@@ -144,34 +178,13 @@ pub fn run(
         change,
         package,
         requester,
+        asked,
         ref chosen,
     } = request;
     let operation = Operation::from(change);
-    let deadline = || Instant::now() + Duration::from_secs(options.wait.into());
+    let deadline = || options.deadline();
     let mut until = deadline();
     let now = || Timestamp::from((context.now)());
-    // Before a plan is made: what was done already would look like something else now.
-    if let Some(id) = &options.request {
-        let target = match package {
-            Some(package) => router.target_of(package, operation)?,
-            None => router.target(operation)?,
-        };
-        let failed = |cause| Error {
-            target: Some(Box::new(target.clone())),
-            ..Error::new(cause, Some(operation))
-        };
-        let Records {
-            journal,
-            is_writable,
-            ..
-        } = records_of(&target, context);
-        // Whoever carries out the same request right now has it until the outcome is known.
-        let writer = is_writable.then(|| journal.lock(until)).transpose();
-        let _writer = writer.map_err(|error| failed(journal_cause(&error)))?;
-        if let Some(receipt) = earlier(&journal, id, &target, request).map_err(failed)? {
-            return Ok(repeated(operation, receipt));
-        }
-    }
     let actor = Authority::User {
         uid: context.actor_uid,
     };
@@ -203,7 +216,7 @@ pub fn run(
     let preview = options.is_preview(json);
     let is_root = context.actor_uid == 0;
     if plan.proposal.nothing_to_do {
-        let mut receipt = unchanged(plan, requester.cloned(), now());
+        let mut receipt = unchanged(plan, request, now());
         let Records {
             journal,
             is_writable,
@@ -215,10 +228,7 @@ pub fn run(
         }
         if !preview && is_writable {
             let writer = journal.lock(until).map_err(unusable)?;
-            if let Some(id) = &options.request
-                && let Some(receipt) =
-                    earlier(&journal, id, &plan_target, request).map_err(failed)?
-            {
+            if let Some(receipt) = earlier(request, options, router, context).map_err(failed)? {
                 return Ok(repeated(operation, receipt));
             }
             let id = writer.new_id(&receipt.started_at);
@@ -231,10 +241,10 @@ pub fn run(
                 receipt: receipt.clone(),
                 baseline: Vec::new(),
             };
-            writer.write(&id, &entry).map_err(unusable)?;
             // The package is there already. Now one more asks for it.
             let packages = router.observe(&receipt.plan, progress)?;
             requests::settle(&receipt, &packages, context).map_err(unusable)?;
+            writer.write(&id, &entry).map_err(unusable)?;
         }
         return Ok(Envelope {
             status: Status::Unchanged,
@@ -293,9 +303,7 @@ pub fn run(
 
     let journal = records_of(&plan_target, context).journal;
     let writer = journal.lock(until).map_err(unusable)?;
-    if let Some(id) = &options.request
-        && let Some(receipt) = earlier(&journal, id, &plan_target, request).map_err(failed)?
-    {
+    if let Some(receipt) = earlier(request, options, router, context).map_err(failed)? {
         return Ok(repeated(operation, receipt));
     }
     if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
@@ -333,6 +341,7 @@ pub fn run(
         receipt: Receipt {
             operation_id: Some(id.clone()),
             requester: requester.cloned(),
+            asked: Some(asked.clone()),
             plan: current,
             approval: Some(approval),
             evidence,
@@ -402,9 +411,11 @@ pub fn run(
             conclude(&mut entry.receipt, outcome).map_err(broken)?;
         }
     }
-    writer.write(&id, &entry).map_err(unusable)?;
+    // Until the outcome is in the record, the operation counts as unresolved, and whoever looks
+    // at it again does this again.
     let packages = seen.unwrap_or_default();
     let (exports, warnings) = settle(&entry.receipt, &packages, router, context, progress);
+    writer.write(&id, &entry).map_err(unusable)?;
     let mut envelope = finished(operation, entry.receipt, exports, applied.err());
     envelope.diagnostics.extend(warnings);
     Ok(envelope)
@@ -468,12 +479,12 @@ pub fn reconcile(
             let outcome = outcome(&entry, &packages, &ending, now);
             conclude(&mut entry.receipt, outcome)
                 .map_err(|error| failed(Cause::Journal(error.to_string())))?;
-            writer.write(&id, &entry).map_err(unusable)?;
             for change in settle(&entry.receipt, &packages, router, context, progress).0 {
                 exports::lines(&change)
                     .iter()
                     .for_each(|line| progress(line));
             }
+            writer.write(&id, &entry).map_err(unusable)?;
             repairs.extend(not_as_planned(&entry.receipt).filter(|_| {
                 entry
                     .receipt
@@ -563,28 +574,85 @@ fn conclude(receipt: &mut Receipt, outcome: Outcome) -> Result<(), HistoryError>
     receipt.advance(end, at, own())
 }
 
-/// The operation that carried out this request in this environment. A request that was about
-/// something else, or about a generation that is gone, is no answer.
+/// The answer to a request that was carried out before. It comes before everything else, because
+/// what was done already changes what Scud would choose and plan now, and an environment that a
+/// change left unfinished is no place for another one.
+pub fn answered(
+    request: &Request,
+    options: &ChangeOptions,
+    router: &Router,
+    context: &Context,
+) -> Result<Option<Envelope>, Error> {
+    if options.request.is_none() {
+        return Ok(None);
+    }
+    let operation = Operation::from(request.change);
+    let failed = |cause| Error::new(cause, Some(operation));
+    let until = options.deadline();
+    // Whoever carries out the same request right now has it until the outcome is known.
+    let records = records(context);
+    let writers = records
+        .iter()
+        .filter(|records| records.is_writable && records.journal.exists())
+        .map(|records| records.journal.lock(until))
+        .collect::<Result<Vec<_>, _>>();
+    let _writers = writers.map_err(|error| failed(journal_cause(&error)))?;
+    let receipt = earlier(request, options, router, context).map_err(failed)?;
+    Ok(receipt.map(|receipt| repeated(operation, receipt)))
+}
+
+/// The operation that carried out this request. Only a command that names another environment
+/// asks for another one. A request that was about something else, or about a generation that is
+/// gone, is no answer.
 fn earlier(
-    journal: &Journal,
-    id: &RequestId,
-    target: &TargetIdentity,
-    asked: &Request,
+    request: &Request,
+    options: &ChangeOptions,
+    router: &Router,
+    context: &Context,
 ) -> Result<Option<Receipt>, Cause> {
-    let entries = journal.entries().map_err(|error| journal_cause(&error))?;
-    let mut receipts = entries.into_iter().map(|entry| entry.receipt);
-    let found = receipts.find(|receipt| {
-        receipt.request_id() == Some(id)
-            && receipt.plan.target.environment_id == target.environment_id
-    });
-    let Some(receipt) = found else {
+    let Some(id) = &options.request else {
         return Ok(None);
     };
+    let mut found = Vec::new();
+    for records in records(context) {
+        let entries = records.journal.entries();
+        let entries = entries.map_err(|error| journal_cause(&error))?;
+        let receipts = entries.into_iter().map(|entry| entry.receipt);
+        found.extend(receipts.filter(|receipt| receipt.request_id() == Some(id)));
+    }
+    let environment = |receipt: &Receipt| receipt.plan.target.environment_id.clone();
+    let unnamed = |receipt: &Receipt| {
+        let asked = receipt.asked.as_ref();
+        asked.is_some_and(|asked| asked.environment.is_none())
+    };
+    if let Some(named) = &request.asked.environment {
+        found.retain(|receipt| environment(receipt) == *named);
+    } else if found.iter().any(unnamed) {
+        found.retain(unnamed);
+    }
+    let receipt = match found.len() {
+        0 => return Ok(None),
+        1 => found.remove(0),
+        _ => {
+            let several = found.iter().map(environment).collect();
+            return Err(Cause::AmbiguousEnvironment(several));
+        }
+    };
     let operation = receipt.operation_id.clone().unwrap_or_default();
-    let is_same = receipt.plan.change == asked.change
-        && receipt.plan.package == asked.package.map(ToString::to_string)
-        && receipt.requester.as_ref() == asked.requester
-        && receipt.plan.target.generation == target.generation;
+    let package = match &receipt.asked {
+        Some(asked) => &asked.package,
+        None => &receipt.plan.package,
+    };
+    let target = &receipt.plan.target;
+    let current = router.identify(&target.environment_id);
+    let current =
+        current.ok_or_else(|| Cause::UnknownEnvironment(target.environment_id.clone()))?;
+    let scope = target.owner.scope();
+    let is_same = receipt.plan.change == request.change
+        && *package == request.asked.package
+        && receipt.requester.as_ref() == request.requester
+        && current.generation == target.generation
+        && request.asked.scope.is_none_or(|asked| asked == scope);
     if !is_same {
         return Err(Cause::RequestReused {
             request: id.clone(),
@@ -625,10 +693,11 @@ fn outcome(
     Outcome::observe(&entry.receipt.plan, &entry.baseline, packages, ending, now)
 }
 
-fn unchanged(plan: Plan, requester: Option<Requester>, now: Timestamp) -> Receipt {
+fn unchanged(plan: Plan, request: &Request, now: Timestamp) -> Receipt {
     Receipt {
         operation_id: None,
-        requester,
+        requester: request.requester.cloned(),
+        asked: Some(request.asked.clone()),
         plan,
         approval: None,
         evidence: Vec::new(),

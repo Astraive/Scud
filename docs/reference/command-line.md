@@ -119,7 +119,7 @@ The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scu
 
 There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
 
-With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. The ID counts for this change in this environment, and only as long as the environment has the same root.
+With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. It does not matter what Scud would choose by now: the record has the command as it was typed, and the answer is the one of the first time, also when that needs repair or when nobody knows how it ended. The ID counts for exactly this command, and only as long as the environment has the same root. Naming another environment with `--env` asks for another operation there.
 
 - **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
@@ -202,7 +202,7 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 
 ### Programs in an environment
 
-`scud exec work -- jq .name` runs `jq` in the environment `work`. The program gets its arguments exactly as they are, runs as root of the environment, which is you outside, and starts in `/home`, or in the same place as you if you are in a [directory that you share](#what-an-environment-can-reach). It gets none of your environment variables. If the root does not run, it is started, and stopped again when nobody needs it any more. [How that is decided](../decisions/scud-root-004.md).
+`scud exec work -- jq .name` runs `jq` in the environment `work`. The program gets its arguments exactly as they are, runs as root of the environment, which is you outside, and starts in `/home`, or in the same place as you if you are in a [directory that you share](#what-an-environment-can-reach). If that directory was replaced since the root was started, the program does not start, with `directory-replaced`. It gets none of your environment variables. If the root does not run, it is started, and stopped again when nobody needs it any more. [How that is decided](../decisions/scud-root-004.md).
 
 - Standard input, output and errors are the program's own. Scud writes nothing into them.
 - The exit code is the program's own. If Scud could not start it, the code is 127 when there is no such program and 125 for every other reason, and the message names the reason. With `--json`, that message is a result on standard output. After the program has started there is none.
@@ -302,7 +302,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `version-incomparable` | A version without a source, over several package systems. |
 | `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
 | `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
-| `environment-required` | The package needs an environment of its distribution, and there is none. |
+| `environment-required` | The package needs an environment of its distribution, and none fits. The message has the reasons against each that there is. |
 | `application-no-package` | The name is an application. The message names its packages. |
 | `target-not-configured` | No such environment. |
 | `target-ambiguous` | More than one environment fits. |
@@ -322,6 +322,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `request-already-used` | The request ID was used for something else or for an older generation of the environment, or that request failed. |
 | `image-not-approved` | There is no approved image for this distribution, release and architecture. |
 | `share-refused` | A share cannot be given as it was asked for. The message has every reason. Nothing was created. |
+| `directory-replaced` | The directory that you are in was replaced while the environment's root runs, which still has the old one. Nothing was started. |
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
