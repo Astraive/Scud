@@ -115,6 +115,9 @@ def refusals(work):
     claimed = work.scud(f"install jq --plan {plan['id']}")
     if "receipt" not in claimed["payload"]:
         print(json.dumps(claimed["diagnostics"], indent=2), claimed["progress"])
+        # Seen twice on 2026-12-24 and never in forty tries to repeat it, so this has to say what differs.
+        print(json.dumps([plan["inputs"], claimed["payload"]["plan"]["inputs"]], indent=2))
+        print(work.inside("dnf5 --dump-main-config; dnf5 '--dump-repo-config=*'; rpm -q dnf5 rpm; date"))
     expect("receipt" in claimed["payload"], "it was carried out")
     outcome = claimed["payload"]["receipt"]["outcome"]
     print(json.dumps({"status": claimed["status"], "codes": claimed["codes"], "outcome": outcome}, indent=2))
