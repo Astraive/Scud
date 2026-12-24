@@ -64,7 +64,7 @@ The differences are the ones that were asked for: the lists that `play` fetched,
 
 ## Checks after the review
 
-The rows about a repeated command, an interruption after the change and a replaced project were added after the first review. They ran at `307850f2`: [the runner](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143477) and [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143923).
+The rows about a repeated command, an interruption after the change and a replaced project were added after the first review. They ran at `307850f2` on [the runner](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143477). The repeated command also ran in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143923), whose job then stopped in the preparation of a later check.
 
 These jobs of this branch were red for a reason that was not in the change under test:
 
@@ -72,6 +72,7 @@ These jobs of this branch were red for a reason that was not in the change under
 | --- | --- | --- |
 | Fedora: [1](https://github.com/Astraive/Scud/actions/runs/51461477846/job/159027653614), [2](https://github.com/Astraive/Scud/actions/runs/51474878425/job/159073084268) | An approved installation was refused before anything changed, in the second job with `stale-plan`. The first log does not have the code. | **The cause is not proven.** The script behind the digest of DNF's configuration hid it when `dnf5` could not print that configuration, and an incomplete text has another digest. That is the likely cause. It is an error with DNF's own message now, and DNF's options and its repositories have a digest each. |
 | [Scud in an Arch virtual machine](https://github.com/Astraive/Scud/actions/runs/51489838472/job/159122801139), first attempt | After the power cut, the installation was `verification-failed`. The second attempt was green. | Very likely a file in pacman's cache without all of its contents; the log does not have pacman's own message. Scud lets pacman delete such a file, and now also download it once more. [The Arch root](https://github.com/Astraive/Scud/actions/runs/51507341422/job/159180143451) checks that with an empty file and with a part of one. |
+| [Podman 6.2 in an Arch VM](https://github.com/Astraive/Scud/actions/runs/51507341389/job/159180143923) | The test could not install `jq` on the host with pacman, before it measured anything. | Not known: the test did not print pacman's message. It does now, and tries again. |
 | [Scud against pacman](https://github.com/Astraive/Scud/actions/runs/51474878463/job/159072936977) | The package lists could not be fetched. | The archive of Arch did not answer in ten seconds. |
 
 ## Cleanup
