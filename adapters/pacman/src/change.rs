@@ -401,14 +401,26 @@ impl PacmanBackend {
                 .map(|(action, artifact)| format!("{}/{}", artifact.repository, action.name)),
         );
         forward_proxies(&mut command);
-        let transcript = dialogue::hold(&mut command, directory.path(), |_, question| {
-            // A damaged download would otherwise stay in the cache and fail every later attempt.
-            if [DOWNLOAD, DELETE_DAMAGED].contains(&question) {
-                Reply::Yes
-            } else {
-                Reply::Stop
-            }
-        })?;
+        let mut download = || {
+            let mut has_deleted = false;
+            let transcript = dialogue::hold(&mut command, directory.path(), |_, question| {
+                // A damaged file would otherwise stay in the cache and fail every later attempt.
+                has_deleted |= question == DELETE_DAMAGED;
+                if [DOWNLOAD, DELETE_DAMAGED].contains(&question) {
+                    Reply::Yes
+                } else {
+                    Reply::Stop
+                }
+            });
+            Ok((transcript?, has_deleted))
+        };
+        let (mut transcript, has_deleted) = download()?;
+        // It may have been damaged in the cache, for example by a power cut. What the mirror
+        // delivers is checked in the same way, and only gets this one chance.
+        if !transcript.succeeded() && has_deleted {
+            progress("pacman found a damaged file and deleted it. Downloading it again");
+            (transcript, _) = download()?;
+        }
         if !transcript.succeeded() {
             return Err(if transcript.found_the_lock_held() {
                 BackendFailure::Busy

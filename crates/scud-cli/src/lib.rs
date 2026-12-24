@@ -35,6 +35,7 @@ mod environments;
 mod exports;
 mod human;
 mod intents;
+mod placement;
 mod sources;
 
 pub use environments::Foreign;
@@ -113,6 +114,9 @@ enum Command {
         /// The name of that command.
         #[arg(long = "as", value_name = "NAME", requires = "export")]
         name: Option<String>,
+        /// Make the environment with this proposal first. An installation that needs one shows it.
+        #[arg(long, value_name = "ID", conflicts_with_all = ["dry_run", "plan", "environment"])]
+        new_env: Option<String>,
         #[command(flatten)]
         options: ChangeOptions,
     },
@@ -279,6 +283,7 @@ pub fn main(
                 let plain = |c: char| c.is_ascii_alphanumeric() || "-+._".contains(c);
                 !name.is_empty() && name.chars().all(plain)
             }),
+            directory: env::current_dir().ok(),
         })
     });
     let registry = |foreign: &Foreign| {
@@ -534,16 +539,26 @@ fn execute(
             requester,
             export,
             name,
+            new_env,
             options,
         } => {
             let operation = Operation::Install;
             let selector = selector(package, operation)?;
             let requester = asked_by(requester, operation)?;
+            let accepted = new_env.as_ref().map(|id| id.parse()).transpose();
+            let accepted =
+                accepted.map_err(|error| Error::new(Cause::Identifier(error), Some(operation)))?;
             let settings = settings(operation)?;
             let json = arguments.json;
-            let mut envelope = catalog::install(
-                &selector, &requester, options, &settings, json, context, progress,
-            )?;
+            let request = catalog::Installation {
+                selector: &selector,
+                requester: &requester,
+                asked: &change::asked(Some(&selector), &settings),
+                options,
+                accepted: accepted.as_ref(),
+                json,
+            };
+            let mut envelope = catalog::install(&request, &settings, context, progress)?;
             if *export && matches!(envelope.payload, Some(Payload::Plan { .. })) {
                 progress("The plan is about packages only. Pass `--export` again to apply it.");
             }
@@ -601,32 +616,34 @@ fn execute(
             package,
             requester,
             options,
-        } => change::run(
-            &change::Request {
+        } => {
+            let selector = selector(package, Operation::Remove)?;
+            let requester = asked_by(requester, Operation::Remove)?;
+            let settings = settings(Operation::Remove)?;
+            let request = change::Request {
                 change: ChangeRequest::Remove,
-                package: Some(&selector(package, Operation::Remove)?),
-                requester: Some(&asked_by(requester, Operation::Remove)?),
+                package: Some(&selector),
+                requester: Some(&requester),
+                asked: &change::asked(Some(&selector), &settings),
                 chosen: None,
-            },
-            options,
-            arguments.json,
-            &Router::new(context.backends, &settings(Operation::Remove)?),
-            context,
-            progress,
-        ),
-        Command::Update { options } => change::run(
-            &change::Request {
+            };
+            let router = Router::new(context.backends, &settings);
+            let json = arguments.json;
+            change::answer_or_run(&request, options, json, &router, context, progress)
+        }
+        Command::Update { options } => {
+            let settings = settings(Operation::Update)?;
+            let request = change::Request {
                 change: ChangeRequest::Update,
                 package: None,
                 requester: None,
+                asked: &change::asked(None, &settings),
                 chosen: None,
-            },
-            options,
-            arguments.json,
-            &Router::new(context.backends, &settings(Operation::Update)?),
-            context,
-            progress,
-        ),
+            };
+            let router = Router::new(context.backends, &settings);
+            let json = arguments.json;
+            change::answer_or_run(&request, options, json, &router, context, progress)
+        }
         Command::Sources { command } => {
             let settings = settings(command.operation())?;
             sources::run(command, &settings, arguments.json, context, progress)

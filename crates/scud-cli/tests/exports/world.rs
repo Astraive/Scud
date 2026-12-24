@@ -14,15 +14,26 @@ use std::{
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, Backend, BackendFailure, BackendId, Blocker,
-    BlockerCode, Capability, Completion, Digest, Effect, EntryPoints, EnvironmentRecord, Evidence,
-    Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup, Owner, PackageCandidate,
-    PackageChange, PackageDetail, PackageRequest, Plan, Proposal, SignatureVerdict, Target,
-    Userland,
+    BlockerCode, Capability, Completion, Digest, Effect, EntryPoints, EnvironmentRecord,
+    EnvironmentState, Evidence, Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup,
+    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
+    SignatureVerdict, Target, Userland, UserlandRepository,
 };
 use scud_store::EnvironmentRegistry;
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 type Progress<'p> = &'p mut dyn FnMut(&str);
+
+/// What goes wrong in a change that has begun.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Accident {
+    /// Scud is killed.
+    Killed,
+    /// The package manager ends with an error when the packages are there.
+    Failed,
+    /// Scud is killed while it brings its own records up to date afterwards.
+    KilledLater,
+}
 
 /// One package that every root can install.
 #[derive(Clone, Default)]
@@ -46,8 +57,12 @@ pub struct World {
     pub applied: AtomicUsize,
     /// The next change ends with an error and changes nothing.
     pub fails: AtomicBool,
+    /// The next change begins and ends like this, and leaves its environment unfinished.
+    pub accident: RwLock<Option<Accident>>,
     /// It does not say who needs whom.
     pub is_silent: AtomicBool,
+    /// The digest of the keyring that every root trusts for its suite `noble`.
+    pub keys: RwLock<Option<Digest>>,
 }
 
 impl World {
@@ -61,7 +76,9 @@ impl World {
             version: "1.0-1".to_owned().into(),
             applied: AtomicUsize::new(0),
             fails: AtomicBool::new(false),
+            accident: RwLock::default(),
             is_silent: AtomicBool::new(false),
+            keys: RwLock::default(),
         }
     }
 
@@ -129,15 +146,21 @@ impl Backend for World {
                 EnvironmentRecord {
                     environment_id: identity.environment_id,
                     name: identity.name,
-                    owner: Owner::User { uid: 1000 },
+                    owner: identity.owner,
                     generation: identity.generation,
                     sources: BTreeSet::from(["ubuntu".parse().unwrap()]),
                     userland: Some(Userland {
                         distribution: "ubuntu".to_owned(),
                         release: "24.04".to_owned(),
                         arch: "amd64".to_owned(),
-                        repositories: Vec::new(),
+                        repositories: vec![UserlandRepository {
+                            suites: vec!["noble".to_owned()],
+                            components: vec!["main".to_owned()],
+                            keyring_sha256: self.keys.read().unwrap().clone(),
+                        }],
                     }),
+                    state: Some(view.state),
+                    shares: view.environment.root().shares.clone(),
                 }
             })
             .collect())
@@ -151,6 +174,7 @@ impl Backend for World {
             Capability::Verify,
             Capability::Apply,
             Capability::EntryPoints,
+            Capability::Refresh,
         ]);
         if !self.is_silent.load(Relaxed) {
             all.insert(Capability::Dependents);
@@ -187,6 +211,9 @@ impl Backend for World {
         package: &InstalledPackage,
         _: Progress,
     ) -> Result<EntryPoints> {
+        let is_now = |now: &mut Accident| *now == Accident::KilledLater;
+        let accident = self.accident.write().unwrap().take_if(is_now);
+        assert!(accident.is_none(), "Scud was killed");
         let offers = self.offers.read().unwrap();
         let offer = &offers[package.name.as_str()];
         let places = |paths: Vec<&'static str>| -> Vec<String> {
@@ -252,6 +279,10 @@ impl Backend for World {
             found: found.then_some(detail).into_iter().collect(),
             indexes: Vec::new(),
         })
+    }
+
+    fn refresh(&self, _: &Target, _: Progress) -> Result<Vec<PackageIndex>> {
+        Ok(Vec::new())
     }
 
     fn prepare(&self, target: &Target, change: &PackageChange, _: Progress) -> Result<Proposal> {
@@ -364,6 +395,30 @@ impl Backend for World {
         if self.fails.swap(false, Relaxed) {
             return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));
         }
+        let accident = match *self.accident.read().unwrap() {
+            Some(Accident::KilledLater) => None,
+            now => now,
+        };
+        if accident.is_some() {
+            *self.accident.write().unwrap() = None;
+            let snapshot = self.registry.read().unwrap();
+            let id = &target.identity().environment_id;
+            let mut views = snapshot.views().into_iter();
+            let view = views.find(|view| view.environment.environment_id == *id);
+            let lock = self.registry.claim(&view.unwrap().identity()).unwrap();
+            let states = [EnvironmentState::Updating, EnvironmentState::NeedsRepair];
+            for state in &states[..if accident == Some(Accident::Failed) {
+                2
+            } else {
+                1
+            }] {
+                self.registry.advance(&lock, *state).unwrap();
+            }
+        }
+        if accident == Some(Accident::Killed) {
+            // Unwinding drops every lock, as the end of a process does.
+            panic!("Scud was killed");
+        }
         for action in &plan.plan().proposal.actions {
             let mut all = self.installed.write().unwrap();
             let packages = all.entry(Self::key(target)).or_default();
@@ -373,6 +428,9 @@ impl Backend for World {
                 drop(all);
                 self.write(target, &action.name);
             }
+        }
+        if accident == Some(Accident::Failed) {
+            return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));
         }
         Ok(Completion {
             succeeded: true,

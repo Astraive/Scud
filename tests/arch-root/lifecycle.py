@@ -241,6 +241,17 @@ def refusals(root):
     signature.write_bytes((lab.repository / "scud-own-1-1-any.pkg.tar.zst.sig").read_bytes())
     refused("a file has the signature of another one", "verification-failed", 5)
     signature.write_bytes(kept)
+
+    # What a power cut can leave: a complete name without the complete contents. The mirror still has the file.
+    for size, left in ((0, "nothing"), (100, "a part")):
+        lab.pacman("-Sw", "scud-own")
+        [cached] = (root / "var/cache/pacman/pkg").glob("scud-own-1-1-*.zst")
+        whole = cached.read_bytes()
+        cached.write_bytes(whole[:size])
+        result = lab.approve("install", "scud-own")
+        expect(result["status"] == "success" and cached.read_bytes() == whole,
+               f"a file in the cache with {left} of its contents is downloaded again")
+        lab.pacman("-R", "scud-own")
     config = root / "etc/pacman.conf"
     strict = config.read_text()
     config.write_text(strict.replace("[lab]\n", "[lab]\nSigLevel = Never\n"))

@@ -52,13 +52,32 @@ The identity is source, ecosystem, distribution, release, repository, name, vers
 3. **Without a native package, one configured source may be left.** Two that fit are a question, and Scud names both.
 4. **Every other candidate has one reason:** its source is disabled or excluded, its policy changed, its metadata is too old, it is for another CPU, or it belongs to the machine and not to a root, such as a kernel or boot loader. None of these is described as a missing package.
 
-The chosen package goes into the environment of its release, repositories and CPU:
+The chosen package goes into the environment of its release, repositories and CPU. Scud compares each environment with what the package needs, and the result lists every one with all reasons against it:
+
+| Reason | Meaning | With `--env` |
+| --- | --- | --- |
+| `distribution`, `release`, `architecture`, `repositories` | Its package manager is the wrong one for this source. | Refused |
+| `owner` | It belongs to another user, or to another scope than the one that was asked for. | Refused |
+| `unfinished` | A change was interrupted or did not end as planned. | Refused |
+| `keys` | Its package manager trusts another keyring than the one that was approved for the source, so what the package needs would come under other keys. | Taken |
+| `access` | It can reach some of the user's directories, and nobody said that this package may. | Taken |
+
+One without a reason is taken. Only the user can accept the last two reasons, by naming the environment. The plan then belongs to exactly that environment and generation: after a rebuild it is stale.
 
 - **The environment's own package manager installs it**, from its own signed lists. Scud asks it for exactly the chosen version in the chosen suite, and refuses the plan unless its file has the SHA-256 that the configured source lists. So both have to agree, each under its own keys.
 - **Two such environments are a question**, and `--env` answers it.
 - **No answer, another file or an unknown version ends the command.** The host is never asked instead.
 
 Without such an environment, step 1 and 3 end in an **incomplete preview**. It names the missing environment and the size of this one package, and says that the rest is not known. It has no plan ID, so nothing can approve it, and nothing is created.
+
+### A new environment
+
+If Scud has an approved image that could have the package, the preview has a **proposal**: the name, the image with its digest and download size, the owner, and what the environment could reach, which is nothing of the user's files. Its ID is the digest of all that. `--new-env <ID>`, or a yes on a terminal, accepts it.
+
+- **Accepting makes the environment and nothing else.** The package still has a plan of its own, because only then its package manager can work it out.
+- **The ID is also the ID of the request that makes the root.** Whoever accepts the same proposal at the same time waits for the first one, and gets that environment if it still fits by then.
+- **A proposal ends** when an environment that fits appears, when the approved image changes, or when another environment of that release was made. It is always about the user's own scope, so a request for the system's scope never joins it.
+- **It does not expire by itself**, and nothing is reserved: before somebody accepts it, there is no record, image, container or volume of it.
 
 ## Choices
 
@@ -74,7 +93,7 @@ Without such an environment, step 1 and 3 end in an **incomplete preview**. It n
 - **An environment has its own ID for its source.** An Ubuntu root calls it `ubuntu`, whatever the settings call the same repositories. A configured source may have that ID only if the release, the repositories and the keyring are the same. `policy.allowed_sources` has to name both.
 - **Host-only packages are known by their names**, because no package list says that a package needs the machine itself. An unknown one is installed into the root and does nothing there.
 - **A search starts no environment.** What one that is not running has installed is `null` then.
-- **Only Ubuntu environments exist**, so nothing can be installed from an `rpm` source.
+- **Nothing can be installed from an `rpm` source.** It names no suite that Scud could look for in a Fedora root, and Fedora itself cannot be a source.
 - **Fedora cannot be a source.** It signs its packages and not `repomd.xml`, and Scud does not replace that with HTTPS alone. openSUSE signs both.
 - Only lists compressed with gzip are read. Debian, Ubuntu and openSUSE Leap have them.
 - Security updates of Ubuntu and Debian are suites of their own (`noble-updates`, `noble-security`), so each is a source of its own. A root prefers the newest of all of them, and Scud never makes it take an older library for a chosen package.

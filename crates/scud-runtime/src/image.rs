@@ -30,6 +30,9 @@ struct Platform {
     arch: String,
     package_arch: String,
     manifest_digest: ImageDigest,
+    /// The compressed layers together, as the manifest states them.
+    #[serde(default)]
+    download_bytes: Option<u64>,
     repositories: Vec<Repository>,
 }
 
@@ -41,6 +44,8 @@ pub struct ApprovedImage {
     pub arch: String,
     pub image: BaseImage,
     pub package_arch: String,
+    /// `None` when nobody has looked it up.
+    pub download_bytes: Option<u64>,
     pub repositories: Vec<Repository>,
 }
 
@@ -80,6 +85,7 @@ impl ApprovedImages {
                         manifest_digest: platform.manifest_digest.clone(),
                     },
                     package_arch: platform.package_arch.clone(),
+                    download_bytes: platform.download_bytes,
                     repositories: platform.repositories.clone(),
                 })
             })

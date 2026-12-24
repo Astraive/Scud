@@ -40,6 +40,8 @@ pub struct Foreign<'a> {
     pub output_is_terminal: bool,
     /// The name of its type, if it is a plain one.
     pub terminal_type: Option<String>,
+    /// The current directory as the kernel names it, without symbolic links.
+    pub directory: Option<PathBuf>,
 }
 
 /// The ID of the user's environment with this name, for package commands.
@@ -626,6 +628,7 @@ fn start(
         arguments: command.to_owned(),
         streams,
         terminal_type: foreign.terminal_type.clone().filter(|_| is_terminal),
+        directory: foreign.directory.clone(),
     };
     Ok(environments.exec(&view.identity(), &job)?)
 }
@@ -641,7 +644,7 @@ fn permitted(settings: &EffectiveSettings, distribution: &SourceId) -> Result<()
     }
 }
 
-fn request_id(given: Option<&str>) -> Result<RequestId> {
+pub fn request_id(given: Option<&str>) -> Result<RequestId> {
     if let Some(given) = given {
         return Ok(given.parse()?);
     }

@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
-    EnvironmentId, ExportError, HostComponent, IdentifierError, Operation, Origin, PackageName,
-    PackageSelector, Requester, RequesterError, Scope, SelectorError, SettingsError, SourceFailure,
-    SourceId, SourceProblem, Status, TargetIdentity,
+    EnvironmentFit, EnvironmentId, ExportError, HostComponent, IdentifierError, Misfit, Operation,
+    Origin, PackageName, PackageSelector, RequestId, Requester, RequesterError, Scope,
+    SelectorError, SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
 /// A failed operation: what went wrong, during which operation and, once resolved, where.
@@ -74,8 +74,16 @@ pub enum Cause {
         package: String,
         reasons: Vec<String>,
     },
-    #[error("{package} can only be installed in an environment of {userland}, and there is none")]
-    EnvironmentRequired { package: String, userland: String },
+    #[error(
+        "{package} can only be installed in an environment of {userland}, and {}",
+        none_fits(.unfit)
+    )]
+    EnvironmentRequired {
+        package: String,
+        userland: String,
+        /// Those of the same userland, with the reasons against each.
+        unfit: Vec<EnvironmentFit>,
+    },
     #[error(
         "the package manager of `{environment}` would not install the file of `{package}` that its \
          source lists{}", .listed.as_ref().map_or_else(
@@ -117,6 +125,13 @@ pub enum Cause {
         package: String,
         component: HostComponent,
     },
+    #[error("environment `{environment}` is no place for this package: {}", reasons(.misfits))]
+    EnvironmentUnfit {
+        environment: EnvironmentId,
+        misfits: Vec<Misfit>,
+    },
+    #[error("this is not what Scud would create now; look at the proposal again: {0}")]
+    StaleProposal(String),
     #[error("more than one package fits: {}; name one of them", .0.join(", "))]
     AmbiguousPackage(Vec<String>),
     #[error("backend `{backend}` does not support `{capability}` for this request")]
@@ -144,6 +159,14 @@ pub enum Cause {
     },
     #[error("another Scud operation is running")]
     OperationRunning,
+    #[error(
+        "request `{request}` was operation {operation}, for something else or for an older \
+         generation of the environment; use a new request"
+    )]
+    RequestReused {
+        request: RequestId,
+        operation: String,
+    },
     #[error("there is no operation {0}")]
     UnknownOperation(String),
     /// Without its record an operation may not start.
@@ -179,6 +202,22 @@ fn messages(blockers: &[Blocker]) -> String {
         .map(|blocker| blocker.message.as_str())
         .collect();
     messages.join("; ")
+}
+
+fn reasons(misfits: &[Misfit]) -> String {
+    let reasons: Vec<_> = misfits.iter().map(Misfit::to_string).collect();
+    reasons.join(", ")
+}
+
+fn none_fits(unfit: &[EnvironmentFit]) -> String {
+    let named = unfit
+        .iter()
+        .map(|fit| format!("`{}`: {}", fit.name, reasons(&fit.misfits)));
+    let named: Vec<_> = named.collect();
+    match &named[..] {
+        [] => "there is none".to_owned(),
+        named => format!("none fits ({})", named.join("; ")),
+    }
 }
 
 fn join(ids: &[EnvironmentId]) -> String {
@@ -305,6 +344,10 @@ impl Cause {
                 ("package-not-found", Domain::Request, Rejected, Retry::Never)
             }
             Self::HostOnly { .. } => ("host-only", Domain::Capability, Rejected, Retry::Never),
+            Self::EnvironmentUnfit { .. } => {
+                ("environment-unfit", Domain::Target, Rejected, Retry::Never)
+            }
+            Self::StaleProposal(_) => ("stale-proposal", Domain::Target, Rejected, Retry::Never),
             Self::AmbiguousPackage(_) => {
                 ("package-ambiguous", Domain::Request, Rejected, Retry::Never)
             }
@@ -356,6 +399,12 @@ impl Cause {
                 ("not-applied", Domain::Backend, Failed, Retry::Safe)
             }
             Self::OperationRunning => ("backend-busy", Domain::Store, Failed, Retry::Safe),
+            Self::RequestReused { .. } => (
+                "request-already-used",
+                Domain::Request,
+                Rejected,
+                Retry::Never,
+            ),
             Self::UnknownOperation(_) => {
                 ("unknown-operation", Domain::Request, Rejected, Retry::Never)
             }

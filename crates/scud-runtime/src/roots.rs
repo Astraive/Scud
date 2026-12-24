@@ -112,6 +112,8 @@ impl<'a> Roots<'a> {
                     generation: identity.generation,
                     sources: BTreeSet::from([view.environment.root().distribution.clone()]),
                     userland: Some(userland(view.environment.root())),
+                    state: Some(view.state),
+                    shares: view.environment.root().shares.clone(),
                 }
             })
             .collect())

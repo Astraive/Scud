@@ -3,7 +3,8 @@
 use std::{
     collections::BTreeMap,
     fs, io,
-    os::unix::process::ExitStatusExt,
+    os::unix::{fs::MetadataExt, process::ExitStatusExt},
+    path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
@@ -36,7 +37,11 @@ const LAST: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(100);
 
 /// The first word is looked up in the root as the runtime does it, before anything is started.
-const FIND: &str = r#"case $1 in
+/// The others are the directory that it starts in and which one that has to be, if there is one.
+const FIND: &str = r#"if test -n "$2"; then
+    cd "$2" 2> /dev/null && test "$(stat --format %d:%i .)" = "$3" || exit 3
+fi
+case $1 in
     */*) test -f "$1" && test -x "$1" && exit ;;
     ?*)
         IFS=:
@@ -46,6 +51,7 @@ const FIND: &str = r#"case $1 in
         ;;
 esac
 exit 1"#;
+const REPLACED: i32 = 3;
 
 /// A program that a user wants to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +61,9 @@ pub struct Job {
     pub streams: Streams,
     /// The name of the caller's terminal type.
     pub terminal_type: Option<String>,
+    /// The caller's directory, without symbolic links. The program starts there if the
+    /// environment has it, and otherwise in `/home`. It never gets access to it by this.
+    pub directory: Option<PathBuf>,
 }
 
 /// How a job ended.
@@ -75,12 +84,32 @@ impl Environments<'_> {
         let session = Session::open(self.registry, self.runtime, target)?;
         let root = session.root();
         let name = job.arguments.first().map_or("", String::as_str);
+        let view = self.registry.read()?.current(target)?;
+        let mut shares = view.environment.root().shares.iter();
+        let own = job.directory.as_deref().and_then(|own| {
+            let inside = shares.find_map(|share| share.inside(own))?;
+            Some((own, inside))
+        });
+        let (directory, identity) = match &own {
+            // A root keeps the directory that it was started with, whatever has its name now.
+            Some((own, inside)) => {
+                let now = fs::metadata(own).map_err(failed)?;
+                (inside.as_str(), format!("{}:{}", now.dev(), now.ino()))
+            }
+            None => ("", String::new()),
+        };
+        // It starts in a directory that every root has, because the runtime refuses any other.
         let find = Program {
             directory: HOME,
-            ..Program::new(["/usr/bin/sh", "-c", FIND, "sh", name])
+            ..Program::new(["/usr/bin/sh", "-c", FIND, "sh", name, directory, &identity])
         };
-        if self.runtime.execute(root, &find)?.code != 0 {
-            return Err(EnvironmentError::CommandNotFound(name.to_owned()));
+        match (self.runtime.execute(root, &find)?.code, &own) {
+            (0, _) => {}
+            (REPLACED, Some((own, _))) => {
+                let own = own.display().to_string();
+                return Err(EnvironmentError::DirectoryReplaced(own));
+            }
+            _ => return Err(EnvironmentError::CommandNotFound(name.to_owned())),
         }
         let id = random_digits()?;
         let mut variables = vec![("HOME", HOME), (JOB, id.as_str())];
@@ -89,7 +118,7 @@ impl Environments<'_> {
         }
         let program = Program {
             arguments: job.arguments.iter().map(String::as_str).collect(),
-            directory: HOME,
+            directory: own.as_ref().map_or(HOME, |(_, inside)| inside),
             variables,
         };
         let mut processes = Processes {

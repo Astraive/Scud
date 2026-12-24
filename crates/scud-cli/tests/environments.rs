@@ -2,6 +2,7 @@
 //! stop at any of them. What Podman really does is tested in `runtimes/oci-podman`.
 
 mod exports;
+mod placement;
 
 use std::{
     collections::BTreeMap,
@@ -10,7 +11,7 @@ use std::{
     panic,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Mutex, atomic::Ordering::Relaxed},
     thread,
     time::{Duration, UNIX_EPOCH},
 };
@@ -52,6 +53,10 @@ struct Held {
     problems: Vec<RuntimeProblem>,
     /// What runs in every root.
     programs: Vec<String>,
+    /// Where the directory that a root shares went, if something else has its name now.
+    moved: Option<PathBuf>,
+    /// Where the last program was started.
+    started_in: String,
     os_release: Option<&'static str>,
     sources: Option<String>,
 }
@@ -218,8 +223,19 @@ impl Runtime for StandIn {
     fn execute(&self, name: &str, program: &Program) -> Result<Finished, EnvironmentError> {
         self.call("execute", name)?;
         assert_eq!(self.held().containers[name].1, "running");
+        // The directories that the root got when it was started.
+        let shares = self.held().shares[name].clone();
+        let moved = self.held().moved.clone();
+        let outside = |word: &&str| {
+            let place = shares.iter().find_map(|share| {
+                let source = moved.clone().unwrap_or(PathBuf::from(&share.source));
+                let rest = word.strip_prefix(&share.target)?;
+                Some(format!("{}{rest}", source.display()))
+            });
+            place.unwrap_or((*word).to_owned())
+        };
         let done = Command::new(program.arguments[0])
-            .args(&program.arguments[1..])
+            .args(program.arguments[1..].iter().map(outside))
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .output()
@@ -239,6 +255,7 @@ impl Runtime for StandIn {
     ) -> Result<Child, EnvironmentError> {
         self.call("attach", &format!("{streams:?}"))?;
         assert_eq!(self.held().containers[name].1, "running");
+        self.held().started_in = program.directory.to_owned();
         let input = match streams {
             Streams::Output => Stdio::null(),
             _ => Stdio::inherit(),
@@ -340,6 +357,7 @@ struct Shell {
     answer: Option<bool>,
     asked: Mutex<String>,
     uid: u32,
+    directory_of_caller: Option<PathBuf>,
 }
 
 impl Shell {
@@ -352,6 +370,7 @@ impl Shell {
             answer: None,
             asked: Mutex::default(),
             uid: 1000,
+            directory_of_caller: None,
         }
     }
 
@@ -387,7 +406,7 @@ impl Shell {
             programs: "/usr/bin".into(),
             now: &|| UNIX_EPOCH + Duration::from_secs(1_798_000_000),
             operations: self.path("operations"),
-            actor_uid: 1000,
+            actor_uid: self.uid,
             ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: None,
             places: Some(self.places()),
@@ -403,6 +422,7 @@ impl Shell {
                 input_is_terminal: terminal,
                 output_is_terminal: terminal,
                 terminal_type: Some("xterm".to_owned()),
+                directory: self.directory_of_caller.clone(),
             }),
         };
         let line = ["scud"].iter().chain(words);
@@ -476,11 +496,15 @@ impl Shell {
     }
 
     fn code(&self, line: &str) -> String {
-        let result = self.json(line);
-        result["diagnostics"][0]["code"]
-            .as_str()
-            .unwrap_or("none")
-            .to_owned()
+        loop {
+            let result = self.json(line);
+            let code = result["diagnostics"][0]["code"].as_str();
+            // A program that another test starts right now has a copy of every open lock for a
+            // moment, also of one that was just dropped.
+            if code != Some("environment-busy") {
+                return code.unwrap_or("none").to_owned();
+            }
+        }
     }
 
     fn create(&self, name: &str) -> Value {
@@ -1338,6 +1362,33 @@ fn users_of_an_idle_root_who_come_at_once_all_get_it() {
     }
 }
 
+/// All of them have the same approved plan and the same request.
+#[test]
+fn of_equal_requests_at_once_one_changes_the_root() {
+    let shell = Shell::with_world();
+    let line = "install jq --env work";
+    let shown = shell.ask(&format!("{line} --dry-run"));
+    let plan = shown["payload"]["plan"]["id"].as_str().unwrap();
+    let line = format!("{line} --plan {plan} --request once");
+    let results = thread::scope(|scope| {
+        let jobs = [(); 4].map(|()| scope.spawn(|| shell.ask(&line)));
+        jobs.map(|job| job.join().unwrap())
+    });
+    let count = |status: &str| results.iter().filter(|one| one["status"] == status).count();
+    assert_eq!(
+        (count("success"), count("unchanged")),
+        (1, 3),
+        "{results:#?}"
+    );
+    let receipt = |result: &Value| result["payload"]["receipt"].clone();
+    assert!(
+        results
+            .iter()
+            .all(|one| receipt(one) == receipt(&results[0]))
+    );
+    assert_eq!(shell.world().applied.load(Relaxed), 1);
+}
+
 #[test]
 fn a_job_that_outlives_its_scud_keeps_the_root() {
     let shell = Shell::new();
@@ -1475,6 +1526,49 @@ fn a_project_is_shared_only_after_a_preview_and_never_replaced_by_more() {
         shell.json("inspect dev")["payload"]["access"],
         preview["payload"]["access"]
     );
+    // A program starts where its caller is, if that is in the project. Being somewhere else gives
+    // it nothing more, also beside the project or in a link to the outside.
+    fs::create_dir(project.join("src")).unwrap();
+    fs::create_dir(home.join("code/app-2")).unwrap();
+    for (place, expected) in [
+        ("code/app", "/projects/app"),
+        ("code/app/src", "/projects/app/src"),
+        ("code", "/home"),
+        ("code/app-2", "/home"),
+        ("", "/home"),
+    ] {
+        shell.directory_of_caller = Some(home.join(place).components().collect());
+        let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
+        assert_eq!(end, End::Program(0));
+        assert_eq!(shell.runtime.held().started_in, expected, "{place}");
+        let shares = &shell.runtime.held().shares[&first];
+        assert_eq!(
+            (shares.len(), &shares[0].source[..]),
+            (1, project.to_str().unwrap())
+        );
+    }
+    fs::remove_dir(project.join("src")).unwrap();
+    // The project is replaced while the root runs. The root still has the old one.
+    let old = home.join("code/old");
+    fs::rename(&project, &old).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::create_dir(project.join("new")).unwrap();
+    shell.runtime.held().moved = Some(old.clone());
+    shell.calls();
+    for place in [project.join("new"), project.clone()] {
+        shell.directory_of_caller = Some(place);
+        let (end, _, errors) = shell.start(&["exec", "dev", "--", "true"], false);
+        assert_eq!(end, End::Program(125));
+        let reason = "was replaced while the root runs";
+        assert!(errors.contains(reason), "{errors}");
+    }
+    assert!(!shell.calls().iter().any(|call| call.starts_with("attach")));
+    // The next start of the root has the new one.
+    shell.runtime.held().moved = None;
+    let (end, ..) = shell.start(&["exec", "dev", "--", "true"], false);
+    assert_eq!(end, End::Program(0));
+    fs::remove_dir_all(&project).unwrap();
+    fs::rename(&old, &project).unwrap();
     // Nobody else gets a directory in it, where a program of this one could exchange it.
     fs::create_dir(project.join("part")).unwrap();
     let inner = format!(

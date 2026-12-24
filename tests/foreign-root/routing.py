@@ -46,13 +46,32 @@ def check_routing(lab, native):
     routing = Routing(lab, native)
     heading("Two sources with the same name")
     root = lab.scud(CREATE.format("work"))["payload"]["environment"]["generations"][0]["root"]
+    environment = lab.environment("work")["environmentId"]
+    configure(routing, root, [environment])
+
+    host, guest = lab.host(), routing.guest(root)
+    lookups(routing, environment)
+    chosen = choices(routing, environment)
+    expect(routing.guest(root) == guest and lab.host() == host,
+           "neither the searches nor the previews changed a package of the host or the root")
+    install(routing, environment, root, guest, chosen)
+    refusals(routing, environment, root)
+    lab.scud("remove work --yes")
+    bootstrap(routing)
+    expect(lab.host() == host, "the host's packages, repositories and keyrings are unchanged")
+    forget(routing)
+    clean(lab)
+
+
+def configure(routing, root, environments):
+    """Ubuntu's own repositories as sources, with the keys from the approved image."""
+    lab = routing.lab
     lab.text(f"podman cp {root}:{KEYRING} ~/ubuntu.gpg")
     home = lab.text("echo ~")
     lab.text("mkdir -p ~/.config/scud && cat > ~/.config/scud/settings.toml << 'END'\n"
              + "schema = 1\n"
              + "".join(SETTINGS.format(id=id, suite=suite, home=home) for id, suite in SOURCES.items())
              + "END")
-    environment = lab.environment("work")["environmentId"]
     for id in SOURCES:
         review = routing.scud(f"sources approve {id}")["payload"]["review"]
         expect(SIGNED_BY in review["keys"], "the review shows the fingerprint that Ubuntu publishes")
@@ -62,19 +81,12 @@ def check_routing(lab, native):
             print(json.dumps(fetched["diagnostics"], indent=2))
         [source] = fetched["payload"]["sources"]
         print(json.dumps({**source["snapshot"], "pages": len(source["snapshot"]["pages"])}, indent=2))
-        expect(fetched["status"] == "success" and source["environments"] == [environment],
-               f"{id} knows the environment that has the same release")
+        expect(fetched["status"] == "success" and source["environments"] == environments,
+               f"{id} knows every environment that has the same release")
 
-    host, guest = lab.host(), routing.guest(root)
-    lookups(routing, environment)
-    chosen = choices(routing, environment)
-    expect(routing.guest(root) == guest and lab.host() == host,
-           "neither the searches nor the previews changed a package of the host or the root")
-    install(routing, environment, root, guest, chosen)
-    refusals(routing, environment, root)
-    expect(lab.host() == host, "the host's packages, repositories and keyrings are unchanged")
-    lab.text("rm -r ~/.config/scud ~/.local/share/scud/sources ~/ubuntu.gpg")
-    clean(lab)
+
+def forget(routing):
+    routing.lab.text("rm -r ~/.config/scud ~/.local/share/scud/sources ~/ubuntu.gpg")
 
 
 def lookups(routing, environment):
@@ -160,3 +172,99 @@ def refusals(routing, environment, root):
     lost = routing.scud("install ubuntu-24.04:nano")
     expect(lost["status"] == "failed" and lost["target"]["environmentId"] == environment,
            "an environment whose root is gone is an error, and nothing else is tried")
+
+
+def held(lab):
+    """What of environments there is: the record, containers, images and volumes."""
+    return lab.text("sha256sum ~/.local/share/scud/environments/registry.json; podman ps --all --format '{{.ID}} {{.Status}}'; "
+                    "podman images --format '{{.ID}}'; podman volume ls --quiet")
+
+
+def interrupted(routing, environment):
+    """Scud and the whole root are stopped while dpkg works. Nobody named the environment."""
+    lab = routing.lab
+    package = "ubuntu-updates:python3"
+    plan = routing.scud(f"install {package} --dry-run")["payload"]["plan"]
+    expect(plan["target"]["environmentId"] == environment, "the package would go into the environment that is there")
+    line = f"install {package} --plan {plan['id']} --request later"
+    root = lab.environment("ubuntu-24.04")["generations"][0]["root"]
+    running = f"podman top {root} args 2> /dev/null | grep -q 'dpkg .*--status-fd'"
+    lab.text(f"scud {line} > /dev/null 2>&1 & builder=$!; until {running} || ! kill -0 $builder; do :; done; "
+             f"kill -KILL $builder; podman kill {root}")
+    before = lab.text("podman ps --all --quiet | sort")
+    unknown = routing.scud(line)
+    print(f"     {unknown['codes']}: {unknown['diagnostics'][0]['message']}")
+    expect(unknown["codes"] == ["operation-unresolved"], "the same request says that nobody knows how it ended")
+    routing.scud("reconcile")
+    found = [routing.scud(asked) for asked in (line, f"{line} --env ubuntu-24.04")]
+    print(f"     {[one['codes'] for one in found]}")
+    expect(all(one["codes"][0] in ("needs-repair", "not-applied") and one["payload"]["receipt"]["operationId"] ==
+               found[0]["payload"]["receipt"]["operationId"] for one in found),
+           "and afterwards what was found, and proposes no other environment")
+    expect(lab.text("podman ps --all --quiet | sort") == before, "no root was made for it")
+    new = routing.scud(f"install {package} --dry-run")
+    print(f"     without the request: {new['diagnostics'][:1]}")
+
+
+def bootstrap(routing):
+    """No environment fits, so Scud proposes one. Only somebody who accepts it makes it, and only once."""
+    heading("The environment that is missing")
+    lab = routing.lab
+    line = "install ubuntu-updates:jq"
+    before = held(lab)
+    asked = routing.scud(f"{line} --dry-run")
+    proposal = asked["payload"]["pending"]["proposal"]
+    print(json.dumps(asked["payload"]["pending"], indent=2))
+    expect(asked["codes"] == ["environment-required"] and proposal["image"]["origin"] == "docker.io/library/ubuntu"
+           and proposal["scope"] == "user" and not any(row["added"] for row in proposal["access"]),
+           "the preview names the image, the owner and what the environment could reach")
+    expect(routing.scud(line)["payload"]["pending"]["proposal"] == proposal and held(lab) == before,
+           "asking again and going away leaves no record, container, image or volume")
+    # A project in its reach is more than this request asked for.
+    lab.text("mkdir -p ~/scud-place && touch ~/scud-place/file")
+    home = lab.text("echo ~")
+    wide = lab.scud(f"create wide --distro ubuntu --release 24.04 --share project={home}/scud-place --yes")
+    seen = routing.scud(f"{line} --dry-run")
+    print(json.dumps(seen["payload"]["routing"]["environments"], indent=2))
+    [fit] = seen["payload"]["routing"]["environments"]
+    expect(fit["misfits"] == ["access"] and seen["codes"] == ["environment-required"],
+           "a root that can reach a project is not taken by itself")
+    routing.scud("sources refresh --env wide")
+    named = routing.scud(f"{line} --dry-run --env wide")
+    expect(named["target"]["environmentId"] == wide["target"]["environmentId"] and named["target"]["generation"] == 1,
+           "naming it takes it, in its first generation")
+    lab.scud("rebuild wide")
+    routing.scud("sources refresh --env wide")
+    stale = routing.scud(f"{line} --env wide --plan {named['payload']['plan']['id']}")
+    print(f"     {stale['codes']}, now for generation {stale['target']['generation']}")
+    expect(stale["codes"] == ["stale-plan"] and stale["target"]["generation"] == 2, "after a rebuild that plan is stale")
+    lab.scud("remove wide --yes")
+    lab.text("rm -r ~/scud-place")
+
+    old = routing.scud(f"{line} --new-env {proposal['id']}")
+    expect(old["codes"] == ["stale-proposal"], "another environment was made since, so the old proposal is over")
+    proposal = routing.scud(f"{line} --dry-run")["payload"]["pending"]["proposal"]["id"]
+    before = set(lab.text("podman ps --all --quiet").split())
+    lab.text(f"""for one in 1 2; do scud {line} --new-env {proposal} --json < /dev/null > /tmp/scud-$one 2> /dev/null & done
+        scud {line} --new-env {proposal} --scope system --json < /dev/null > /tmp/scud-3 2> /dev/null; wait""")
+    *same, system = (json.loads(lab.text(f"cat /tmp/scud-{one} && rm /tmp/scud-{one}")) for one in (1, 2, 3))
+    for one in same:
+        if not one["payload"]:
+            print(json.dumps(one, indent=2))
+    made = [one["payload"]["routing"]["created"] for one in same]
+    print(f"     made: {made}; the system's: {[one['code'] for one in system['diagnostics']]}")
+    [environment] = [one for one in made if one]
+    expect({one["target"]["environmentId"] for one in same} == {environment} and made.count(None) == 1,
+           "two that accept it at once get one environment, which one of them made")
+    expect(len(set(lab.text("podman ps --all --quiet").split()) - before) == 1, "there is one root more")
+    expect(system["status"] == "rejected" and system["payload"] is None, "a request for the system's scope does not join")
+    plans = {one["payload"]["plan"]["id"] for one in same}
+    approved = f"{line} --plan {plans.pop()} --request first"
+    done = routing.scud(approved)
+    expect(not plans and done["status"] == "success" and done["target"]["environmentId"] == environment,
+           "both have the same plan, and approving it installs the package")
+    again = routing.scud(approved)
+    expect(again["status"] == "unchanged" and again["payload"]["receipt"] == done["payload"]["receipt"],
+           "the same request again has that answer")
+    interrupted(routing, environment)
+    lab.scud("remove ubuntu-24.04 --yes")

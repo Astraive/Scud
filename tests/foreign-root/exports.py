@@ -12,10 +12,10 @@ JQ = "jq-ubuntu-24.04"
 
 
 class Host:
-    def __init__(self, lab, native):
+    def __init__(self, lab, native, names=("work", "play")):
         self.lab, self.native = lab, native
         self.roots, self.ids = {}, {}
-        for name in ("work", "play"):
+        for name in names:
             self.create(name)
 
     def create(self, name, command=CREATE):
