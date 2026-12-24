@@ -49,4 +49,4 @@ jobs:
           sudo install -m 755 target/debug/scud /usr/local/bin/scud
           scud --version
       - name: Probe
-        run: python3 -B tests/foreign-root/probe.py
+        run: python3 -B tests/foreign-root/run_host.py distributions

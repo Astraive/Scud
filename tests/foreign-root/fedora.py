@@ -114,6 +114,19 @@ def refusals(work):
     work.inside(WRAPPER.format(case='*" replay "*) echo Complete!; exit 0 ;;'))
     claimed = work.scud(f"install jq --plan {plan['id']}")
     if "receipt" not in claimed["payload"]:
+        import difflib
+        dump = "dnf5 --dump-main-config; echo; echo == $?; dnf5 '--dump-repo-config=*'; echo == $?; true"
+        third = work.scud("install jq --dry-run")["payload"]["plan"]
+        texts = [work.inside(dump) for _ in range(2)]
+        work.inside(UNWRAP)
+        fourth = work.scud("install jq --dry-run")["payload"]["plan"]
+        texts.append(work.inside(dump))
+        for one in (plan, claimed["payload"]["plan"], third, fourth):
+            print("authority:", json.dumps(one["inputs"]["authority"]), one["id"])
+        for text in texts:
+            print("diff:", "\\n".join(difflib.unified_diff(texts[0].splitlines(), text.splitlines(), lineterm="", n=0))[:3000])
+        print(texts[0][:8000])
+        print(work.inside("rpm -q dnf5 rpm; ls -la --time-style=full-iso /usr/bin/dnf5* /etc/dnf /etc/yum.repos.d; date"))
         print(json.dumps(claimed["diagnostics"], indent=2), claimed["progress"])
     expect("receipt" in claimed["payload"], "it was carried out")
     outcome = claimed["payload"]["receipt"]["outcome"]
