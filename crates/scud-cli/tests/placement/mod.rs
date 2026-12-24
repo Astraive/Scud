@@ -1,6 +1,8 @@
 //! Which environment a package of a configured source goes into, and how a missing one is made.
 //! The source is a signed one of this test, read by the real `curl` and `gpgv`.
 
+mod requests;
+
 use scud_core::{Digest, EnvironmentState};
 
 use super::*;
@@ -20,39 +22,7 @@ impl Shell {
         shell.world = Some(world);
 
         let keyring = shell.path("public.gpg");
-        let release = shell.path("mirror/dists/noble");
-        let pages = release.join("main/binary-amd64");
-        fs::create_dir_all(&pages).unwrap();
-        let listed = format!(
-            "Package: jq\nVersion: 1.0-1\nArchitecture: amd64\nFilename: jq.deb\nSHA256: {}\n\
-             Description: jq\n\n",
-            Digest::of("jq")
-        );
-        fs::write(pages.join("Packages"), listed).unwrap();
-        // `Packages.gz` is what Scud fetches, and its digest is in the signed file.
-        let script = r#"set -e
-            gzip -n main/binary-amd64/Packages
-            file=main/binary-amd64/Packages.gz
-            printf '%s\n' 'Origin: Ubuntu' 'Suite: noble' 'Codename: noble' 'Version: 24.04' \
-                'Date: Thu, 25 Apr 2024 15:10:33 UTC' 'Architectures: amd64' 'SHA256:' \
-                " $(sha256sum < $file | cut -d ' ' -f 1) $(stat -c %s $file) $file" > Release
-            sign() { gpg --batch --quiet --pinentry-mode loopback --passphrase '' "$@"; }
-            sign --quick-gen-key 'Test <test@invalid>' ed25519 sign never
-            sign --output "$1" --export
-            sign --output InRelease --clearsign Release
-            gpgconf --kill all"#;
-        let home = shell.path("gnupg");
-        fs::create_dir(&home).unwrap();
-        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-        let done = Command::new("/bin/sh")
-            .args(["-c", script, "sh"])
-            .arg(&keyring)
-            .current_dir(&release)
-            .env("GNUPGHOME", &home)
-            .output()
-            .unwrap();
-        let errors = String::from_utf8_lossy(&done.stderr);
-        assert!(done.status.success(), "{errors}");
+        shell.list_version("1.0-1");
         *shell.world().keys.write().unwrap() = Some(Digest::of_file(&keyring).unwrap());
         let settings = format!(
             "schema = 1\n[[sources]]\nid = \"{ID}\"\necosystem = \"apt\"\n\
@@ -74,6 +44,43 @@ impl Shell {
         }
         shell.calls();
         shell
+    }
+
+    /// Makes the mirror offer this version. The keys stay the same.
+    fn list_version(&self, version: &str) {
+        let release = self.path("mirror/dists/noble");
+        let pages = release.join("main/binary-amd64");
+        fs::create_dir_all(&pages).unwrap();
+        let listed = format!(
+            "Package: jq\nVersion: {version}\nArchitecture: amd64\nFilename: jq.deb\nSHA256: {}\n\
+             Description: jq\n\n",
+            Digest::of("jq")
+        );
+        fs::write(pages.join("Packages"), listed).unwrap();
+        // `Packages.gz` is what Scud fetches, and its digest is in the signed file.
+        let script = r#"set -e
+            gzip -nf main/binary-amd64/Packages
+            file=main/binary-amd64/Packages.gz
+            printf '%s\n' 'Origin: Ubuntu' 'Suite: noble' 'Codename: noble' 'Version: 24.04' \
+                'Date: Thu, 25 Apr 2024 15:10:33 UTC' 'Architectures: amd64' 'SHA256:' \
+                " $(sha256sum < $file | cut -d ' ' -f 1) $(stat -c %s $file) $file" > Release
+            sign() { gpg --batch --yes --quiet --pinentry-mode loopback --passphrase '' "$@"; }
+            test -e "$1" || sign --quick-gen-key 'Test <test@invalid>' ed25519 sign never
+            sign --output "$1" --export
+            sign --output InRelease --clearsign Release
+            gpgconf --kill all"#;
+        let home = self.path("gnupg");
+        fs::create_dir_all(&home).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        let done = Command::new("/bin/sh")
+            .args(["-c", script, "sh"])
+            .arg(self.path("public.gpg"))
+            .current_dir(&release)
+            .env("GNUPGHOME", &home)
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{errors}");
     }
 
     fn registry(&self) -> EnvironmentRegistry {

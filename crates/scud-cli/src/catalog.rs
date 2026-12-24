@@ -8,7 +8,7 @@ use std::{
 
 use scud_catalog::{Catalog, Looked};
 use scud_core::{
-    CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
+    Asked, CatalogDetail, CatalogEntry, Cause, ChangeRequest, Considered, Decision, Digest,
     EffectiveSettings, Envelope, EnvironmentFit, EnvironmentId, EnvironmentRecord, Error,
     Freshness, HostComponent, InstalledInstance, InstalledPackage, Misfit, MissingEnvironment,
     Operation, PackageCandidate, PackageDetail, PackageIndex, PackageSelector, Payload,
@@ -288,6 +288,7 @@ fn absent(
 pub struct Installation<'a> {
     pub selector: &'a PackageSelector,
     pub requester: &'a Requester,
+    pub asked: &'a Asked,
     pub options: &'a ChangeOptions,
     /// The proposal of an environment that somebody accepted.
     pub accepted: Option<&'a RequestId>,
@@ -305,6 +306,7 @@ pub fn install(
     let &Installation {
         selector,
         requester,
+        asked,
         options,
         accepted,
         json,
@@ -317,15 +319,17 @@ pub fn install(
         refused(Cause::StaleProposal(reason.to_owned()))
     };
     let router = Router::new(context.backends, settings);
-    let mut apply = || {
-        let request = change::Request {
-            change: ChangeRequest::Install,
-            package: Some(selector),
-            requester: Some(requester),
-            chosen: None,
-        };
-        change::run(&request, options, json, &router, context, progress)
+    let request = change::Request {
+        change: ChangeRequest::Install,
+        package: Some(selector),
+        requester: Some(requester),
+        asked,
+        chosen: None,
     };
+    if let Some(answer) = change::answered(&request, options, &router, context)? {
+        return Ok(answer);
+    }
+    let mut apply = || change::run(&request, options, json, &router, context, progress);
     let directory = sources::directory(context);
     let scope =
         scope(selector, &BTreeSet::new(), settings, &directory, context).map_err(refused)?;
@@ -444,6 +448,7 @@ pub fn install(
             let cause = Cause::EnvironmentRequired {
                 package: name_of(&hit),
                 userland: userland.join(" "),
+                unfit: same_userland(&routing.environments),
             };
             (cause, proposal)
         }
@@ -497,6 +502,13 @@ pub fn install(
         envelope.warn(warning);
     }
     Ok(envelope)
+}
+
+/// Those that are of the right distribution, release and CPU, and still not taken.
+fn same_userland(fits: &[EnvironmentFit]) -> Vec<EnvironmentFit> {
+    let others = [Misfit::Distribution, Misfit::Release, Misfit::Architecture];
+    let is_other = |fit: &&EnvironmentFit| fit.misfits.iter().any(|one| others.contains(one));
+    fits.iter().filter(|fit| !is_other(fit)).cloned().collect()
 }
 
 /// The environment that a package goes into. One that fits is taken by itself. A named one only
@@ -630,6 +642,7 @@ fn in_environment(
         change: ChangeRequest::Install,
         package: Some(&selector),
         requester: Some(installation.requester),
+        asked: installation.asked,
         chosen: Some(change::Chosen {
             name: name_of(hit),
             sha256: hit.placement.artifact_sha256.clone(),

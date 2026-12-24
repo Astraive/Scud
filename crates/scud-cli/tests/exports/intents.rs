@@ -23,6 +23,30 @@ fn applied(shell: &Shell) -> usize {
 }
 
 #[test]
+fn an_interruption_after_the_change_loses_no_requester() {
+    let shell = Shell::with_world();
+    shell.change("install jq --env work");
+    shell.ask("export jq --env work");
+    // The export is looked at again after every change of its environment.
+    *shell.world().version.write().unwrap() = "2.0-1".to_owned();
+    let line = "install jq --env work --for profile:web";
+    let plan = shell.ask(&format!("{line} --dry-run"))["payload"]["plan"]["id"].clone();
+    *shell.world().accident.write().unwrap() = Some(world::Accident::KilledLater);
+    let line = format!("{line} --plan {} --request r", plan.as_str().unwrap());
+    let ended = panic::catch_unwind(panic::AssertUnwindSafe(|| shell.ask(&line)));
+    assert!(ended.is_err());
+    // What is left to do is not hidden behind an outcome.
+    assert_eq!(code(&shell.ask(&line)), "operation-unresolved");
+    assert_eq!(shell.ask("reconcile")["status"], "success");
+    let again = shell.ask(&line);
+    assert_eq!(again["status"], "unchanged", "{again:#}");
+    assert_eq!(why(&shell, "jq --env work").0, ["manual", "profile:web"]);
+    let export = shell.ask("exports jq-ubuntu-24.04")["payload"]["exports"][0].clone();
+    assert_eq!(export["provider"]["versionRaw"], "2.0-1");
+    assert_eq!(applied(&shell), 2);
+}
+
+#[test]
 fn several_requests_keep_one_package() {
     let shell = Shell::with_world();
     shell.change("install jq --env work");

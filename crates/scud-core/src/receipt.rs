@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, fmt};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Approval, Effect, Event, Evidence, InstallReason, InstalledPackage, Plan, Proposal, Requester,
-    Timestamp,
+    Approval, Effect, EnvironmentId, Event, Evidence, InstallReason, InstalledPackage, Plan,
+    Proposal, Requester, Scope, Timestamp,
     inventory::{Difference, differences},
 };
 
@@ -80,6 +80,18 @@ pub struct Outcome {
     pub problems: Vec<String>,
 }
 
+/// A request as somebody typed it, before Scud chose an environment, a source and a version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Asked {
+    /// `None` for an update.
+    pub package: Option<String>,
+    /// `None` unless the command named one.
+    pub environment: Option<EnvironmentId>,
+    /// `None` unless the command named one.
+    pub scope: Option<Scope>,
+}
+
 /// The record of one operation. It exists before the native package manager is started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -89,6 +101,9 @@ pub struct Receipt {
     /// Whoever asked for the package. `None` for an update, and in older records.
     #[serde(default)]
     pub requester: Option<Requester>,
+    /// What a repeated request is compared with. `None` in older records.
+    #[serde(default)]
+    pub asked: Option<Asked>,
     pub plan: Plan,
     /// `None` when nothing had to change, so nobody was asked.
     pub approval: Option<Approval>,
