@@ -180,6 +180,32 @@ def held(lab):
                     "podman images --format '{{.ID}}'; podman volume ls --quiet")
 
 
+def interrupted(routing, environment):
+    """Scud and the whole root are stopped while dpkg works. Nobody named the environment."""
+    lab = routing.lab
+    package = "ubuntu-updates:python3"
+    plan = routing.scud(f"install {package} --dry-run")["payload"]["plan"]
+    expect(plan["target"]["environmentId"] == environment, "the package would go into the environment that is there")
+    line = f"install {package} --plan {plan['id']} --request later"
+    root = lab.environment("ubuntu-24.04")["generations"][0]["root"]
+    running = f"podman top {root} args 2> /dev/null | grep -q 'dpkg .*--status-fd'"
+    lab.text(f"scud {line} > /dev/null 2>&1 & builder=$!; until {running} || ! kill -0 $builder; do :; done; "
+             f"kill -KILL $builder; podman kill {root}")
+    before = lab.text("podman ps --all --quiet | sort")
+    unknown = routing.scud(line)
+    print(f"     {unknown['codes']}: {unknown['diagnostics'][0]['message']}")
+    expect(unknown["codes"] == ["operation-unresolved"], "the same request says that nobody knows how it ended")
+    routing.scud("reconcile")
+    found = [routing.scud(asked) for asked in (line, f"{line} --env ubuntu-24.04")]
+    print(f"     {[one['codes'] for one in found]}")
+    expect(all(one["codes"][0] in ("needs-repair", "not-applied") and one["payload"]["receipt"]["operationId"] ==
+               found[0]["payload"]["receipt"]["operationId"] for one in found),
+           "and afterwards what was found, and proposes no other environment")
+    expect(lab.text("podman ps --all --quiet | sort") == before, "no root was made for it")
+    new = routing.scud(f"install {package} --dry-run")
+    print(f"     without the request: {new['diagnostics'][:1]}")
+
+
 def bootstrap(routing):
     """No environment fits, so Scud proposes one. Only somebody who accepts it makes it, and only once."""
     heading("The environment that is missing")
@@ -233,7 +259,12 @@ def bootstrap(routing):
     expect(len(set(lab.text("podman ps --all --quiet").split()) - before) == 1, "there is one root more")
     expect(system["status"] == "rejected" and system["payload"] is None, "a request for the system's scope does not join")
     plans = {one["payload"]["plan"]["id"] for one in same}
-    done = routing.scud(f"{line} --plan {plans.pop()}")
+    approved = f"{line} --plan {plans.pop()} --request first"
+    done = routing.scud(approved)
     expect(not plans and done["status"] == "success" and done["target"]["environmentId"] == environment,
            "both have the same plan, and approving it installs the package")
+    again = routing.scud(approved)
+    expect(again["status"] == "unchanged" and again["payload"]["receipt"] == done["payload"]["receipt"],
+           "the same request again has that answer")
+    interrupted(routing, environment)
     lab.scud("remove ubuntu-24.04 --yes")

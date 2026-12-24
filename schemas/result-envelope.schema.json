@@ -1496,7 +1496,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "operationId", "requester", "plan", "approval", "evidence", "startedAt", "completion", "outcome", "events"
+        "operationId", "requester", "asked", "plan", "approval", "evidence", "startedAt", "completion", "outcome",
+        "events"
       ],
       "properties": {
         "events": {
@@ -1535,6 +1536,20 @@
         "requester": {
           "description": "Whoever asked for the package. Null for an update, and in older records.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/requester" }]
+        },
+        "asked": {
+          "description": "The request as somebody typed it, before Scud chose anything. Null in older records.",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["package", "environment", "scope"],
+          "properties": {
+            "package": { "description": "Null for an update.", "type": ["string", "null"] },
+            "environment": {
+              "description": "Null unless the command named one.",
+              "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }]
+            },
+            "scope": { "description": "Null unless the command named one.", "enum": ["system", "user", null] }
+          }
         },
         "plan": { "$ref": "#/$defs/plan" },
         "approval": {

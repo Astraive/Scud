@@ -50,9 +50,12 @@ What changed is in the outcome of the record. What did not is what the digest of
 ## Requests
 
 - **The same request in the same environment has one operation.** Repeating the command returns what is recorded, with the status `unchanged`, and starts nothing. If the outcome is not known, the answer is `operation-unresolved`.
-- **It is looked up before a plan is made and again under the lock**, so of several at once one carries it out.
+- **It is looked up before a source and an environment are chosen**, and again under the lock, so of several at once one carries it out. What was done already changes what Scud would choose now: the environment may need repair, or the source may have a newer version. A lookup after that choice would propose a second environment for the same request.
+- **The record has the command as it was typed**, in `asked`: the package, and `--env` and `--scope` if they were given. That is compared, and never the chosen version.
 - **For something else, the ID is refused**, and also for a newer generation of the environment. What was done to the old root says nothing about the new one.
-- **One request can go to several environments.** Each has an operation with a complete history of its own. There is no operation over several roots, and nothing says that all of them ended in the same way.
+- **One request can go to several environments**, if each command names its own with `--env`. Without it, the answer is that of the command that did not name one either. Each has an operation with a complete history of its own. There is no operation over several roots, and nothing says that all of them ended in the same way.
+
+The outcome is written last, after who asked for the package and its exports are up to date. If Scud is stopped in between, the operation is unresolved, and `scud reconcile` does the rest.
 
 ## Versions
 

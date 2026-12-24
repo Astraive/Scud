@@ -77,6 +77,11 @@ impl Journal {
         paths.iter().map(|path| self.read(path)).collect()
     }
 
+    /// Whether anybody ever changed something here through Scud, or is about to.
+    pub fn exists(&self) -> bool {
+        self.directory.exists()
+    }
+
     /// Waits until the deadline for another process that changes the machine through Scud.
     pub fn lock(&self, deadline: Instant) -> Result<JournalWriter<'_>, StoreError> {
         // Everybody may see what changed the system, as in the native log.

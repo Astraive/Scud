@@ -13,6 +13,11 @@
     "receipt": {
       "operationId": "20261223T042640Z-1",
       "requester": "manual",
+      "asked": {
+        "package": "jq",
+        "environment": null,
+        "scope": null
+      },
       "plan": {
         "id": "1-44ba4e5a-fcc43808-5f645d37-5c2ab4ff2552f6b1ad8b42228e7999defe040f34fefaf3246cb39ef3eeb0b36b",
         "change": "install",
