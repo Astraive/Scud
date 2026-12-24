@@ -160,10 +160,17 @@ class Machine(run_proof.Machine):
             time.sleep(2)
 
     def windows(self):
-        listed = self.in_session("xprop -root _NET_CLIENT_LIST")
-        ids = set(graphics.windows(listed, {}))
-        details = {one: self.in_session(f"xprop -id {one} WM_NAME WM_CLASS _NET_WM_PID; xwininfo -id {one}") for one in ids}
-        return graphics.windows(listed, details)
+        """A window can close between the list and the questions about it, so the list has to be the same afterwards."""
+        def listed():
+            return self.in_session("xprop -root _NET_CLIENT_LIST")
+
+        for _ in range(10):
+            before = listed()
+            details = {one: self.in_session(f"{{ xprop -id {one} WM_NAME WM_CLASS _NET_WM_PID; xwininfo -id {one}; }} 2>&1 || true")
+                       for one in graphics.windows(before, {})}
+            if listed() == before:
+                return graphics.windows(before, details)
+        raise Stop("the list of windows does not come to rest")
 
     def process_facts(self, pid):
         out = self.operator(f"""test -d /proc/{int(pid)} || exit 0
