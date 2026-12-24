@@ -21,7 +21,7 @@ type Result<T> = std::result::Result<T, BackendFailure>;
 
 /// Prints the versions and the digest of the whole effective configuration.
 const AUTHORITY: &str = "dpkg-query --show --showformat '${Version}\\n' apt dpkg &&
-    apt-config dump | sha256sum | cut -d ' ' -f 1";
+    text=$(apt-config dump) && printf '%s\\n' \"$text\" | sha256sum | cut -d ' ' -f 1";
 
 /// Prints the size and name of every downloaded package. Debian's image has no place for them yet.
 const CACHED: &str = r#"eval "$(apt-config shell cache Dir::Cache::archives/d)"
