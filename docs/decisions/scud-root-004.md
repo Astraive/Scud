@@ -22,7 +22,7 @@ The record keeps its own state. `scud env list` shows both, because they answer 
 1. The name or ID leads to one environment, and `--generation` can require that it still has a certain root. The lock belongs to that root. After waiting for it, Scud reads the record again.
 2. The program is looked up inside. So a missing program is told from a missing root before anything is started.
 3. Podman connects the program to the streams of Scud. With `--tty`, and only then, it gets a terminal.
-4. The program runs as root of the container, starts in `/home` and has it as `$HOME`, because only that outlives the root. If the caller is in a [shared directory](scud-grant-001.md), it starts at the same place in there. Scud compares the kernel's own name of the directory, without symbolic links, with the recorded shares of the root. Any other directory changes nothing: nothing is shared for it, and the program is not told about it. It gets no variable of the caller except the type of a terminal.
+4. The program runs as root of the container, starts in `/home` and has it as `$HOME`, because only that outlives the root. If the caller is in a [shared directory](scud-grant-001.md), it starts at the same place in there. Scud compares the kernel's own name of the directory, without symbolic links, with the recorded shares of the root. A root keeps the directory that it was started with, so Scud also compares its device and inode in the root with the caller's, and refuses if somebody replaced it since. Any other directory changes nothing: nothing is shared for it, and the program is not told about it. It gets no variable of the caller except the type of a terminal.
 
 ## Interruptions
 
