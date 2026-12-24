@@ -175,6 +175,12 @@ impl EnvironmentRegistry {
             if existing.is_some() {
                 return Ok(None);
             }
+            // So may one that shares something else.
+            let taken = registry.shares();
+            for share in &root.shares {
+                let apart = share.apart(taken.iter());
+                apart.map_err(|problem| EnvironmentError::ShareRefused(vec![problem]))?;
+            }
             let generation = match place {
                 Place::New(name) => {
                     if let Some(taken) = registry.names.get(name) {
@@ -324,6 +330,14 @@ impl EnvironmentRegistry {
         let file = self.open(&format!("{root}.lease"))?;
         file.lock_shared().map_err(|error| self.unusable(&error))?;
         Ok(Lease(file))
+    }
+
+    /// The right to look whether a root runs and to start it, until the file is dropped. The next
+    /// one waits, and then finds a root whose start was finished and checked.
+    pub fn starting(&self, root: &str) -> Result<File, EnvironmentError> {
+        let file = self.open(&format!("{root}.start"))?;
+        file.lock().map_err(|error| self.unusable(&error))?;
+        Ok(file)
     }
 
     /// `None` when somebody uses the root through Scud.

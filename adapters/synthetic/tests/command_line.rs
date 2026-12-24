@@ -91,6 +91,7 @@ impl Shell {
             ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: self.width,
             foreign: None,
+            places: None,
         };
         let arguments = ["scud"]
             .into_iter()

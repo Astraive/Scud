@@ -5,10 +5,10 @@ use std::{
 
 use crate::{
     Action, AuthorizedPlan, Backend, BackendFailure, Blocker, BlockerCode, Capability, Cause,
-    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EnvironmentId,
-    EnvironmentRecord, Error, Evidence, HostComponent, InstalledPackage, Layer, Lookup, Operation,
-    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, PackageSelector,
-    Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
+    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EntryPoints,
+    EnvironmentId, EnvironmentRecord, Error, Evidence, HostComponent, InstalledPackage, Layer,
+    Lookup, Operation, PackageCandidate, PackageChange, PackageDetail, PackageIndex,
+    PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -81,6 +81,16 @@ impl<'a> Router<'a> {
         known.collect()
     }
 
+    /// An environment by its ID, as its backend reports it now.
+    pub fn identify(&self, environment: &EnvironmentId) -> Option<TargetIdentity> {
+        let bound = self.bound(environment)?;
+        Some(
+            Target::bind(bound.backend.id(), &bound.record)
+                .identity()
+                .clone(),
+        )
+    }
+
     /// Whether asking this environment would start it. Nobody waits for that who only looks
     /// something up.
     pub fn is_idle(&self, environment: &EnvironmentId) -> bool {
@@ -125,6 +135,97 @@ impl<'a> Router<'a> {
         Ok(answer.value)
     }
 
+    /// The one installed package that a request names, in the environment that it is about. The
+    /// package may be missing.
+    pub fn installed(
+        &self,
+        selector: &PackageSelector,
+        operation: Operation,
+        progress: Progress,
+    ) -> Result<Answer<Option<InstalledPackage>>, Error> {
+        let refused = |cause| Error::new(cause, Some(operation));
+        let (bound, _) = self.route(selector).map_err(refused)?;
+        if selector.repository.is_some() || selector.version.is_some() {
+            let message = "name the installed package alone, without a repository or version";
+            return Err(refused(Cause::Arguments(message.to_owned())));
+        }
+        bound.dispatch(operation, Capability::Inventory, |target| {
+            let packages = bound.backend.inventory(target, progress)?;
+            let mut packages = packages.into_iter();
+            Ok(packages.find(|package| package.name == selector.name.as_str()))
+        })
+    }
+
+    /// Which installed packages need each other in one environment.
+    pub fn dependents(
+        &self,
+        target: &TargetIdentity,
+        operation: Operation,
+        progress: Progress,
+    ) -> Result<BTreeMap<String, Vec<String>>, Error> {
+        self.ask(
+            target,
+            operation,
+            Capability::Dependents,
+            |bound, target| bound.backend.dependents(target, progress),
+        )
+    }
+
+    pub fn inventory_of(
+        &self,
+        target: &TargetIdentity,
+        operation: Operation,
+        progress: Progress,
+    ) -> Result<Vec<InstalledPackage>, Error> {
+        self.ask(target, operation, Capability::Inventory, |bound, target| {
+            bound.backend.inventory(target, progress)
+        })
+    }
+
+    pub fn entry_points(
+        &self,
+        target: &TargetIdentity,
+        package: &InstalledPackage,
+        operation: Operation,
+        progress: Progress,
+    ) -> Result<EntryPoints, Error> {
+        self.ask(
+            target,
+            operation,
+            Capability::EntryPoints,
+            |bound, target| bound.backend.entry_points(target, package, progress),
+        )
+    }
+
+    pub fn read_entry(
+        &self,
+        target: &TargetIdentity,
+        path: &str,
+        limit: u32,
+        operation: Operation,
+        progress: Progress,
+    ) -> Result<Vec<u8>, Error> {
+        self.ask(
+            target,
+            operation,
+            Capability::EntryPoints,
+            |bound, target| bound.backend.read_entry(target, path, limit, progress),
+        )
+    }
+
+    /// Asks an environment that is already known, if it still is the same.
+    fn ask<T>(
+        &self,
+        target: &TargetIdentity,
+        operation: Operation,
+        capability: Capability,
+        call: impl FnOnce(&Bound, &Target) -> Result<T, BackendFailure>,
+    ) -> Result<T, Error> {
+        let bound = self.bind_identity(target, operation)?;
+        let answer = bound.dispatch(operation, capability, |target| call(&bound, target))?;
+        Ok(answer.value)
+    }
+
     pub fn search(
         &self,
         selector: &PackageSelector,
@@ -137,6 +238,8 @@ impl<'a> Router<'a> {
             let mut lookup = bound.backend.search(target, &request, progress)?;
             check_sources(lookup.found.iter(), &request)?;
             lookup.found.sort();
+            // A package that a list has twice is one candidate.
+            lookup.found.dedup();
             Ok(lookup)
         })
     }
@@ -154,6 +257,7 @@ impl<'a> Router<'a> {
             let mut lookup = bound.backend.info(target, &request, progress)?;
             check_sources(lookup.found.iter().map(|found| &found.candidate), &request)?;
             lookup.found.sort();
+            lookup.found.dedup();
             Ok(lookup)
         })
     }
@@ -203,11 +307,15 @@ impl<'a> Router<'a> {
             (ChangeRequest::Install, Some(selector)) => {
                 let (bound, request) = self.route(selector).map_err(refused)?;
                 // Decided by the name alone, before any root is started or any solver is asked.
-                if bound.backend.is_guest()
+                if bound.is_guest()
                     && let Some(component) = HostComponent::of(request.name.as_str())
                 {
                     let package = request.name.to_string();
-                    return Err(refused(Cause::HostOnly { package, component }));
+                    let target = Target::bind(bound.backend.id(), &bound.record);
+                    return Err(Error {
+                        target: Some(Box::new(target.identity().clone())),
+                        ..refused(Cause::HostOnly { package, component })
+                    });
                 }
                 let Answer { target, value } =
                     bound.dispatch(operation, Capability::Info, |target| {
@@ -227,7 +335,7 @@ impl<'a> Router<'a> {
         let Answer { target, value } =
             bound.dispatch(operation, Capability::Prepare, |target| {
                 let mut proposal = bound.backend.prepare(target, &package, progress)?;
-                if bound.backend.is_guest() {
+                if bound.is_guest() {
                     proposal.blockers.extend(host_only(&proposal.actions));
                 }
                 // No effect at all has to be something that the backend states.
@@ -316,9 +424,17 @@ impl<'a> Router<'a> {
 
     /// The environment that a plan names, if its backend still reports it unchanged.
     fn bind_plan(&self, plan: &Plan) -> Result<Bound<'a>, Error> {
-        let fail = |cause| Error::new(cause, Some(plan.change.into()));
+        self.bind_identity(&plan.target, plan.change.into())
+    }
+
+    fn bind_identity(
+        &self,
+        target: &TargetIdentity,
+        operation: Operation,
+    ) -> Result<Bound<'a>, Error> {
+        let fail = |cause| Error::new(cause, Some(operation));
         for &backend in self.backends {
-            if *backend.id() != plan.target.backend {
+            if *backend.id() != target.backend {
                 continue;
             }
             let records = backend.environments().map_err(|failure| {
@@ -329,7 +445,7 @@ impl<'a> Router<'a> {
             })?;
             for record in records {
                 let bound = Bound { backend, record };
-                if *Target::bind(backend.id(), &bound.record).identity() == plan.target {
+                if *Target::bind(backend.id(), &bound.record).identity() == *target {
                     return Ok(bound);
                 }
             }
@@ -488,6 +604,11 @@ fn check_sources<'c>(
 }
 
 impl Bound<'_> {
+    /// Whether it is a root on the kernel of a host whose packages another backend has.
+    fn is_guest(&self) -> bool {
+        self.record.userland.is_some()
+    }
+
     fn dispatch<T>(
         &self,
         operation: Operation,

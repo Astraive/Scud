@@ -639,6 +639,7 @@ dependencies = [
  "scud-core",
  "scud-runtime",
  "scud-store",
+ "tempfile",
 ]
 
 [[package]]
@@ -701,6 +702,7 @@ dependencies = [
  "scud-adapter-pacman",
  "scud-catalog",
  "scud-core",
+ "scud-exports",
  "scud-runtime",
  "scud-runtime-podman",
  "scud-store",
@@ -718,6 +720,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "scud-exports"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "scud-core",
+ "scud-store",
+ "tempfile",
 ]
 
 [[package]]
