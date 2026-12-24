@@ -1,5 +1,7 @@
-"""Offline checks: python3 -B -m unittest discover -s tests/display -v. All data here is synthetic."""
+"""Offline checks: python3 -B -m unittest discover -s tests/display -v. All data is synthetic, except the
+records of the rehearsals."""
 
+import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -144,6 +146,39 @@ class Launchers(unittest.TestCase):
         self.assertEqual(graphics.launcher_problems(before, before | {ours: "2"}, {ours}),
                          [f"a launcher of this run is left: {ours}"])
         self.assertEqual(len(graphics.launcher_problems(before, {"/usr/share/applications/a.desktop": "2"}, {ours})), 1)
+
+
+class Rehearsals(unittest.TestCase):
+    """SCUD-LAB-004: the records of two real rehearsals and of the CLI run."""
+    RECEIPTS = HERE.parent / "receipts"
+    A, B = json.loads((RECEIPTS / "m0-display-rehearsals.json").read_text())
+    CLI = json.loads((RECEIPTS / "m0-cli-rehearsals.json").read_text())[0]
+
+    def test_a_receipt_settles_its_own_run_only(self):
+        self.assertEqual(self.A["run"]["nickname"], self.B["run"]["nickname"])
+        for record in (self.A, self.B):
+            self.assertEqual(evidence.discharge_problems(record["run"], record["teardown"]), [])
+        for run, other in ((self.A, self.B), (self.B, self.A), (self.A, self.CLI), (self.CLI, self.B)):
+            problems = evidence.discharge_problems(run["run"], other["teardown"])
+            self.assertIn("runId differs or is missing", problems)
+            self.assertIn("overlayId differs or is missing", problems)
+            borrowed = other["teardown"] | {"runId": run["run"]["runId"]}
+            self.assertTrue(evidence.discharge_problems(run["run"], borrowed))
+
+    def test_they_say_rehearsal_and_what_they_saw_is_accepted(self):
+        for record in (self.A, self.B):
+            run, seen = record["run"], record["observations"]
+            self.assertEqual((run["status"], run["baselineOwner"], run["baseTargetId"]),
+                             ("rehearsal", None, DISPLAY["baseTargetId"]))
+            self.assertEqual(run["targetId"], evidence.sha256((HERE / "display.json").read_text()))
+            self.assertEqual(set(seen["nativeInventorySha256"].values()), {DISPLAY["preparedInventorySha256"]})
+            self.assertEqual(graphics.session_problems(seen["session"], DISPLAY["session"]), [])
+            self.assertEqual(graphics.window_problems(seen["window"], seen["process"], seen["container"],
+                                                      DISPLAY["application"], "24.04", seen["changedPixels"]), [])
+
+    def test_the_picture_is_the_one_of_the_record(self):
+        picture = (self.RECEIPTS / "m0-display-window.png").read_bytes()
+        self.assertEqual(hashlib.sha256(picture).hexdigest(), self.A["observations"]["screen"]["pngSha256"])
 
 
 if __name__ == "__main__":
