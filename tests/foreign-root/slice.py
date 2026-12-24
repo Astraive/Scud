@@ -2,6 +2,7 @@
 import hashlib
 import json
 import shlex
+import time
 
 from exports import Host
 from lifecycle import clean, expect, heading
@@ -82,7 +83,14 @@ def check_slice(lab, native):
     # The libraries are taken away later and have to come back in the same version.
     ready = ("sudo pacman -S --noconfirm --needed jq" if native
              else "sudo apt-get update -qq && sudo apt-get install -qq --yes --only-upgrade jq libjq1 libonig5")
-    expect(lab.operator(ready).returncode == 0, "the host has a jq of its own")
+    for attempt in range(3):
+        done = lab.operator(ready)
+        if done.returncode == 0:
+            break
+        # This is before anything is measured. A mirror that does not answer is no result of this test.
+        print(f"     attempt {attempt + 1}: {done.stdout}{done.stderr}")
+        time.sleep(20)
+    expect(done.returncode == 0, "the host has a jq of its own")
     host = Slice(lab, native)
     start = host.now()
     routing = Routing(lab, native)
