@@ -36,7 +36,8 @@ When = PreTransaction
 Exec = /usr/bin/sleep 600
 """
 # A repository in the guest, signed by a key of this run. Its one package takes part in the complete update, after a few
-# others, and waits there for the power cut. Arch's own packages have no moment that is the same in every run.
+# others, and waits there for the power cut. Arch's own packages have no moment that is the same in every run. pacman
+# goes by name where no package needs another, so this one comes before the kernel.
 LAB = """export LC_ALL=C.UTF-8 GNUPGHOME=/root/gnupg; mkdir -p /srv/lab /root/build
 [ -e $GNUPGHOME ] || {{ mkdir -m 700 $GNUPGHOME
     gpg -q --batch --passphrase '' --quick-gen-key 'Scud tests <tests@invalid>' ed25519 sign never
@@ -45,11 +46,11 @@ LAB = """export LC_ALL=C.UTF-8 GNUPGHOME=/root/gnupg; mkdir -p /srv/lab /root/bu
     pacman-key --lsign-key $(gpg --batch --list-keys --with-colons | awk -F: '/^fpr/ {{print $10; exit}}')
     printf '\\n[lab]\\nServer = file:///srv/lab\\n' >> /etc/pacman.conf; }} > /dev/null 2>&1
 cd /root/build
-printf '%s\\n' 'pkgname = scud-wait' 'pkgbase = scud-wait' 'pkgver = {version}' 'pkgdesc = Scud test package' 'arch = any' \\
+printf '%s\\n' 'pkgname = aa-scud-wait' 'pkgbase = aa-scud-wait' 'pkgver = {version}' 'pkgdesc = Scud test package' 'arch = any' \\
     'size = 1' 'builddate = 1' 'packager = Scud tests' {depends} > .PKGINFO
 printf '%s\\n' 'post_upgrade() {{' 'touch /root/waits' 'while [ ! -e /root/go ]; do sleep 1; done' '}}' > .INSTALL
-mkdir -p usr/share/scud-wait; echo {version} > usr/share/scud-wait/version
-file=/srv/lab/scud-wait-{version}-any.pkg.tar.zst
+mkdir -p usr/share/aa-scud-wait; echo {version} > usr/share/aa-scud-wait/version
+file=/srv/lab/aa-scud-wait-{version}-any.pkg.tar.zst
 bsdtar --zstd -cf $file .PKGINFO .INSTALL usr; gpg -q --batch --yes --detach-sign $file
 cd /srv/lab; repo-add -q lab.db.tar.gz *.pkg.tar.zst
 """
@@ -240,12 +241,13 @@ def half_an_update(guest):
         guest.operator(f"echo {shlex.quote(script)} | sudo bash -eu")
 
     lab("1-1")
-    guest.operator("sudo cp -p /srv/lab/lab.db.tar.gz /var/lib/pacman/sync/lab.db; sudo pacman -S --noconfirm scud-wait")
+    guest.operator("sudo cp -p /srv/lab/lab.db.tar.gz /var/lib/pacman/sync/lab.db; sudo pacman -S --noconfirm aa-scud-wait")
     cohort = json.loads((HERE / "update.json").read_text())
     mirror = f"Server = {cohort['packageSnapshot']}/$repo/os/$arch"
     guest.operator(f"echo {shlex.quote(mirror)} | sudo tee /etc/pacman.d/mirrorlist")
     guest.scud("sources refresh")
-    first = [a["name"] for a in guest.scud("update")["payload"]["plan"]["actions"] if not a["name"].startswith("linux")][:3]
+    first = [a["name"] for a in guest.scud("update")["payload"]["plan"]["actions"] if a["name"] != "linux"][:3]
+    expect(first, f"the update has the kernel and {', '.join(first)}")
     lab("2-1", first)
     guest.scud("sources refresh")
     before = guest.packages()
@@ -258,7 +260,7 @@ def half_an_update(guest):
             raise Stop("pacman did not reach the package that waits")
         time.sleep(1)
     now = guest.packages()
-    expect(now["linux"] == before["linux"] and now["scud-wait"][0] == "2-1", "some packages are new, and the kernel is not")
+    expect(now["linux"] == before["linux"] and now["aa-scud-wait"][0] == "2-1", "some packages are new, and the kernel is not")
     # pacman does not synchronize what it unpacks. Without this the disk could have any moment before this one, also one
     # in the middle of a package. `tests/arch-root/faults.py` shows what Scud says to that.
     guest.operator("sync")

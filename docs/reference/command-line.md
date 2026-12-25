@@ -16,8 +16,11 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud sources approve <id>` | What trusting a configured source means. It is trusted once you agree. |
 | `scud sources disable <id>`, `enable <id>` | Takes no new packages from a source, or takes them again. Installed packages stay. |
 | `scud update` | What updating every package would do. It is done once you agree. |
+| `scud update --all` | The same for [all your environments and the host](#updating-every-root), one after the other. |
 | `scud rollback <operation>` | What [going back](#checkpoints-and-the-way-back) to the time before an update of an environment would mean. With `--yes` it is done. |
 | `scud history [<operation>]` | The recorded operations. |
+| `scud inspect <operation>` | One operation [without private data](#a-report-for-somebody-else). |
+| `scud doctor` | [What needs attention](#what-needs-attention), and which command leads on. It changes and starts nothing. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
 | `scud exec <environment> -- <program>` | Runs a [program in an environment](#programs-in-an-environment). |
 | `scud why <package>` | Who asked for an installed package, and [what else keeps it](#who-asked-for-a-package). |
@@ -139,6 +142,18 @@ With `--request <ID>`, repeating the command is safe, for example in a script th
 - **Configuration files.** If pacman leaves a `.pacnew` or `.pacsave` file, the result has the warning `configuration-pending`, and the receipt keeps the names. Compare and merge them yourself.
 - **News.** Scud does not read Arch's news. Look there for manual steps before an update.
 
+### Updating every root
+
+`scud update --all` goes through your environments, by their ID, and then through the host. Each has its own plan, its own approval and its own record, and the result has one complete entry for each. [The reasons](../decisions/scud-txn-006.md) have their own page.
+
+- **Approve each.** On a terminal each root is a question. Otherwise pass `--plan <ID>` once for each root, from the preview. A root whose plan is not named is not changed.
+- **Its own way back.** Each entry names [the checkpoint](#checkpoints-and-the-way-back) that was taken of this root first, or says why there is none. `--no-checkpoint` counts for all of them. An environment in which a program runs is not updated without that option, and the others are.
+- **As a user** you get your environments updated, and the entry of the host has its plan and `permission-denied`. `sudo scud update --all` updates the host. It has no environments of yours: only those of the user who runs it are in the result.
+- **Not one success for all.** The command only succeeds if every root was updated or had nothing to do. If something changed and something else is not as asked, it is `partial`. `not-every-root` names the roots.
+- **Interrupted.** The first `Ctrl+C` lets the change that has begun come to its end, and the rest is `not-started`. A second one ends Scud. With `--request <ID>`, the same command goes on with the roots that are left.
+- **Old lists.** Each entry has the dates of the package lists that it used. Nothing is fetched: run `scud sources refresh` first, with `--env` for an environment.
+- `--env` and `--scope` do not go with it.
+
 ### Records
 
 Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its **receipt** has the plan, the approval, the evidence for each file, what pacman reported and what Scud found afterwards. What it found decides the outcome:
@@ -149,11 +164,25 @@ Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its 
 | `unchanged` | Nothing had to change, and pacman was not started. |
 | `not-applied` | Nothing changed. |
 | `needs-repair` | Something else than the plan was found, a script, a hook or another step failed, or nothing shows that all of them have finished. |
-| none | Nobody has looked yet, for example after a power failure. No other change starts before `scud reconcile`. |
+| none | Nobody has looked yet, for example after a power failure. No other change starts in the same environment before `scud reconcile`. |
 
 `scud history <operation>` also shows the states that it went through, with the time and who answers for each: `planned`, `verified`, `applied`, `reconciled`, and `finalized` or `repair-required`. [What they mean](../decisions/scud-txn-001.md) has its own page.
 
 pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.
+
+### A report for somebody else
+
+`scud inspect <operation>` shows what is needed to understand an operation: versions, the plan, the states with their times, the outcome, the checkpoint and whether it is still there, and what `scud doctor` finds for this root. Names that people gave, users, paths, request IDs, addresses and everything that scripts printed are left out, and it says how many of each. The names and versions of packages stay in it, so read it before you pass it on. Scud sends nothing.
+
+`--messages` adds the text of the package manager and its scripts. Home directories, shared directories, your name and all of an address but its host are replaced. Scripts can print anything, so this can still have something private in it. [How this is decided](../decisions/scud-txn-007.md#scud-inspect).
+
+## What needs attention
+
+`scud doctor` looks at Scud's records, the host's pacman, what Podman says about the current root and the checkpoints of each environment, and the room for all of them. It names each cause once, with the command that leads on. It changes nothing, takes no lock and starts no root, so it says nothing about the inside of one. [All findings](../decisions/scud-txn-007.md#scud-doctor) have their own table.
+
+If something could not be looked at, that is a finding with `examined: false`, and the command ends with `insufficient-evidence` and exit code 7. With findings alone, the exit code is 0. It only answers that nothing needs attention if it has looked at everything.
+
+It never tells you to delete pacman's lock without first finding out whether a program has it open.
 
 ## Record of installed packages
 
@@ -240,13 +269,13 @@ scud rollback 20261225T120000Z-1 --yes  # do it
 
 - **What is in it.** The whole root with its packages and settings, also what is in `/root`. `/home` and shared directories are not in it. The preview of the update says so, and how much room it takes.
 - **No program may run.** The checkpoint ends the root for a moment. If a program runs in it, there is too little room, or Scud could not use the root again as it is, nothing is updated, with `checkpoint-failed`. `scud update --no-checkpoint` goes on without a way back, and the receipt says that.
-- **How many.** Of those before updates, the newest stays. One from `scud env checkpoint` stays until you remove it or the environment. One that a root was made from cannot be removed as long as there is that root. `scud env list` shows the room that all of them take.
+- **How many.** Of those before updates, the newest stays. One from `scud env checkpoint` stays until you remove it or the environment. One that a root was made from cannot be removed as long as Podman has that root. `scud env list` shows the room that all of them take.
 - **Before other changes** Scud takes none by itself. Take one with `scud env checkpoint <environment>`, and go back to it with `scud rollback <its ID>`.
 - **Going back** makes a new root from the checkpoint, as the next generation, and looks at it before it takes the place of the old one. If something is wrong, the current root stays. This also works when the environment needs repair or Podman has lost its root. An operation that nobody has looked at yet needs `scud reconcile` first.
 - **What does not go back.** `/home` and shared directories stay exactly as they are, also a database there that a newer program has converted. Files elsewhere in the root that are newer than the checkpoint are only in the old root, which stays until the environment is removed. The preview names it, every package that would differ, and every later operation whose effect would be lost.
 - **Exports and requests** are compared with the new root. An export whose program is gone starts nothing, and nothing is installed by itself.
 - `--generation` and `--request` work as with `scud env rebuild`.
-- **It is no backup.** It is on the same disk and in the same Podman. `podman image prune --all` deletes checkpoints that no root was made from.
+- **It is no backup.** It is on the same disk and in the same Podman. `podman image prune --all` deletes checkpoints that no root was made from. `scud doctor` finds that.
 
 ### Who asked for a package
 
@@ -269,7 +298,7 @@ A package manager knows only whether somebody asked for a package. Scud also kee
 - **After changes.** An update or a rebuild keeps the export as long as the package has that program. `scud remove` and `scud env remove` retire the exports they affect. A failed removal keeps them.
 - **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed, or replaced with a link or a directory, stays as it is, here and when its export is retired. The result then names it.
 - **Together with an installation.** `scud install <package> --export` (and `--as <name>`) exports afterwards. If the name is not free, the package stays, the export waits as `pending` and the result is `partial`. `scud export <package> --as <other name>` finishes it without another installation.
-- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. It passes on a file that you open with it, but under a path of the host, which the program does not have.
+- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. The entry opens them in a terminal of the host, so there has to be one that your desktop knows. If the window closes at once, `scud exports <name>` shows whether the program is gone, and `scud launch <ID>` in a terminal repeats the message. It passes on a file that you open with it, but under a path of the host, which the program does not have.
 - **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since. An entry that is gone never comes back as a default. If `mimeapps.list` is a link, the file behind it is changed.
 
 The files belong to you: `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_DATA_HOME/icons/hicolor`. The record is `$XDG_DATA_HOME/scud/exports`.
@@ -321,7 +350,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `source-busy` | Another Scud process is fetching this source. |
 | `source-record-unusable` | A file or program that Scud needs for sources cannot be used. |
 | `source-metadata-old` | Warning: the result comes from metadata that a later attempt could not replace, or that is too old. |
-| `insufficient-evidence` | There was no match, but a source could not say whether it has the package. |
+| `insufficient-evidence` | There was no match, but a source could not say whether it has the package. From `scud doctor`: something could not be looked at. |
 | `version-incomparable` | A version without a source, over several package systems. |
 | `no-eligible-candidate` | Sources have the package, and none of the candidates may be used. The message has the reason for each. |
 | `candidate-mismatch` | The environment's package manager would install another file than the one that the chosen source lists. |
@@ -380,7 +409,9 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `stale-proposal` | This is not the environment that Scud would make now. Look at the proposal again. |
 | `host-only` | The package is a kernel, a driver, firmware or a part of the boot process. Those belong to the host. |
 | `plan-blocked` | Something in the plan has to be settled first. |
-| `not-approved` | The answer was no, or nobody could be asked. |
+| `not-approved` | The answer was no, or nobody could be asked. With `--all`, the plan of this root was not named. |
+| `not-started` | Scud was interrupted before the turn of this root. Nothing changed there. |
+| `not-every-root` | Some roots are not as asked. The message names them with their reasons. |
 | `not-applied` | pacman reported a success, but nothing changed. |
 | `needs-repair` | The packages are not as planned, or it is not known whether every script and hook has finished. |
 | `operation-unresolved` | The outcome of an operation is not known. Run `scud reconcile`. |

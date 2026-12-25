@@ -1,10 +1,10 @@
 """Check Scud's environments with the Podman of this disposable machine:
 
-    python3 tests/foreign-root/run_host.py [distributions|routes|recovery|repair]
+    python3 tests/foreign-root/run_host.py [distributions|routes|every-root|recovery|repair]
 
-With `distributions`, only the environments that are not Ubuntu's are checked, with `routes`, only packages that both
-the host and an environment have, with `recovery`, only checkpoints and the way back to them, and with `repair`, only
-failures and what `scud repair` makes of them.
+With `distributions`, only the environments that are not Ubuntu's are checked, and with `routes`, only packages that both
+the host and an environment have. With `every-root`, only the commands that are about all roots at once, with `recovery`,
+only checkpoints and the way back to them, and with `repair`, only failures and what `scud repair` makes of them.
 
 Needs `scud` on the PATH, rootless Podman, skopeo, strace and sudo. It creates two more users and a small disk, so run
 it only on a machine that is thrown away, such as a GitHub runner.
@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from distributions import check_distributions
+from every_root import MARKER, check_every_root
 from exports import check_exports, check_fedora_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
@@ -164,6 +165,10 @@ def main():
     lab = Lab(shell, shell)
     if sys.argv[1:] == ["distributions"]:
         check_distributions(lab)
+        return
+    if sys.argv[1:] == ["every-root"]:
+        # A user whose name and home no report may show.
+        check_every_root(Lab(add_user(MARKER), shell))
         return
     if sys.argv[1:] == ["routes"]:
         check_routing(lab, native=False)

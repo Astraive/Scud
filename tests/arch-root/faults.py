@@ -324,15 +324,17 @@ def obstacles(lab, plan):
     expect((result["code"], blocker["code"]) == ("plan-blocked", "conflict") and f"/{own.relative_to(root)}" in blocker["message"],
            blocker["message"])
     expect(own.read_text() == "mine\n" and fingerprint(root) == native, "the file and every native one are the same")
-    # Without the package in its cache only pacman itself can find that out, once it has it.
+    # Without the package in pacman's cache nobody can know that before it is downloaded, and the preview says nothing.
     cache = root / "var/cache/pacman/pkg"
     for path in cache.glob("scud-later-*"):
         path.unlink()
     watched = Watched(lab)
     result = repair(lab)
     show(result)
-    expect(result["code"] == "not-applied" and "exists in filesystem" in told(result), "pacman refuses it as well")
-    watched.untouched("before it began")
+    [blocker] = result["payload"]["plan"]["blockers"]
+    expect(result["code"] == "stale-plan" and str(own.relative_to(root)) in blocker["message"],
+           "after the download the approved plan is not applied, and the new one names the file")
+    watched.untouched("pacman was not started")
     expect(own.read_text() == "mine\n" and lab.installed() == installed, "and it still is what it was")
     own.unlink()
     own.parent.rmdir()

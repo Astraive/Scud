@@ -6,6 +6,8 @@ case $3 in
     CacheDir) echo "$replies/cache/" ;;
     LogFile) echo "$replies/pacman.log" ;;
     DBPath) echo "$replies/" ;;
+    RootDir) echo / ;;
+    CacheDir) printf '%s\n' "$replies/cache/" /mnt/cache/ ;;
     --repo-list) printf 'core\nextra\n' ;;
     --repo) cat "$replies/$5.$4" 2>/dev/null || { [ "$5" != Usage ] || echo All; } ;;
     SigLevel) printf 'PackageRequired\nPackageTrustedOnly\nDatabaseOptional\n' ;;

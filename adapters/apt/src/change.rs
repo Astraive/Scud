@@ -132,6 +132,7 @@ impl AptBackend<'_> {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: index.described(&root.record.distribution),
         };
         let is_repair = matches!(change, PackageChange::Repair(_));
         if !root.state.is_usable() && !is_repair {

@@ -10,6 +10,7 @@
 
 mod access;
 mod backend;
+mod diagnosis;
 mod digest;
 mod envelope;
 mod environment;
@@ -38,8 +39,14 @@ pub use backend::{
     Backend, BackendFailure, Capability, InstallReason, InstalledPackage, Lookup, Operation,
     PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
 };
+pub use diagnosis::{
+    CheckpointNow, Concern, ConcernCode, Diagnosis, Examination, InspectedAction,
+    InspectedApproval, InspectedChange, InspectedOutcome, InspectedPackage, InspectedPlace,
+    InspectedPlan, InspectedRecovery, InspectedStep, InspectedSystem, InspectedText, Inspection,
+    LeftOut, NativeLock, TextKind,
+};
 pub use digest::{Digest, DigestError};
-pub use envelope::{Diagnostic, Envelope, Payload, SCHEMA_VERSION, Severity};
+pub use envelope::{Diagnostic, Envelope, Payload, RootResults, SCHEMA_VERSION, Severity};
 pub use environment::{
     BaseImage, Environment, EnvironmentError, EnvironmentPayload, EnvironmentState,
     EnvironmentView, GuestIdentity, ImageDigest, Keyring, LostOperation, OwnedStorage, Repository,
