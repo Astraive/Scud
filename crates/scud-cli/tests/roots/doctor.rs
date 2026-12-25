@@ -25,7 +25,11 @@ impl Shell {
         self.calls();
         let result = self.ask("doctor");
         let calls = self.calls();
-        let looks = |call: &&String| !call.starts_with("state ") && !call.starts_with("probe ");
+        let looks = |call: &&String| {
+            !["state ", "probe ", "holds "]
+                .iter()
+                .any(|look| call.starts_with(look))
+        };
         assert_eq!(calls.iter().find(looks), None, "{calls:?}");
         assert_eq!(files(self.directory.path().to_owned()), before);
         assert_eq!(self.runtime.held().containers, roots);
@@ -65,6 +69,19 @@ impl Shell {
         findings
             .map(|one| (text(one, "code"), text(one, "next")))
             .collect()
+    }
+
+    /// The checkpoint that an update of this environment has just taken.
+    fn checkpoint_of_update(&self, environment: &str) -> String {
+        let done = self.change(&format!("update --env {environment}"));
+        let id = &done["payload"]["receipt"]["recovery"]["id"];
+        id.as_str().unwrap().to_owned()
+    }
+
+    fn message(&self) -> String {
+        let result = self.examined();
+        let message = &result["payload"]["findings"][0]["message"];
+        message.as_str().unwrap().to_owned()
     }
 
     /// Runs a command that a finding names, as somebody would who copies it.
@@ -138,6 +155,13 @@ fn a_root_that_needs_repair_gets_a_new_one() {
         found,
         one("needs-repair", &format!("scud env rebuild {first}"))
     );
+    // The update has kept what was there before it, and that is another way on.
+    let message = shell.message();
+    let way_back = message
+        .split('`')
+        .find(|word| word.starts_with("scud rollback "));
+    let preview = shell.ask(&way_back.unwrap()["scud ".len()..]);
+    assert_eq!(preview["status"], "success", "{message}: {preview:#}");
     shell.follow(&found[0].1);
     assert_eq!(shell.found(), []);
 }
@@ -166,6 +190,75 @@ fn a_root_that_is_gone_is_one_finding_whatever_else_is_wrong_with_it() {
     assert_eq!(operations.len(), 1, "{closed:#}");
     assert_eq!(operations[0]["outcome"]["state"], "needs-repair");
     assert_eq!(shell.ask("reconcile")["status"], "unchanged");
+    assert_eq!(shell.found(), []);
+}
+
+#[test]
+fn a_checkpoint_that_is_gone_is_found_until_it_is_forgotten() {
+    let shell = Shell::with_updates();
+    let [first, _] = shell.turns();
+    let id = shell.checkpoint_of_update(&first);
+    assert_eq!(shell.found(), []);
+    // Podman does not say whether it has it.
+    shell.runtime.held().fails_at = Some("holds");
+    let image = shell.runtime.held().images.keys().next().unwrap().clone();
+    let unknown = one(
+        "checkpoint-unknown",
+        &format!("podman image inspect {image}"),
+    );
+    assert_eq!(shell.found(), unknown);
+    shell.runtime.held().fails_at = None;
+
+    // Somebody has pruned the images.
+    shell.runtime.held().images.clear();
+    let gone = format!("scud env checkpoint {first} --remove {id}");
+    let found = shell.found();
+    assert_eq!(found, one("checkpoint-missing", &gone));
+    let about = &shell.examined()["payload"]["findings"][0]["environmentId"];
+    assert_eq!(*about, first);
+    shell.follow(&found[0].1);
+    assert_eq!(shell.found(), []);
+
+    // One that is being made, or was cut off, is not something that is gone.
+    shell.runtime.held().dies_at = Some("store");
+    shell.quietly(&format!("env checkpoint {first}"));
+    shell.runtime.held().dies_at = None;
+    shell.runtime.held().images.clear();
+    assert_eq!(shell.found(), []);
+}
+
+#[test]
+fn a_root_and_the_checkpoint_that_it_was_made_from_can_both_be_gone() {
+    let shell = Shell::with_updates();
+    let [first, _] = shell.turns();
+    let id = shell.checkpoint_of_update(&first);
+    let back = shell.ask(&format!("rollback {id} --yes"));
+    assert_eq!(back["status"], "success", "{back:#}");
+    let root = shell.root(&first);
+    shell.runtime.held().containers.remove(&root);
+    let rebuild = one("root-missing", &format!("scud env rebuild {first}"));
+    assert_eq!(shell.found(), rebuild);
+    // As long as Podman has the checkpoint, the packages are not lost.
+    let message = shell.message();
+    assert!(
+        message.contains(&format!("`scud rollback {id}`")),
+        "{message}"
+    );
+    shell.runtime.held().images.clear();
+    let forget = format!("scud env checkpoint {first} --remove {id}");
+    let found = shell.found();
+    assert_eq!(
+        found,
+        [one("checkpoint-missing", &forget), rebuild].concat()
+    );
+    let result = shell.examined();
+    let message = result["payload"]["findings"][1]["message"]
+        .as_str()
+        .unwrap();
+    assert!(!message.contains("scud rollback"), "{message}");
+    for (_, next) in &found {
+        shell.follow(next);
+    }
     assert_eq!(shell.found(), []);
 }
 
