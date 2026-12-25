@@ -495,6 +495,10 @@
         }
       }
     },
+    "noRecovery": {
+      "description": "Why there is no checkpoint.",
+      "enum": ["native-host", "declined", "only-before-updates", "nothing-to-do", "nothing-changed", "unsupported"]
+    },
     "recovery": {
       "description": "The way back from a change of packages, or why there is none.",
       "oneOf": [
@@ -527,11 +531,7 @@
           "required": ["kind", "reason"],
           "properties": {
             "kind": { "const": "none" },
-            "reason": {
-              "enum": [
-                "native-host", "declined", "only-before-updates", "nothing-to-do", "nothing-changed", "unsupported"
-              ]
-            }
+            "reason": { "$ref": "#/$defs/noRecovery" }
           }
         }
       ]
@@ -1857,7 +1857,7 @@
           ]
         },
         "recovery": {
-          "description": "Null in the plan of a refused change.",
+          "description": "Null in a plan that cannot be approved now.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/recovery" }]
         },
         "routing": {
@@ -2114,8 +2114,8 @@
       "description": "What scud doctor can find.",
       "enum": [
         "operation-unresolved", "needs-repair", "environment-not-ready", "root-missing", "root-unknown",
-        "runtime-not-ready", "native-lock-held", "native-lock-left", "native-unreadable", "record-unreadable",
-        "room-low", "room-unknown"
+        "checkpoint-missing", "checkpoint-unknown", "runtime-not-ready", "native-lock-held", "native-lock-left",
+        "native-unreadable", "record-unreadable", "room-low", "room-unknown"
       ]
     },
     "diagnosisPayload": {
@@ -2153,7 +2153,7 @@
       "additionalProperties": false,
       "required": [
         "operationId", "versions", "place", "plan", "approval", "verifiedFiles", "startedAt", "history",
-        "reportedSuccess", "outcome", "findings", "leftOut", "messages"
+        "reportedSuccess", "outcome", "recovery", "findings", "leftOut", "messages"
       ],
       "properties": {
         "operationId": { "type": "string" },
@@ -2272,6 +2272,35 @@
           "description": "What scud doctor finds for this root now.",
           "type": "array",
           "items": { "$ref": "#/$defs/concern" }
+        },
+        "recovery": {
+          "description": "Whether there was a way back from the change. Null in older records.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "id", "bytes", "now"],
+              "properties": {
+                "kind": { "const": "checkpoint" },
+                "id": { "$ref": "#/$defs/id" },
+                "bytes": { "$ref": "#/$defs/count" },
+                "now": {
+                  "description": "What became of it. A newer update takes its place, which is `removed`. `missing` is what Scud's record has and the container runtime does not.",
+                  "enum": ["kept", "removed", "missing", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "reason"],
+              "properties": {
+                "kind": { "const": "none" },
+                "reason": { "$ref": "#/$defs/noRecovery" }
+              }
+            }
+          ]
         },
         "leftOut": {
           "description": "How much of each kind the record has besides.",

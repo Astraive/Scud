@@ -10,10 +10,11 @@ use std::{
 
 use rustix::fs::statvfs;
 use scud_core::{
-    Cause, Concern, ConcernCode, Diagnosis, EffectiveSettings, Envelope, EnvironmentId,
+    Cause, Checkpoint, Concern, ConcernCode, Diagnosis, EffectiveSettings, Envelope, EnvironmentId,
     EnvironmentState, EnvironmentView, Error, NativeLock, Operation, OutcomeState, Owner,
     PackageName, Payload, Receipt, Router, RuntimeReport, TargetIdentity,
 };
+use scud_runtime::Runtime;
 use scud_store::{EnvironmentRegistry, InventoryStore, StoreError};
 
 use crate::{Context, VERSION, change, exports, roots, sources};
@@ -231,6 +232,7 @@ impl Doctor<'_> {
         self.runtime(&report);
         for view in &views {
             let root = &view.environment.root().root;
+            let way_back = self.checkpoints(view, foreign.runtime, report.storage.is_some());
             let is_whole = view.state.is_usable()
                 || [EnvironmentState::Updating, EnvironmentState::NeedsRepair]
                     .contains(&view.state);
@@ -240,10 +242,10 @@ impl Doctor<'_> {
                 seen.as_ref().map(|seen| seen.as_deref()),
                 Some(Ok("absent"))
             ) {
-                self.missing(view);
+                self.missing(view, &way_back);
                 continue;
             }
-            self.environment(view, receipts);
+            self.environment(view, receipts, &way_back);
             let reason = match seen {
                 None => continue,
                 // It is a finding already that the runtime itself does not answer.
@@ -261,13 +263,70 @@ impl Doctor<'_> {
         }
     }
 
-    fn missing(&mut self, view: &EnvironmentView) {
+    /// Asks the runtime for every checkpoint and returns what to say about the newest one that it
+    /// has, where the root itself is not as it should be.
+    fn checkpoints(
+        &mut self,
+        view: &EnvironmentView,
+        runtime: &dyn Runtime,
+        answers: bool,
+    ) -> String {
+        // While an environment is removed, its checkpoints go one after the other.
+        if view.state == EnvironmentState::Removing || !answers {
+            return String::new();
+        }
+        let id = &view.environment.environment_id;
+        let name = view.identity().name;
+        let mut newest: Option<&Checkpoint> = None;
+        for checkpoint in &view.environment.checkpoints {
+            // Whoever makes one is still at it, or the next command removes it.
+            let Some(stored) = &checkpoint.stored else {
+                continue;
+            };
+            let Checkpoint {
+                id: own,
+                taken_at,
+                image,
+                ..
+            } = checkpoint;
+            match runtime.holds(&stored.digest, id.as_str()) {
+                Ok(true) => {
+                    if newest.is_none_or(|newest| newest.taken_at <= *taken_at) {
+                        newest = Some(checkpoint);
+                    }
+                    continue;
+                }
+                Ok(false) => self.add(
+                    ConcernCode::CheckpointMissing,
+                    format!(
+                        "the checkpoint {own} of {name} from {taken_at} is gone, so nobody can go \
+                         back to it. This makes Scud forget it, and `scud env checkpoint {id}` \
+                         takes a new one"
+                    ),
+                    format!("scud env checkpoint {id} --remove {own}"),
+                ),
+                Err(error) => self.unseen(
+                    ConcernCode::CheckpointUnknown,
+                    format!("the checkpoint {own} of {name}: {error}"),
+                    format!("podman image inspect {image}"),
+                ),
+            }
+            self.about(id);
+        }
+        newest.map_or_else(String::new, |Checkpoint { id, taken_at, .. }| {
+            format!(
+                ". `scud rollback {id}` shows how to go back to the packages of {taken_at} instead"
+            )
+        })
+    }
+
+    fn missing(&mut self, view: &EnvironmentView, way_back: &str) {
         let id = &view.environment.environment_id;
         self.add(
             ConcernCode::RootMissing,
             format!(
                 "the root of {} is gone, with its packages. A rebuild makes a new one, and /home \
-                 stays if its volume is still there",
+                 stays if its volume is still there{way_back}",
                 view.identity().name
             ),
             format!("scud env rebuild {id}"),
@@ -276,7 +335,7 @@ impl Doctor<'_> {
     }
 
     /// What the records say about one environment.
-    fn environment(&mut self, view: &EnvironmentView, receipts: &[Receipt]) {
+    fn environment(&mut self, view: &EnvironmentView, receipts: &[Receipt], way_back: &str) {
         let target = view.identity();
         let (id, name) = (&target.environment_id, &target.name);
         let own = || of_root(receipts, &target);
@@ -292,7 +351,7 @@ impl Doctor<'_> {
                 format!(
                     "{name} is not as planned{cause}. If somebody has finished it since, `scud \
                      reconcile` finds that out. A rebuild gives it a new root without the packages \
-                     of the old one, and /home stays"
+                     of the old one, and /home stays{way_back}"
                 ),
                 format!("scud env rebuild {id}"),
             );
@@ -554,8 +613,8 @@ pub fn lines(diagnosis: &Diagnosis) -> Vec<String> {
         lines.push("Nothing needs attention.".to_owned());
     }
     lines.push(format!(
-        "Looked at: Scud's records, the host's package manager, the environments of user {} and \
-         the room for them. No root was started, so this says nothing about the inside of one.",
+        "Looked at: Scud's records, the host's package manager, the environments of user {} with \
+         their checkpoints, and the room for them. No root was started, so this says nothing about the inside of one.",
         diagnosis.owner_uid
     ));
     lines

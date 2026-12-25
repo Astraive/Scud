@@ -40,9 +40,10 @@ pub use backend::{
     PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
 };
 pub use diagnosis::{
-    Concern, ConcernCode, Diagnosis, Examination, InspectedAction, InspectedApproval,
-    InspectedChange, InspectedOutcome, InspectedPackage, InspectedPlace, InspectedPlan,
-    InspectedStep, InspectedSystem, InspectedText, Inspection, LeftOut, NativeLock, TextKind,
+    CheckpointNow, Concern, ConcernCode, Diagnosis, Examination, InspectedAction,
+    InspectedApproval, InspectedChange, InspectedOutcome, InspectedPackage, InspectedPlace,
+    InspectedPlan, InspectedRecovery, InspectedStep, InspectedSystem, InspectedText, Inspection,
+    LeftOut, NativeLock, TextKind,
 };
 pub use digest::{Digest, DigestError};
 pub use envelope::{Diagnostic, Envelope, Payload, RootResults, SCHEMA_VERSION, Severity};

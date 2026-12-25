@@ -37,6 +37,11 @@ impl Shell {
         (shell, id.as_str().unwrap().to_owned())
     }
 
+    /// Has the repositories offer this version of every package.
+    fn offers(&self, version: &str) {
+        version.clone_into(&mut self.world().version.write().unwrap());
+    }
+
     fn record_of(&self, id: &str) -> PathBuf {
         self.path(&format!("user-operations/{id}.json"))
     }
@@ -131,6 +136,10 @@ fn a_record_shows_only_what_was_chosen() {
     plan["indexes"] = json!([
         { "sourceId": "ubuntu", "repository": "noble", "publishedAt": "2026-12-15T04:13:58Z" }
     ]);
+    receipt["recovery"] = json!({
+        "kind": "checkpoint", "id": "checkpoint", "excluded": ["/home", "/projects/x"], "bytes": 1,
+        "problems": ["text"]
+    });
     receipt["completion"]["failedSteps"] = json!(["text"]);
     receipt["completion"]["newConfiguration"] = json!(["/etc/new"]);
     receipt["outcome"]["changes"][0]["after"]["incomplete"] = json!("unpacked");
@@ -154,6 +163,7 @@ fn a_record_shows_only_what_was_chosen() {
         // Only the name in it, which is a package.
         "/plan/package",
         "/plan/target/backend",
+        "/recovery/id",
         "/startedAt",
     ];
     // Exactly the names and versions of packages, and what Scud itself writes down.
@@ -236,6 +246,60 @@ fn names_and_paths_are_left_out_and_counted() {
     fs::write(shell.path("user-operations/20200101T000000Z-1.json"), "{").unwrap();
     assert_eq!(code(&shell.ask("inspect absent")), "journal-unusable");
     assert_eq!(shell.ask(&format!("inspect {id}"))["status"], "success");
+}
+
+#[test]
+fn a_checkpoint_is_shown_with_what_became_of_it() {
+    let shell = Shell::with_updates();
+    shell.offers("1.5-1");
+    let first = shell.change("update --env work")["payload"]["receipt"].clone();
+    let id = first["operationId"].as_str().unwrap();
+    let is_now = |now: &str, text: &str| {
+        let shown = shell.ask(&format!("inspect {id}"))["payload"]["recovery"].clone();
+        let expected = json!({
+            "kind": "checkpoint", "id": first["recovery"]["id"], "bytes": 3_000_000, "now": now
+        });
+        assert_eq!(shown, expected);
+        let printed = shell.text(&format!("inspect {id}"));
+        let line = format!(
+            "  way back: checkpoint {} of 3 MiB, {text}\n",
+            first["recovery"]["id"].as_str().unwrap()
+        );
+        assert!(printed.contains(&line), "{printed}");
+    };
+    is_now("kept", "which is still there");
+    shell.runtime.held().fails_at = Some("holds");
+    is_now(
+        "unknown",
+        "and nobody could find out whether it is still there",
+    );
+    shell.runtime.held().fails_at = None;
+    let images = std::mem::take(&mut shell.runtime.held().images);
+    is_now("missing", "which Podman does not have any more");
+    let findings = shell.ask(&format!("inspect {id}"))["payload"]["findings"].clone();
+    assert_eq!(findings, json!(["checkpoint-missing"]));
+    shell.runtime.held().images = images;
+
+    // The next update has a checkpoint of its own.
+    shell.offers("2.0-1");
+    let second = shell.change("update --no-checkpoint --env work")["payload"]["receipt"].clone();
+    is_now("kept", "which is still there");
+    let line = format!("inspect {}", second["operationId"].as_str().unwrap());
+    assert_eq!(
+        shell.ask(&line)["payload"]["recovery"],
+        json!({"kind": "none", "reason": "declined"})
+    );
+    let text = shell.text(&line);
+    assert!(
+        text.contains("  no way back: no checkpoint was taken"),
+        "{text}"
+    );
+    shell.offers("2.5-1");
+    shell.change("update --env work");
+    is_now(
+        "removed",
+        "which was removed since, or a newer one took its place",
+    );
 }
 
 #[test]

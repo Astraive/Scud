@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApprovalMethod, BackendId, BlockerCode, ChangeRequest, Effect, EnvironmentId, Generation,
-    InstallReason, OutcomeState, PlanId, Scope, Timestamp, TransactionState,
+    ApprovalMethod, BackendId, BlockerCode, ChangeRequest, CheckpointId, Effect, EnvironmentId,
+    Generation, InstallReason, NoRecovery, OutcomeState, PlanId, Scope, Timestamp,
+    TransactionState,
 };
 
 /// What a backend sees of its environment without starting or changing anything.
@@ -40,6 +41,10 @@ pub enum ConcernCode {
     RootMissing,
     /// The container runtime did not say how a root is.
     RootUnknown,
+    /// The container runtime does not have what a checkpoint stored.
+    CheckpointMissing,
+    /// The container runtime did not say whether it has it.
+    CheckpointUnknown,
     /// The container runtime has a problem of its own.
     RuntimeNotReady,
     /// The native package manager's lock, while a process of it runs.
@@ -61,6 +66,8 @@ impl fmt::Display for ConcernCode {
             Self::EnvironmentNotReady => "environment-not-ready",
             Self::RootMissing => "root-missing",
             Self::RootUnknown => "root-unknown",
+            Self::CheckpointMissing => "checkpoint-missing",
+            Self::CheckpointUnknown => "checkpoint-unknown",
             Self::RuntimeNotReady => "runtime-not-ready",
             Self::NativeLockHeld => "native-lock-held",
             Self::NativeLockLeft => "native-lock-left",
@@ -116,6 +123,8 @@ pub struct Inspection {
     pub reported_success: Option<bool>,
     /// `None` while nobody knows.
     pub outcome: Option<InspectedOutcome>,
+    /// `None` in older records.
+    pub recovery: Option<InspectedRecovery>,
     /// What `scud doctor` finds for this root.
     pub findings: Vec<ConcernCode>,
     pub left_out: LeftOut,
@@ -189,6 +198,32 @@ pub struct InspectedOutcome {
     pub problems: usize,
     /// How many scripts, hooks and other steps failed.
     pub failed_steps: usize,
+}
+
+/// Whether there was a way back from the change, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum InspectedRecovery {
+    Checkpoint {
+        id: CheckpointId,
+        bytes: u64,
+        now: CheckpointNow,
+    },
+    None {
+        reason: NoRecovery,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CheckpointNow {
+    Kept,
+    /// Scud has removed it, for example because a newer update took its place.
+    Removed,
+    /// Scud's record has it, and the container runtime does not.
+    Missing,
+    /// The record or the container runtime did not say.
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

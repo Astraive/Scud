@@ -187,15 +187,15 @@ impl Checkpoints<'_> {
         let view = self.registry.read()?.current(target)?;
         let checkpoint = view.environment.checkpoint(id);
         let checkpoint = checkpoint.ok_or_else(|| EnvironmentError::CheckpointGone(id.clone()))?;
-        let mut roots = view.environment.generations.iter();
-        let needs = |root: &&RootGeneration| {
-            root.state.has_root() && root.restored_from.as_ref() == Some(id)
-        };
-        if let Some(root) = roots.find(needs) {
-            return Err(EnvironmentError::CheckpointInUse {
-                id: id.clone(),
-                generation: root.generation,
-            });
+        for root in &view.environment.generations {
+            let is_made_from_it = root.state.has_root() && root.restored_from.as_ref() == Some(id);
+            // One that the runtime has lost needs nothing any more.
+            if is_made_from_it && self.runtime.state(&root.root)? != "absent" {
+                return Err(EnvironmentError::CheckpointInUse {
+                    id: id.clone(),
+                    generation: root.generation,
+                });
+            }
         }
         self.discard(&lock, checkpoint)
     }

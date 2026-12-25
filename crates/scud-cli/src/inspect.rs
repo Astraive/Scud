@@ -7,14 +7,15 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
 use scud_core::{
-    Action, Approval, Asked, Cause, Completion, EffectiveSettings, Envelope, Error, Event,
-    InspectedAction, InspectedApproval, InspectedChange, InspectedOutcome, InspectedPackage,
-    InspectedPlace, InspectedPlan, InspectedStep, InspectedSystem, InspectedText, Inspection,
-    InstalledPackage, LeftOut, Leftovers, Operation, Outcome, Owner, PackageSelector, Payload,
-    Plan, Proposal, Receipt, Repository, Requester, RootGeneration, TargetIdentity, TextKind,
+    Action, Approval, Asked, Cause, CheckpointId, CheckpointNow, Completion, EffectiveSettings,
+    Envelope, Error, Event, InspectedAction, InspectedApproval, InspectedChange, InspectedOutcome,
+    InspectedPackage, InspectedPlace, InspectedPlan, InspectedRecovery, InspectedStep,
+    InspectedSystem, InspectedText, Inspection, InstalledPackage, LeftOut, Leftovers, Operation,
+    Outcome, Owner, PackageSelector, Payload, Plan, Proposal, Receipt, Recovery, Repository,
+    Requester, RootGeneration, TargetIdentity, TextKind,
 };
 
-use crate::{Context, VERSION, change, doctor, environments, roots};
+use crate::{Context, VERSION, change, doctor, environments, human, roots};
 
 pub fn run(
     id: &str,
@@ -60,6 +61,9 @@ pub fn run(
         .iter()
         .filter(|finding| finding.environment_id.as_ref() == Some(&target.environment_id));
     inspection.findings = own.map(|finding| finding.code).collect();
+    if let Some(InspectedRecovery::Checkpoint { id, now, .. }) = &mut inspection.recovery {
+        *now = checkpoint(id, target, context);
+    }
     if with_messages {
         let texts = texts(&receipt).into_iter();
         let private = Private::of(&receipt, root, context);
@@ -74,6 +78,25 @@ pub fn run(
     }
     let payload = Payload::Inspection(Box::new(inspection));
     Ok(Envelope::success(operation, None, payload))
+}
+
+/// What became of the checkpoint of an operation.
+fn checkpoint(id: &CheckpointId, target: &TargetIdentity, context: &Context) -> CheckpointNow {
+    let (Some(foreign), Ok(views)) = (&context.foreign, roots::environments(context)) else {
+        return CheckpointNow::Unknown;
+    };
+    let mut views = views.iter().map(|view| &view.environment);
+    let environment = views.find(|one| one.environment_id == target.environment_id);
+    let Some(checkpoint) = environment.and_then(|one| one.checkpoint(id)) else {
+        return CheckpointNow::Removed;
+    };
+    let owner = target.environment_id.as_str();
+    let held = checkpoint.stored.as_ref();
+    match held.map(|stored| foreign.runtime.holds(&stored.digest, owner)) {
+        Some(Ok(true)) => CheckpointNow::Kept,
+        Some(Ok(false)) => CheckpointNow::Missing,
+        Some(Err(_)) | None => CheckpointNow::Unknown,
+    }
 }
 
 /// What of a record is not shown, each thing once.
@@ -112,7 +135,7 @@ fn inspect(receipt: &Receipt, root: Option<&RootGeneration>) -> Inspection {
         plan,
         approval,
         evidence,
-        recovery: _,
+        recovery,
         started_at,
         completion,
         outcome,
@@ -283,6 +306,28 @@ fn inspect(receipt: &Receipt, root: Option<&RootGeneration>) -> Inspection {
             seconds: history.last().and_then(|last| at.seconds_since(&last.at)),
         });
     }
+    let recovery = recovery.as_ref().and_then(|recovery| match recovery {
+        Recovery::None { reason } => Some(InspectedRecovery::None { reason: *reason }),
+        // Only a preview is without an ID, and no preview is recorded.
+        Recovery::Checkpoint { id: None, .. } => {
+            hidden.unexpected += 1;
+            None
+        }
+        Recovery::Checkpoint {
+            id: Some(id),
+            excluded,
+            bytes,
+            problems: _,
+        } => {
+            let shared = excluded.iter().filter(|place| *place != "/home");
+            hidden.paths.extend(shared.map(String::as_str));
+            Some(InspectedRecovery::Checkpoint {
+                id: id.clone(),
+                bytes: *bytes,
+                now: CheckpointNow::Unknown,
+            })
+        }
+    });
     let failed_steps = completion.as_ref().map_or(0, |one| one.failed_steps.len());
     let configuration = completion.iter().flat_map(|one| &one.new_configuration);
     hidden.paths.extend(configuration.map(String::as_str));
@@ -297,6 +342,7 @@ fn inspect(receipt: &Receipt, root: Option<&RootGeneration>) -> Inspection {
         history,
         reported_success: completion.as_ref().map(|completion| completion.succeeded),
         outcome: outcome.as_ref().map(|found| ending(found, failed_steps)),
+        recovery,
         findings: Vec::new(),
         left_out: LeftOut {
             names: hidden.names.len(),
@@ -316,6 +362,7 @@ fn system<'r>(root: &'r RootGeneration, hidden: &mut Hidden<'r>) -> InspectedSys
         generation: _,
         state: _,
         request_id: _,
+        // The checkpoint of an older operation, which is in the report of that one.
         restored_from: _,
         created_at: _,
         distribution,
@@ -414,6 +461,11 @@ fn texts(receipt: &Receipt) -> Vec<(TextKind, &str)> {
         );
     }
     let problems = receipt.outcome.iter().flat_map(|outcome| &outcome.problems);
+    let unmade = match &receipt.recovery {
+        Some(Recovery::Checkpoint { problems, .. }) => problems.as_slice(),
+        _ => &[],
+    };
+    let problems = problems.chain(unmade);
     texts.extend(problems.map(|text| (TextKind::Problem, text)));
     texts
         .into_iter()
@@ -646,6 +698,20 @@ pub fn lines(inspection: &Inspection) -> Vec<String> {
             }));
         }
     }
+    lines.push(match &inspection.recovery {
+        None => "  way back: not recorded".to_owned(),
+        Some(InspectedRecovery::None { reason }) => format!("  no way back: {reason}"),
+        Some(InspectedRecovery::Checkpoint { id, bytes, now }) => format!(
+            "  way back: checkpoint {id} of {} MiB, {}",
+            human::mib(*bytes),
+            match now {
+                CheckpointNow::Kept => "which is still there",
+                CheckpointNow::Removed => "which was removed since, or a newer one took its place",
+                CheckpointNow::Missing => "which Podman does not have any more",
+                CheckpointNow::Unknown => "and nobody could find out whether it is still there",
+            }
+        ),
+    });
     let findings: Vec<_> = inspection
         .findings
         .iter()
