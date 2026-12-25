@@ -276,7 +276,7 @@ fn everything_is_up_to_date_only_if_every_root_says_so() {
     let text = shell.text("update --all");
     assert!(
         text.ends_with(
-            "Of 3 roots: 3 nothing to do.\nThey are the environments of user 1000 and the host. \
+            "Roots: 3 nothing to do.\nThey are the environments of user 1000 and the host. \
          Environments of other users are not among them.\n"
         ),
         "{text}"
@@ -331,6 +331,21 @@ fn a_record_of_environments_that_cannot_be_read_is_no_success() {
 fn on_a_terminal_each_root_is_a_question_of_its_own() {
     let mut shell = Shell::with_updates();
     let [_, second] = shell.turns();
+    shell.answer = Some(false);
+    let words = ["update", "--all"];
+    let (end, text, _) = shell.start(&words, true);
+    assert_eq!(
+        (end, shell.updated()),
+        (End::Status(Status::Unauthorized), 0)
+    );
+    // The answer was about the plan that each entry shows.
+    assert_eq!(text.matches("error[not-approved]").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("upgrade ubuntu:noble/jq 1.0-1 -> 2.0-1")
+            .count(),
+        2,
+        "{text}"
+    );
     shell.answer = Some(true);
     let text = shell.text("update --all");
     assert_eq!(shell.updated(), 2);
@@ -339,10 +354,7 @@ fn on_a_terminal_each_root_is_a_question_of_its_own() {
         question.starts_with(&format!("update in {second},")),
         "{question}"
     );
-    assert!(
-        text.contains("Of 3 roots: 1 not as asked, 2 updated."),
-        "{text}"
-    );
+    assert!(text.contains("Roots: 1 not as asked, 2 updated."), "{text}");
     assert!(text.contains("error[permission-denied]"), "{text}");
     assert!(
         text.contains("Package lists: extra of 2026-12-15T04:13:58Z"),
