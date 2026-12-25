@@ -386,10 +386,6 @@ pub fn run(
         // Another one has finished some of it in the meantime.
         return Err(failed(Cause::StalePlan(vec![Component::Proposal])));
     }
-    if change == ChangeRequest::Repair && ids(&to_repair(router, context)?) != repairs {
-        // Another one has finished some of it in the meantime.
-        return Err(failed(Cause::StalePlan(vec![Component::Proposal])));
-    }
     // Before anything is downloaded, so that the packages are not in it.
     let recovery = patiently(until, progress, |progress| {
         router.checkpoint(&plan, without, &now(), progress)
