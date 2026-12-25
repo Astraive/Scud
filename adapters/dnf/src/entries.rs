@@ -8,8 +8,12 @@ use crate::root::{Progress, Root, malformed, unknown};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
-/// Prints every file of a package.
-const FILES: &str = r#"rpm --query --list "$1""#;
+/// Prints every file that a package installs. RPM also names files that something else makes there,
+/// such as `/usr/bin/nc` for each package that can be behind that link of `alternatives`.
+const FILES: &str = r#"rpm --query --list --noghost "$1""#;
+
+/// How many parentheses of a requirement can be inside each other.
+const DEPTH: u8 = 100;
 
 /// What to ask for each installed package: its name, what it provides and what it requires.
 const RELATIONS: &str =
@@ -101,7 +105,7 @@ impl<'t> Relations<'t> {
             for need in needs {
                 let mut rest = *need;
                 let able = if need.starts_with('(') {
-                    self.able(&mut rest).ok_or_else(malformed)?
+                    self.able(&mut rest, DEPTH).ok_or_else(malformed)?
                 } else {
                     self.named(need)
                 };
@@ -129,8 +133,8 @@ impl<'t> Relations<'t> {
 
     /// The installed packages that fulfil the first dependency in the text, such as
     /// `(a >= 1 if (b or c))`, without a look at the versions. An operand is a name or another one
-    /// in parentheses. `None` if RPM's grammar has no such text.
-    fn able(&self, rest: &mut &str) -> Option<Names<'t>> {
+    /// in parentheses, up to `depth` of them. `None` if RPM's grammar has no such text.
+    fn able(&self, rest: &mut &str, depth: u8) -> Option<Names<'t>> {
         let Some(inner) = rest.strip_prefix('(') else {
             let name = word(rest);
             if rest.trim_start().starts_with(['<', '=', '>']) {
@@ -139,8 +143,9 @@ impl<'t> Relations<'t> {
             }
             return (!name.is_empty()).then(|| self.named(name));
         };
+        let depth = depth.checked_sub(1)?;
         *rest = inner;
-        let mut able = self.able(rest)?;
+        let mut able = self.able(rest, depth)?;
         loop {
             if let Some(after) = rest.trim_start().strip_prefix(')') {
                 *rest = after;
@@ -148,7 +153,7 @@ impl<'t> Relations<'t> {
             }
             let operator = word(rest);
             *rest = rest.trim_start();
-            let other = self.able(rest)?;
+            let other = self.able(rest, depth)?;
             able = match operator {
                 "and" | "or" => &able | &other,
                 // One package has to be both, or the first one only.
@@ -158,7 +163,7 @@ impl<'t> Relations<'t> {
                     let mut before = *rest;
                     let otherwise = if word(&mut before) == "else" {
                         *rest = before.trim_start();
-                        self.able(rest)?
+                        self.able(rest, depth)?
                     } else {
                         Names::new()
                     };
@@ -259,10 +264,17 @@ mod tests {
                 .collect();
             assert_eq!(needed, expected, "{text}");
         }
-        for bad in ["(a", "(a if)", "()", "(a b)", "(a and"] {
-            let packages = format!("N\ta\nP\ta\nR\t{bad}\n");
-            let relations = Relations::read(&packages).unwrap();
-            assert!(relations.dependents("").is_err(), "{bad}");
+        let nested = |depth: usize| "(".repeat(depth) + "a" + &")".repeat(depth);
+        let dependents = |text: &str| {
+            let packages = format!("N\ta\nP\ta\nR\t{text}\n");
+            Relations::read(&packages).unwrap().dependents("")
+        };
+        assert!(dependents(&nested(100)).is_ok());
+        for bad in ["(a", "(a if)", "()", "(a b)", "(a and"].map(str::to_owned) {
+            assert!(dependents(&bad).is_err(), "{bad}");
+        }
+        for depth in [101, 100_000] {
+            assert!(dependents(&nested(depth)).is_err(), "{depth}");
         }
     }
 

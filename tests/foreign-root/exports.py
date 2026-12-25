@@ -444,6 +444,7 @@ def check_fedora_exports(lab, native):
     fedora_command(host)
     streams(host, FEDORA_JQ)
     fedora_entries(host)
+    fedora_alternatives(host)
     fedora_desktop(host)
     fedora_dependents(host)
     fedora_changes(host)
@@ -498,6 +499,34 @@ def fedora_entries(host):
     none, _ = host.export("oniguruma --env fedora")
     expect(none["codes"] == ["no-entry-point"], "a file that RPM does not list is no command of the package")
     host.inside("fedora", "rm /usr/bin/oniguruma")
+
+
+def fedora_alternatives(host):
+    heading("fedora: a command that several packages share")
+    programs = {}
+    for name in ("nmap-ncat", "netcat"):
+        host.change(f"install {name} --env fedora")
+        listed = host.inside("fedora", f"rpm --query --list {name}").split()
+        real = host.inside("fedora", f"rpm --query --list --noghost {name}").split()
+        [programs[name]] = [path for path in real if path.startswith("/usr/bin/")]
+        expect("/usr/bin/nc" in listed and "/usr/bin/nc" not in real,
+               f"RPM names /usr/bin/nc for {name}, which installs {programs[name]}")
+    result, export = host.export("nmap-ncat --env fedora")
+    if result["status"] != "success":
+        print(json.dumps(result, indent=2))
+    expect(export["provider"]["executable"] == programs["nmap-ncat"], f"{export['name']} is the one that it installs")
+    own = host.run(f"{export['name']} --version 2>&1")
+    print(f"     {own[1].strip()}")
+    for name, path in programs.items():
+        host.inside("fedora", f"alternatives --set nc {path}")
+        expect(host.inside("fedora", "readlink /usr/bin/nc; readlink -f /usr/bin/nc").split()
+               == ["/etc/alternatives/nc", path], f"/usr/bin/nc leads to {path} now")
+        for package in programs:
+            refused, _ = host.export(f"{package} --entry nc --env fedora")
+            expect(refused["codes"] == ["no-entry-point"], f"which is no command of {package}")
+        expect(own[0] == 0 and "Ncat" in own[1] and host.run(f"{export['name']} --version 2>&1") == own,
+               f"and {export['name']} starts what it did")
+    host.scud(f"unexport {export['name']}")
 
 
 def fedora_desktop(host):
