@@ -700,6 +700,7 @@ dependencies = [
  "scud-adapter-apt",
  "scud-adapter-dnf",
  "scud-adapter-pacman",
+ "scud-adapter-synthetic",
  "scud-catalog",
  "scud-core",
  "scud-exports",
@@ -707,6 +708,7 @@ dependencies = [
  "scud-runtime-podman",
  "scud-store",
  "serde_json",
+ "signal-hook",
  "tempfile",
 ]
 

@@ -683,6 +683,10 @@ impl PacmanBackend {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: match lists {
+                Some(lists) => self.described(lists, progress)?,
+                None => Vec::new(),
+            },
         })
     }
 

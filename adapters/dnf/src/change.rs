@@ -151,6 +151,10 @@ impl DnfBackend<'_> {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: indexes
+                .iter()
+                .map(|index| index.described(&root.record.distribution))
+                .collect(),
         };
         let is_repair = matches!(change, PackageChange::Repair(_));
         if !root.state.is_usable() && !is_repair {

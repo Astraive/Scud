@@ -23,9 +23,14 @@
 - `scud export` and `scud why` work for Fedora environments too, with what RPM says about the files and the requirements of each package.
 - Fedora's image comes from Fedora's own registry now, with the same digest. The copy on `quay.io` is deleted after a day, so no new Fedora environment could be made.
 - An approved plan for a Fedora environment is no longer refused as out of date only because DNF listed its repositories in another order.
-- `scud update` keeps the root of an environment as a checkpoint before it changes anything, and `scud rollback <operation>` goes back to it in a new root. `/home` and shared directories are not in it and stay as they are. `scud env checkpoint` takes one at any other time. For the host Scud has none and says so.
+- Added `scud update --all`, which updates all environments of the user and then the host. Each has its own plan, approval and record, and the command only succeeds if every one of them did. An interruption lets the change that has begun come to its end.
+- Plans have the dates of the package lists that they were made from.
+- An operation without a known outcome blocks changes in its own environment only.
+- Added `scud doctor`, which names what needs attention, also a checkpoint that Podman has lost, and the command that leads on, and says so if it could not look at something. It changes and starts nothing.
+- Added `scud inspect`, which shows one operation and what became of its checkpoint, without names, paths, addresses and other private data, for somebody else to read.
+- `scud update` keeps the root of an environment as a checkpoint before it changes anything, and `scud rollback <operation>` goes back to it in a new root. With `--all`, each environment has its own, and `--no-checkpoint` counts for all of them. `/home` and shared directories are not in it and stay as they are. `scud env checkpoint` takes one at any other time. For the host Scud has none and says so.
 - **Changed:** `scud update` of an environment is refused while a program runs in it, because the checkpoint needs a root at rest. `--no-checkpoint` updates as before, without a way back.
 - The record of environments has a new format. The old file is kept as `registry.json.format-1`, and an older Scud refuses the new one.
-- `scud reconcile` can close an operation whose environment was rebuilt or removed before anybody looked at it. Until now it stood in the way of every later change.
+- `scud reconcile` can close an operation whose environment was rebuilt or removed before anybody looked at it, and until then it blocks nothing.
 
 No software releases have shipped.

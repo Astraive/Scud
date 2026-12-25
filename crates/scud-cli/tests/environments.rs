@@ -5,6 +5,7 @@ mod exports;
 mod placement;
 mod repair;
 mod rollback;
+mod roots;
 
 use std::{
     collections::BTreeMap,
@@ -22,6 +23,7 @@ use std::{
 };
 
 use exports::world::World;
+use scud_adapter_synthetic::SyntheticBackend;
 use scud_cli::{Context, End, Foreign, Places, run};
 use scud_core::{
     Backend, BaseImage, Digest, Envelope, EnvironmentError, HostKind, HostReport, IdMapping,
@@ -66,6 +68,10 @@ struct Held {
     /// Where the last program was started.
     started_in: String,
     os_release: Option<&'static str>,
+    /// The runtime does not say where it keeps its roots, or anything about them.
+    is_silent: bool,
+    /// Where it says that it keeps them.
+    storage: Option<PathBuf>,
     sources: Option<String>,
     /// The packages of each root, which `world` changes.
     packages: Packages,
@@ -119,6 +125,9 @@ impl Runtime for StandIn {
 
     fn probe(&self) -> RuntimeReport {
         self.call("probe", "").unwrap();
+        let place = self.held().storage.clone();
+        let place = place.unwrap_or("/home/alice/.local/share/containers/storage".into());
+        let is_silent = self.held().is_silent;
         RuntimeReport {
             backend: self.backend(),
             version: Some("4.9.3".to_owned()),
@@ -135,8 +144,8 @@ impl Runtime for StandIn {
                 uids: 65_537,
                 gids: 65_537,
             }),
-            storage: Some(StorageReport {
-                path: "/home/alice/.local/share/containers/storage".to_owned(),
+            storage: (!is_silent).then(|| StorageReport {
+                path: place.display().to_string(),
                 driver: "overlay".to_owned(),
                 filesystem: "extfs".to_owned(),
                 available_bytes: 1 << 40,
@@ -389,6 +398,9 @@ impl Runtime for StandIn {
     fn state(&self, name: &str) -> Result<String, EnvironmentError> {
         self.call("state", name)?;
         let held = self.held();
+        if held.is_silent {
+            return Err(EnvironmentError::Runtime("it does not answer".to_owned()));
+        }
         let state = held.containers.get(name).map(|(_, state)| state.clone());
         Ok(state.unwrap_or_else(|| "absent".to_owned()))
     }
@@ -450,6 +462,10 @@ struct Shell {
     /// Goes on by one with every command of a test that asks for JSON.
     seconds: AtomicU64,
     directory_of_caller: Option<PathBuf>,
+    /// The host's own package manager, as a fixture. Each command finds it as it is there.
+    host: Mutex<Option<Value>>,
+    /// Asked before the turn of each root whether the user has interrupted Scud.
+    interrupted: Box<dyn Fn() -> bool + Sync>,
 }
 
 impl Shell {
@@ -464,6 +480,8 @@ impl Shell {
             uid: 1000,
             seconds: 1_798_000_000.into(),
             directory_of_caller: None,
+            host: Mutex::default(),
+            interrupted: Box::new(|| false),
         }
     }
 
@@ -481,11 +499,11 @@ impl Shell {
 
     /// Runs any command line. The input of the tests is never a terminal unless they say so.
     fn start(&self, words: &[&str], terminal: bool) -> (End, String, String) {
-        let backends: Vec<_> = self
-            .world
-            .iter()
-            .map(|world| world as &dyn Backend)
-            .collect();
+        let host = self.host.lock().unwrap().clone();
+        let host = host.map(|host| SyntheticBackend::from_json(&host.to_string()).unwrap());
+        let world = self.world.iter().map(|world| world as &dyn Backend);
+        let host = host.iter().map(|host| host as &dyn Backend);
+        let backends: Vec<_> = world.chain(host).collect();
         let ask = |question: &str| {
             question.clone_into(&mut self.asked.lock().unwrap());
             self.answer.unwrap()
@@ -494,7 +512,7 @@ impl Shell {
             backends: &backends,
             system_settings: &self.path("system.toml"),
             user_settings: None,
-            state: None,
+            state: Some(self.path("state")),
             data: Some(self.path("data")),
             programs: "/usr/bin".into(),
             now: &|| UNIX_EPOCH + Duration::from_secs(self.seconds.load(Relaxed)),
@@ -503,6 +521,7 @@ impl Shell {
             ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
             width: None,
             places: Some(self.places()),
+            interrupted: &self.interrupted,
             foreign: Some(Foreign {
                 runtime: &*self.runtime,
                 images: &self.images,
