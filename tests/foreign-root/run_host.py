@@ -1,9 +1,10 @@
 """Check Scud's environments with the Podman of this disposable machine:
 
-    python3 tests/foreign-root/run_host.py [distributions|routes|every-root]
+    python3 tests/foreign-root/run_host.py [distributions|routes|every-root|recovery]
 
 With `distributions`, only the environments that are not Ubuntu's are checked, and with `routes`, only packages that both
-the host and an environment have. With `every-root`, only the commands that are about all roots at once.
+the host and an environment have. With `every-root`, only the commands that are about all roots at once, and with
+`recovery`, only checkpoints and the way back to them.
 
 Needs `scud` on the PATH, rootless Podman, skopeo, strace and sudo. It creates two more users and a small disk, so run
 it only on a machine that is thrown away, such as a GitHub runner.
@@ -19,6 +20,7 @@ from every_root import MARKER, check_every_root
 from exports import check_exports, check_fedora_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
+from recovery import check_recovery
 from routing import check_routing
 from slice import check_slice
 
@@ -166,6 +168,9 @@ def main():
         check_slice(lab, native=False)
         check_exports(lab, native=False)
         check_fedora_exports(lab, native=False)
+        return
+    if sys.argv[1:] == ["recovery"]:
+        check_recovery(lab)
         return
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())

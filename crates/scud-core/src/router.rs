@@ -5,11 +5,11 @@ use std::{
 
 use crate::{
     Action, AuthorizedPlan, Backend, BackendFailure, Blocker, BlockerCode, Capability, Cause,
-    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EntryPoints,
-    EnvironmentId, EnvironmentRecord, Error, Evidence, Examination, HostComponent,
-    InstalledPackage, Layer, Lookup, Operation, PackageCandidate, PackageChange, PackageDetail,
-    PackageIndex, PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target,
-    TargetIdentity,
+    ChangeRequest, CheckpointId, Completion, Component, Effect, EffectiveSettings, Ending,
+    EntryPoints, EnvironmentId, EnvironmentRecord, Error, Evidence, Examination, HostComponent,
+    InstalledPackage, Layer, Lookup, NoRecovery, Operation, PackageCandidate, PackageChange,
+    PackageDetail, PackageIndex, PackageRequest, PackageSelector, Plan, Policy, Recovery, SourceId,
+    StateCode, Target, TargetIdentity, Timestamp,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -431,6 +431,77 @@ impl<'a> Router<'a> {
             })?;
         }
         Ok(())
+    }
+
+    /// Whether a change could be taken back, and what that would cost. Nothing is stored.
+    /// `without` says why no checkpoint is wanted, where there could be one.
+    pub fn recovery(
+        &self,
+        plan: &Plan,
+        without: Option<NoRecovery>,
+        progress: Progress,
+    ) -> Result<Recovery, Error> {
+        self.way_back(plan, without, |bound, target| {
+            bound.backend.recovery(target, progress)
+        })
+    }
+
+    /// Stores the environment of a plan as it is, before the plan is applied.
+    pub fn checkpoint(
+        &self,
+        plan: &Plan,
+        without: Option<NoRecovery>,
+        taken_at: &Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery, Error> {
+        self.way_back(plan, without, |bound, target| {
+            let taken_at = taken_at.clone();
+            bound.backend.checkpoint(target, plan, taken_at, progress)
+        })
+    }
+
+    /// Says whether the change that a checkpoint was taken for is going to be made.
+    pub fn settle_checkpoint(
+        &self,
+        plan: &Plan,
+        id: &CheckpointId,
+        used: bool,
+    ) -> Result<(), Error> {
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Recovery, |target| {
+                bound.backend.settle_checkpoint(target, id, used)
+            })
+            .map(|answer| answer.value)
+    }
+
+    fn way_back(
+        &self,
+        plan: &Plan,
+        without: Option<NoRecovery>,
+        ask: impl FnOnce(&Bound, &Target) -> Result<Recovery, BackendFailure>,
+    ) -> Result<Recovery, Error> {
+        let bound = self.bind_plan(plan)?;
+        let answer = bound.dispatch(
+            plan.change.into(),
+            Capability::Recovery,
+            |target| match without {
+                Some(reason) => Ok(Recovery::None { reason }),
+                None => ask(&bound, target),
+            },
+        );
+        match answer {
+            Ok(answer) => Ok(answer.value),
+            Err(error) if matches!(*error.cause, Cause::MissingCapability { .. }) => {
+                Ok(Recovery::None {
+                    reason: match bound.is_guest() {
+                        true => NoRecovery::Unsupported,
+                        false => NoRecovery::NativeHost,
+                    },
+                })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The only way to a mutation.

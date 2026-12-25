@@ -12,13 +12,13 @@ use scud_core::{
     ActionCause, Answer, Approval, ApprovalMethod, Asked, Authority, AuthorizedPlan,
     BackendFailure, Cause, ChangeRequest, Completion, Component, Diagnostic, Digest, Domain,
     EffectiveSettings, Ending, Envelope, Error, ExportChange, HistoryError, InstalledPackage,
-    Intent, Layer, NotAuthorized, Operation, Origin, Outcome, OutcomeState, Owner, PackageIndex,
-    PackageSelector, Payload, Plan, PlanId, Receipt, RequestId, Requester, Retry, Router, Severity,
-    Status, TargetIdentity, Timestamp, TransactionState,
+    Intent, Layer, NoRecovery, NotAuthorized, Operation, Origin, Outcome, OutcomeState, Owner,
+    PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, Recovery, RequestId, Requester,
+    Retry, Router, Severity, Status, TargetIdentity, Timestamp, TransactionState,
 };
 use scud_store::{Entry, Journal, Ledger, StoreError};
 
-use crate::{Context, VERSION, environments, exports, human, intents as requests, roots};
+use crate::{Context, VERSION, environments, exports, human, intents as requests};
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
@@ -130,6 +130,8 @@ pub struct Request<'a> {
     /// What the command said, whatever Scud chose for it since.
     pub asked: &'a Asked,
     pub chosen: Option<Chosen>,
+    /// An update goes on without a checkpoint, and so without a way back.
+    pub no_checkpoint: bool,
 }
 
 /// What a command asks for, before anything is chosen.
@@ -195,7 +197,13 @@ pub fn run(
         requester,
         asked,
         ref chosen,
+        no_checkpoint,
     } = request;
+    // Why nobody wants a checkpoint, in an environment that could have one.
+    let without = match change {
+        ChangeRequest::Update => no_checkpoint.then_some(NoRecovery::Declined),
+        _ => Some(NoRecovery::OnlyBeforeUpdates),
+    };
     let operation = Operation::from(change);
     let deadline = || options.deadline();
     let mut until = deadline();
@@ -283,6 +291,7 @@ pub fn run(
     }
     if preview {
         let removal = requests::removal(&plan, context).map_err(failed)?;
+        let recovery = router.recovery(&plan, without, progress)?;
         let plan = Box::new(plan);
         return Ok(Envelope::success(
             operation,
@@ -292,6 +301,7 @@ pub fn run(
                 routing: None,
                 requester: requester.cloned(),
                 removal,
+                recovery: Some(recovery),
             },
         ));
     }
@@ -304,7 +314,8 @@ pub fn run(
         None => return Ok(refused(plan, requester, &failed(Cause::NotApproved))),
         Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
-            if !ask(&human::question(&plan, removal.as_deref())) {
+            let recovery = router.recovery(&plan, without, progress)?;
+            if !ask(&human::question(&plan, removal.as_deref(), &recovery)) {
                 let no = failed(Cause::NotApproved);
                 // Among several results, the plan says what the answer was about.
                 return match options.is_one_of_several {
@@ -332,35 +343,61 @@ pub fn run(
     // What nobody knows about one root does not stop the others.
     let mut open = unresolved(&journal).map_err(unusable)?.into_iter();
     let is_here = |target: &TargetIdentity| {
-        target.environment_id == plan_target.environment_id && !roots::is_former(target, context)
+        target.environment_id == plan_target.environment_id
+            && !environments::has_moved_on(target, context)
     };
     if let Some((open, _)) = open.find(|(_, entry)| is_here(&entry.receipt.plan.target)) {
         return Err(failed(Cause::Unresolved(open)));
     }
-    let evidence = if plan.proposal.actions.iter().any(|a| a.artifact.is_some()) {
-        patiently(until, progress, |progress| router.verify(&plan, progress))?
-    } else {
-        Vec::new()
-    };
-    // Downloading takes time, and so does an answer. Look again at everything.
-    let current = patiently(until, progress, |progress| prepare(progress))?;
-    let baseline = patiently(until, progress, |progress| router.observe(&plan, progress))?;
-    let authorized = match AuthorizedPlan::new(current.clone(), &approval, &evidence) {
-        Ok(_) if Digest::of_inventory(&baseline) != current.proposal.inputs.installed => {
-            Err(NotAuthorized::Stale(vec![Component::Installed]))
+    // Before anything is downloaded, so that the packages are not in it.
+    let recovery = patiently(until, progress, |progress| {
+        router.checkpoint(&plan, without, &now(), progress)
+    })?;
+    // That can take a while and does not count as waiting.
+    until = deadline();
+    let settled = |used: bool, progress: Progress| {
+        if let Recovery::Checkpoint { id: Some(id), .. } = &recovery
+            && let Err(error) = router.settle_checkpoint(&plan, id, used)
+        {
+            progress(&format!(
+                "A checkpoint that nobody needs is still there: {error}"
+            ));
         }
-        checked => checked,
-    }
-    .map_err(|reason| {
-        failed(match reason {
-            NotAuthorized::Stale(components) => Cause::StalePlan(components),
-            NotAuthorized::Blocked(blockers) => Cause::PlanBlocked(blockers),
-            NotAuthorized::Unverified(files) => Cause::Unverified(files),
-        })
-    });
-    let authorized = match authorized {
-        Ok(authorized) => authorized,
-        Err(error) => return Ok(refused(current, requester, &error)),
+    };
+    let stopped = |error| Box::new(Err(error));
+    let ready = (|| -> Result<_, Box<Result<Envelope, Error>>> {
+        let evidence = if plan.proposal.actions.iter().any(|a| a.artifact.is_some()) {
+            patiently(until, progress, |progress| router.verify(&plan, progress))
+                .map_err(stopped)?
+        } else {
+            Vec::new()
+        };
+        // Downloading takes time, and so does an answer. Look again at everything.
+        let current = patiently(until, progress, |progress| prepare(progress)).map_err(stopped)?;
+        let baseline = patiently(until, progress, |progress| router.observe(&plan, progress));
+        let baseline = baseline.map_err(stopped)?;
+        let authorized = match AuthorizedPlan::new(current.clone(), &approval, &evidence) {
+            Ok(_) if Digest::of_inventory(&baseline) != current.proposal.inputs.installed => {
+                Err(NotAuthorized::Stale(vec![Component::Installed]))
+            }
+            checked => checked,
+        }
+        .map_err(|reason| {
+            let error = failed(match reason {
+                NotAuthorized::Stale(components) => Cause::StalePlan(components),
+                NotAuthorized::Blocked(blockers) => Cause::PlanBlocked(blockers),
+                NotAuthorized::Unverified(files) => Cause::Unverified(files),
+            });
+            Box::new(Ok(refused(current.clone(), requester, &error)))
+        })?;
+        Ok((evidence, current, baseline, authorized))
+    })();
+    let (evidence, current, baseline, authorized) = match ready {
+        Ok(ready) => ready,
+        Err(answer) => {
+            settled(false, progress);
+            return *answer;
+        }
     };
 
     let started_at = now();
@@ -373,6 +410,7 @@ pub fn run(
             plan: current,
             approval: Some(approval),
             evidence,
+            recovery: Some(recovery.clone()),
             started_at,
             completion: None,
             outcome: None,
@@ -390,7 +428,10 @@ pub fn run(
         .advance(TransactionState::Verified, now(), backend())
         .map_err(broken)?;
     // Without this record nothing starts. From here on an interruption leaves it unresolved.
-    writer.write(&id, &entry).map_err(unusable)?;
+    if let Err(error) = writer.write(&id, &entry) {
+        settled(false, progress);
+        return Err(unusable(error));
+    }
     let applied = patiently(until, progress, |progress| {
         router.apply(&authorized, &id, progress)
     });
@@ -419,6 +460,11 @@ pub fn run(
     let mut seen = None;
     if untouched {
         // The adapter vouches that the native package manager was stopped before any change.
+        if matches!(recovery, Recovery::Checkpoint { .. }) {
+            entry.receipt.recovery = Some(Recovery::None {
+                reason: NoRecovery::NothingChanged,
+            });
+        }
         entry.receipt.outcome = Some(Outcome::not_applied(&entry.receipt.plan, now()));
         let receipt = &mut entry.receipt;
         receipt
@@ -444,6 +490,12 @@ pub fn run(
     let packages = seen.unwrap_or_default();
     let (exports, warnings) = settle(&entry.receipt, &packages, router, context, progress);
     writer.write(&id, &entry).map_err(unusable)?;
+    match &entry.receipt.outcome {
+        Some(_) if untouched => settled(false, progress),
+        Some(outcome) if outcome.state != OutcomeState::NotApplied => settled(true, progress),
+        // The older checkpoint may still be the better one.
+        _ => {}
+    }
     let mut envelope = finished(operation, entry.receipt, exports, applied.err());
     envelope.diagnostics.extend(warnings);
     Ok(envelope)
@@ -498,11 +550,12 @@ pub fn reconcile(
     for Records { journal, .. } in &open {
         let writer = journal.lock(deadline).map_err(unusable)?;
         for (id, mut entry) in unresolved(journal).map_err(unusable)? {
-            if roots::is_former(&entry.receipt.plan.target, context) {
-                progress(&format!(
-                    "Operation {id} was in a root that its environment does not use any more, so \
-                     nobody can find out how it ended. Nothing depends on it."
-                ));
+            let now = Timestamp::from((context.now)());
+            if environments::has_moved_on(&entry.receipt.plan.target, context) {
+                conclude(&mut entry.receipt, not_seen(now))
+                    .map_err(|error| failed(Cause::Journal(error.to_string())))?;
+                writer.write(&id, &entry).map_err(unusable)?;
+                operations.push(entry.receipt);
                 continue;
             }
             let packages = router.observe(&entry.receipt.plan, progress)?;
@@ -510,7 +563,6 @@ pub fn reconcile(
                 Some(completion) => reported(completion),
                 None => router.ending(&entry.receipt.plan, &id)?,
             };
-            let now = Timestamp::from((context.now)());
             let outcome = outcome(&entry, &packages, &ending, now);
             conclude(&mut entry.receipt, outcome)
                 .map_err(|error| failed(Cause::Journal(error.to_string())))?;
@@ -728,6 +780,20 @@ fn outcome(
     Outcome::observe(&entry.receipt.plan, &entry.baseline, packages, ending, now)
 }
 
+/// The outcome of an operation that nobody looked at before its root was replaced or removed.
+fn not_seen(now: Timestamp) -> Outcome {
+    Outcome {
+        state: OutcomeState::NeedsRepair,
+        observed_at: now,
+        changes: Vec::new(),
+        problems: vec![
+            "the root that this was about was replaced or removed before anybody looked, so nobody \
+             knows what became of it"
+                .to_owned(),
+        ],
+    }
+}
+
 fn unchanged(plan: Plan, request: &Request, now: Timestamp) -> Receipt {
     Receipt {
         operation_id: None,
@@ -736,6 +802,9 @@ fn unchanged(plan: Plan, request: &Request, now: Timestamp) -> Receipt {
         plan,
         approval: None,
         evidence: Vec::new(),
+        recovery: Some(Recovery::None {
+            reason: NoRecovery::NothingToDo,
+        }),
         started_at: now.clone(),
         completion: None,
         outcome: Some(Outcome {
@@ -782,6 +851,7 @@ fn refused(plan: Plan, requester: Option<&Requester>, error: &Error) -> Envelope
             routing: None,
             requester: requester.cloned(),
             removal: None,
+            recovery: None,
         }),
         ..Envelope::failure(error)
     }

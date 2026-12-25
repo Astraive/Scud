@@ -16,7 +16,9 @@ use std::{
 use scud_core::{
     EnvironmentError, EnvironmentState, EnvironmentView, InstalledPackage, Owner, Share, Timestamp,
 };
-use scud_runtime::{ApprovedImages, Built, Container, Environments, Order, Runtime, prove};
+use scud_runtime::{
+    ApprovedImages, Built, Container, Environments, Order, RootImage, Runtime, prove,
+};
 use scud_runtime_podman::Podman;
 use scud_store::{EnvironmentRegistry, Place};
 use tempfile::TempDir;
@@ -81,6 +83,7 @@ impl Lab {
             release: "24.04".to_owned(),
             arch: env::consts::ARCH.to_owned(),
             shares: Vec::new(),
+            restore: None,
         };
         self.with(|environments| environments.build(&order, &mut |line| println!("{line}")))
     }
@@ -286,7 +289,7 @@ fn another_digest_or_owner_is_refused() {
     let container = Container {
         name: &name,
         owner: "one",
-        image: &image,
+        image: RootImage::Approved(&image),
         home: None,
         shares: &[],
     };
@@ -403,7 +406,7 @@ fn a_shared_directory_is_the_one_that_was_meant() {
         .create(&Container {
             name: &name,
             owner: "one",
-            image: &image,
+            image: RootImage::Approved(&image),
             home: None,
             shares: &shares,
         })
@@ -452,7 +455,7 @@ fn a_container_with_processes_is_not_removed() {
         .create(&Container {
             name: &name,
             owner: "one",
-            image: &image,
+            image: RootImage::Approved(&image),
             home: None,
             shares: &[],
         })

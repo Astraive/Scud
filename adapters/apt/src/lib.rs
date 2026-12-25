@@ -10,10 +10,10 @@ use std::{
 };
 
 use scud_core::{
-    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
-    EntryPoints, EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate,
-    PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, SourceId, Target,
-    TargetIdentity,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, CheckpointId, Completion,
+    Ending, EntryPoints, EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate,
+    PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Recovery, SourceId,
+    Target, TargetIdentity, Timestamp,
 };
 use scud_runtime::{PackageManager, Roots, Runtime};
 use scud_store::EnvironmentRegistry;
@@ -115,6 +115,7 @@ impl Backend for AptBackend<'_> {
             Capability::Verify,
             Capability::Apply,
             Capability::Reconcile,
+            Capability::Recovery,
             Capability::Dependents,
             Capability::EntryPoints,
         ]))
@@ -239,6 +240,25 @@ impl Backend for AptBackend<'_> {
 
     fn leave(&self) {
         self.roots.leave();
+    }
+
+    fn recovery(&self, target: &Target, progress: Progress) -> Result<Recovery> {
+        self.roots.recovery(target.identity(), progress)
+    }
+
+    fn checkpoint(
+        &self,
+        target: &Target,
+        plan: &Plan,
+        taken_at: Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery> {
+        let roots = &self.roots;
+        roots.checkpoint(target.identity(), plan, taken_at, progress)
+    }
+
+    fn settle_checkpoint(&self, target: &Target, id: &CheckpointId, used: bool) -> Result<()> {
+        self.roots.settle_checkpoint(target.identity(), id, used)
     }
 
     fn settle(&self, progress: Progress) -> Result<()> {

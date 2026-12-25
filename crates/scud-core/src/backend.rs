@@ -6,9 +6,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AuthorizedPlan, BackendId, Completion, Component, Ending, EntryPoints, EnvironmentRecord,
-    Evidence, Examination, PackageChange, PackageName, Plan, Proposal, RawRecord, RepositoryName,
-    SourceId, Target, Timestamp, VersionConstraint,
+    AuthorizedPlan, BackendId, CheckpointId, Completion, Component, Ending, EntryPoints,
+    EnvironmentRecord, Evidence, Examination, PackageChange, PackageName, Plan, Proposal,
+    RawRecord, Recovery, RepositoryName, SourceId, Target, Timestamp, VersionConstraint,
 };
 
 /// What Scud was asked to do, as it appears in results.
@@ -33,6 +33,8 @@ pub enum Operation {
     /// Says what needs attention.
     Doctor,
     Reconcile,
+    /// Goes back to a checkpoint.
+    Rollback,
     EnvironmentDoctor,
     EnvironmentList,
     EnvironmentInspect,
@@ -41,6 +43,7 @@ pub enum Operation {
     EnvironmentRename,
     EnvironmentRemove,
     EnvironmentEnter,
+    EnvironmentCheckpoint,
     Exec,
     /// Why a package stays.
     Why,
@@ -213,6 +216,12 @@ pub enum BackendFailure {
     /// The environment is not the one that the plan was made for. Nothing was changed.
     #[error("found another state than the plan was made for")]
     Stale(Vec<Component>),
+    /// Nothing was changed.
+    #[error(
+        "took no checkpoint, so nothing was changed: {0} (`--no-checkpoint` goes on without a way \
+         back)"
+    )]
+    NoCheckpoint(String),
     #[error("refused access")]
     PermissionDenied,
     #[error("could not verify an artifact")]
@@ -379,6 +388,40 @@ pub trait Backend {
     /// Lets go of the environment that was used last, so that its root can stop. Every method
     /// starts it again if it has to.
     fn leave(&self) {}
+
+    /// What [`checkpoint`](Self::checkpoint) would store, what it would leave out, and why it could
+    /// not do it right now. It stores nothing.
+    fn recovery(
+        &self,
+        _target: &Target,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Recovery, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// Stores the environment as it is, if it still has the packages of the plan. When it returns,
+    /// the checkpoint is on the disk and recorded. After an error nothing of it is left or offered,
+    /// and no package was changed.
+    fn checkpoint(
+        &self,
+        _target: &Target,
+        _plan: &Plan,
+        _taken_at: Timestamp,
+        _progress: &mut dyn FnMut(&str),
+    ) -> Result<Recovery, BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
+
+    /// Ends what [`checkpoint`](Self::checkpoint) began. A checkpoint that was `used` replaces the
+    /// older ones that were taken by themselves. Any other is removed.
+    fn settle_checkpoint(
+        &self,
+        _target: &Target,
+        _id: &CheckpointId,
+        _used: bool,
+    ) -> Result<(), BackendFailure> {
+        Err(BackendFailure::Unsupported)
+    }
 
     /// Looks at the environments that a change left in the middle, and makes those usable again
     /// that are complete. It changes no package.

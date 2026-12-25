@@ -156,11 +156,17 @@ fn a_root_that_is_gone_is_one_finding_whatever_else_is_wrong_with_it() {
         one("root-missing", &format!("scud env rebuild {first}"))
     );
     shell.follow(&found[0].1);
-    // Nobody will ever know how the operation in the old root ended, and nobody has to.
+    // Nobody will ever know how the operation in the old root ended, so it stands in nobody's way.
     assert_eq!(shell.found(), []);
-    assert_eq!(shell.ask("reconcile")["status"], "unchanged");
     let line = format!("install jq --env {first}");
     assert_eq!(shell.decide(&line)["status"], "success");
+    // Whoever looks for open operations closes it.
+    let closed = shell.ask("reconcile");
+    let operations = closed["payload"]["operations"].as_array().unwrap();
+    assert_eq!(operations.len(), 1, "{closed:#}");
+    assert_eq!(operations[0]["outcome"]["state"], "needs-repair");
+    assert_eq!(shell.ask("reconcile")["status"], "unchanged");
+    assert_eq!(shell.found(), []);
 }
 
 #[test]

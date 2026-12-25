@@ -4,13 +4,13 @@
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use scud_core::{
-    BackendFailure, Component, Digest, EnvironmentError, EnvironmentRecord, EnvironmentState,
-    EnvironmentView, InstalledPackage, Plan, RootGeneration, StateCode, TargetIdentity, Userland,
-    UserlandRepository,
+    BackendFailure, CheckpointId, CheckpointRequester, Component, Digest, EnvironmentError,
+    EnvironmentRecord, EnvironmentState, EnvironmentView, InstalledPackage, Plan, Recovery,
+    RootGeneration, StateCode, TargetIdentity, Timestamp, Userland, UserlandRepository,
 };
 use scud_store::EnvironmentRegistry;
 
-use crate::{Finished, PackageManager, Program, Runtime, Session};
+use crate::{Checkpoints, Finished, PackageManager, Program, Runtime, Session};
 
 pub type Progress<'p> = &'p mut dyn FnMut(&str);
 pub(crate) type Result<T> = std::result::Result<T, BackendFailure>;
@@ -166,6 +166,83 @@ impl<'a> Roots<'a> {
         self.session.take();
     }
 
+    fn checkpoints(&self) -> Checkpoints<'_> {
+        Checkpoints {
+            registry: &self.registry,
+            runtime: self.runtime,
+        }
+    }
+
+    /// What a checkpoint of the environment would take and leave out.
+    pub fn recovery(&self, target: &TargetIdentity, progress: Progress) -> Result<Recovery> {
+        let found = self.checkpoints().preview(&self.of_runtime(target));
+        found.map_err(|error| failure(&error, progress))
+    }
+
+    /// Stores the environment before an update, if it still has the packages of the plan.
+    pub fn checkpoint(
+        &self,
+        target: &TargetIdentity,
+        plan: &Plan,
+        taken_at: Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery> {
+        // Nobody may use the root, and that includes this command.
+        self.session.replace(None);
+        let taken = self.checkpoints().take(
+            &self.of_runtime(target),
+            CheckpointRequester::Update,
+            Some(&plan.proposal.inputs.installed),
+            taken_at,
+            progress,
+        );
+        let taken = taken.map_err(|error| match error {
+            EnvironmentError::PackagesChanged(_) => {
+                BackendFailure::Stale(vec![Component::Installed])
+            }
+            EnvironmentError::Busy(_)
+            | EnvironmentError::StaleGeneration { .. }
+            | EnvironmentError::NotReady { .. }
+            | EnvironmentError::RootMissing(_) => failure(&error, progress),
+            EnvironmentError::CheckpointRefused { reason, .. } => {
+                BackendFailure::NoCheckpoint(reason)
+            }
+            error => BackendFailure::NoCheckpoint(error.to_string()),
+        })?;
+        for leftover in taken.leftovers {
+            progress(&format!(
+                "an unfinished checkpoint of {} could not be removed yet: {}",
+                leftover.environment, leftover.reason
+            ));
+        }
+        let checkpoint = taken.checkpoint;
+        Ok(Recovery::Checkpoint {
+            id: Some(checkpoint.id),
+            excluded: taken.excluded,
+            bytes: checkpoint.stored.map_or(0, |stored| stored.bytes),
+            problems: Vec::new(),
+        })
+    }
+
+    /// Keeps the checkpoint of an update that is going to be made in place of the older ones, and
+    /// removes that of any other.
+    pub fn settle_checkpoint(
+        &self,
+        target: &TargetIdentity,
+        id: &CheckpointId,
+        used: bool,
+    ) -> Result<()> {
+        let target = self.of_runtime(target);
+        let settled = match used {
+            true => self.checkpoints().keep_newest(&target, id),
+            false => self.checkpoints().remove(&target, id).map(drop),
+        };
+        settled.map_err(|error| match error {
+            EnvironmentError::Busy(_) => BackendFailure::Busy,
+            _ => unknown("checkpoint-not-removed"),
+        })
+    }
+
     /// Lets `run` change the packages of a root, if they still are those of the plan. The record
     /// says that they change from before the start until the root itself was asked how it ended.
     ///
@@ -222,6 +299,10 @@ impl<'a> Roots<'a> {
         inventory: impl Fn(&Root, Progress) -> Result<Vec<InstalledPackage>>,
         has_ended: impl Fn(&Root, Progress) -> Result<bool>,
     ) -> Result<()> {
+        let checkpoints = self.checkpoints().settle(progress);
+        for leftover in checkpoints.map_err(|error| failure(&error, progress))? {
+            progress(&leftover.reason);
+        }
         let mut unfinished = Vec::new();
         for view in self.views(progress)? {
             let is_unfinished =

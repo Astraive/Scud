@@ -36,7 +36,7 @@ A root whose plan is not named is not changed, with `not-approved` and its plan.
 ## Failures and interruptions
 
 - A root that fails does not stop the others. An operation without a known outcome blocks its own root only. Before, it blocked every environment of the user.
-- An operation in a root that a rebuild replaced blocks nothing any more. Nobody can find out how it ended. `scud reconcile` says so and goes on, and its record stays without an outcome.
+- An operation in a root that a rebuild replaced blocks nothing any more. Nobody can find out how it ended, and `scud reconcile` [closes it with that reason](scud-txn-003.md#going-back).
 - The first `SIGINT`, `SIGTERM` or `SIGHUP` lets the change that has begun come to its end. The other roots are `not-started`. A second one ends Scud at once, as before. A key on the terminal reaches every process of the terminal, so the programs that Scud runs in a container are in a group of their own.
 - With `--request`, the same command answers for the roots that were done and goes on with the others. This follows from [one operation for each request and environment](scud-txn-001.md#requests).
 

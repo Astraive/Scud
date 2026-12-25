@@ -22,8 +22,8 @@ use std::{
     process::{Child, Stdio},
 };
 
-use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport, Share};
-use scud_runtime::{Container, Finished, Program, Runtime, Streams};
+use scud_core::{BackendId, BaseImage, EnvironmentError, ImageDigest, RuntimeReport, Share};
+use scud_runtime::{Container, Cost, Finished, Program, RootImage, Runtime, Streams};
 use serde::{Deserialize, de::IgnoredAny};
 
 use command::{json, not_started};
@@ -71,6 +71,14 @@ struct Image {
     repo_digests: Vec<String>,
     architecture: String,
     os: String,
+    config: Labelled,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Sized {
+    /// What the container has beside its image.
+    size_rw: u64,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +173,14 @@ impl Podman {
             .ok_or_else(|| EnvironmentError::Runtime(format!("{reference} is not here")))?;
         check_image(&found, approved)?;
         Ok(found)
+    }
+
+    /// The ID of the image with exactly this content, if this owner has it.
+    fn checkpoint(&self, digest: &ImageDigest, owner: &str) -> Result<Option<String>> {
+        match self.image(digest.as_str())? {
+            Some(found) if found.config.owner() != Some(owner) => Err(not_ours(digest.as_str())),
+            found => Ok(found.map(|found| found.id)),
+        }
     }
 
     fn container(&self, name: &str) -> Result<Option<Inspected>> {
@@ -288,19 +304,27 @@ impl Runtime for Podman {
     }
 
     fn create(&self, container: &Container) -> Result<String> {
-        let image = self.approved_image(container.image)?.id;
+        let image = match container.image {
+            RootImage::Approved(image) => self.approved_image(image)?.id,
+            RootImage::Checkpoint(digest) => {
+                let found = self.checkpoint(digest, container.owner)?;
+                found.ok_or_else(|| EnvironmentError::Runtime(format!("{digest} is not here")))?
+            }
+        };
         let label = format!("{OWNER_LABEL}={}", container.owner);
+        let mut options = "";
         if let Some(home) = container.home {
             match self.volume_owner(home)? {
                 None => {
                     self.podman(["volume", "create", "--label", &label, home])?
                         .success()?;
                 }
-                Some(owner) if owner.as_deref() == Some(container.owner) => {}
+                // Podman would put the image's own files into it if it is empty by now.
+                Some(owner) if owner.as_deref() == Some(container.owner) => options = ":nocopy",
                 Some(_) => return Err(not_ours(home)),
             }
         }
-        let volume = container.home.map(|home| format!("{home}:/home"));
+        let volume = container.home.map(|home| format!("{home}:/home{options}"));
         let mut arguments = vec![
             "create",
             "--pull=never",
@@ -334,6 +358,55 @@ impl Runtime for Podman {
         }
         exposure::refuse(exposure::from_outside(&found, container))?;
         Ok(found.id)
+    }
+
+    fn measure(&self, name: &str) -> Result<Cost> {
+        let text = self.podman(["container", "inspect", "--size", name])?;
+        let [Sized { size_rw: bytes }] = json::<[Sized; 1]>(&text.success()?)?;
+        let room = self.store()?;
+        let problems = match storage::examine_for_checkpoint(&room, bytes) {
+            Ok(room) => room_problems(&room),
+            Err(problem) => vec![problem],
+        };
+        let problems = problems.into_iter().map(|problem| problem.message);
+        Ok(Cost {
+            bytes,
+            problems: problems.collect(),
+        })
+    }
+
+    fn store(&self, name: &str, owner: &str, image: &str) -> Result<ImageDigest> {
+        // Volumes are left out unless Podman is told otherwise, and mounts always.
+        let label = format!("--change=LABEL {OWNER_LABEL}={owner}");
+        let id = self.podman(["commit", "--quiet", "--pause=false", &label, name, image])?;
+        let id = id.success()?;
+        storage::synchronize(&self.store()?).map_err(|error| {
+            EnvironmentError::Runtime(format!("its storage cannot be written out: {error}"))
+        })?;
+        // Podman's own list of images has the last word about what is there and whose it is.
+        let digest: ImageDigest = format!("sha256:{}", id.trim())
+            .parse()
+            .map_err(EnvironmentError::Runtime)?;
+        match self.checkpoint(&digest, owner)? {
+            Some(_) => Ok(digest),
+            None => Err(EnvironmentError::Runtime(format!(
+                "{image} is missing after it was stored"
+            ))),
+        }
+    }
+
+    fn holds(&self, image: &ImageDigest, owner: &str) -> Result<bool> {
+        Ok(self.checkpoint(image, owner)?.is_some())
+    }
+
+    fn remove_image(&self, image: &str, owner: &str) -> Result<()> {
+        match self.image(image)? {
+            None => Ok(()),
+            Some(found) if found.config.owner() == Some(owner) => {
+                self.podman(["image", "rm", image])?.success().map(drop)
+            }
+            Some(_) => Err(not_ours(image)),
+        }
     }
 
     fn start(&self, name: &str, shares: &[Share]) -> Result<()> {
