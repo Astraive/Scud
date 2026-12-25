@@ -802,3 +802,61 @@ fn effective_settings(
     layers.push(LayerSettings::invocation(scope, environment));
     Ok(EffectiveSettings::resolve(layers))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The commands of a page: every line of its shell blocks and every piece of code in its text
+    /// that starts with `scud` and has no placeholder.
+    fn commands(page: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (index, part) in page.split("```").enumerate() {
+            match part.strip_prefix("sh\n") {
+                Some(lines) if index % 2 == 1 => found.extend(lines.lines()),
+                _ => found.extend(part.split('`').skip(1).step_by(2)),
+            }
+        }
+        found.retain(|line| line.starts_with("scud ") && !line.contains(['<', '[', '\u{2026}']));
+        // What the shell does with the output is no part of the command.
+        let own = |line: &str| line.split(['|', '>']).next().unwrap().trim().to_owned();
+        found.into_iter().map(own).collect()
+    }
+
+    /// Only the parser and the form of the package are checked. Nothing is run.
+    #[test]
+    fn the_commands_of_the_documentation_exist() {
+        let start = include_str!("../../../README.md");
+        let walk = include_str!("../../../docs/try-scud.md");
+        let reference = include_str!("../../../docs/reference/command-line.md");
+        for (page, at_least) in [(start, 9), (walk, 18), (reference, 40)] {
+            let found = commands(page);
+            assert!(found.len() >= at_least, "{found:#?}");
+            for line in found {
+                let package = match Arguments::try_parse_from(line.split_whitespace()) {
+                    Ok(parsed) => match parsed.command {
+                        Command::Search { package, .. }
+                        | Command::Info { package }
+                        | Command::Install { package, .. } => package,
+                        _ => continue,
+                    },
+                    Err(error) if error.kind() == ErrorKind::DisplayVersion => continue,
+                    // The reference also speaks of a command by its name alone.
+                    Err(error)
+                        if page == reference
+                            && matches!(
+                                error.kind(),
+                                ErrorKind::MissingRequiredArgument
+                                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => panic!("`{line}`: {error}"),
+                };
+                let parsed: Result<PackageSelector, _> = package.parse();
+                assert!(parsed.is_ok(), "`{line}`: {parsed:?}");
+            }
+        }
+    }
+}

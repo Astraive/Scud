@@ -1,10 +1,11 @@
 # Scud Documentation
 
-These specifications describe the proposed Scud design. Commands and capabilities are not yet released.
+Nothing here has been released. The first two pages are about what `main` does. The architecture pages describe the proposed design, which goes further than the code.
 
+- [Try Scud](try-scud.md): from a build to one package of Ubuntu and back
+- [Command line reference](reference/command-line.md) for the commands on `main`
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
-- [Command line reference](reference/command-line.md) for the commands on `main`
 - [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run is not approved.
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm

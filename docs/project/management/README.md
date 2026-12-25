@@ -2,7 +2,7 @@
 
 Start with the **outcome**: which package, in which root, under whose authority, with what evidence? Installing Ubuntu’s `jq` in a separate root, launching its qualified alias, and removing only that instance are three observable results. A search hit proves none of them.
 
-Scud is at the [planning baseline](../../../README.md). A milestone describes work to verify, not support already shipped. A demonstration using existing tools is not an implementation of the Scud CLI.
+Scud is [pre-release](../../../README.md). A milestone describes work to verify, not support already shipped. A demonstration using existing tools is not an implementation of the Scud CLI.
 
 ## Choose the next step
 

@@ -1,55 +1,51 @@
 # Scud — Universal package engine
 
-> Planning baseline. Proposed components, workflows, and command examples are not statements of delivered functionality.
+One package interface for Linux: the packages of the host through its own package manager, and those of other distributions in environments of their own. Each root keeps exactly one package manager.
 
-**Status:** Name and role agreed; standalone operation outside Ferox is a proposed design direction. CLI: `scud`.
+> **Pre-release, version 0.0.0.** There is no release and no package, so you build Scud yourself. It was only tested on x86_64 in disposable Arch roots, in virtual machines and on CI runners, never on a physical computer. Commands and formats can change at any time.
 
-## Product vision
+## What works today
 
-A unified package orchestration layer across Linux ecosystems. Preserve native tools, repository trust, dependency metadata, and environment-specific libraries. Provide coherent search, install, update, removal and rollback workflows.
+- **The packages of an Arch host**, through its own pacman 7: search, information, list, installation, removal and an update of the whole system.
+- **Environments** with Ubuntu 24.04, Debian 13, Fedora 45 or Kali 2026.4 in rootless Podman 4.9 or 6.2. Each has its own package manager and libraries, and sees none of your files unless you share a directory.
+- **Sources of other distributions.** After you approve the keys, Scud searches their signed package lists beside the native ones. A package from an APT source is installed in an environment that fits.
+- **Exports.** A program of an environment gets a command or a menu entry on the host. [The reference](docs/reference/command-line.md#commands-and-desktop-entries-of-the-host) says for which environments and programs.
+- **Records.** You see the exact plan before anything changes. Afterwards Scud checks the result, keeps a history and says who asked for a package.
 
-## Target ecosystem adapters
+[Try it](docs/try-scud.md) step by step, or read the [command line reference](docs/reference/command-line.md) with everything that `main` does.
 
-| Ecosystem | Native mechanism |
-| --- | --- |
-| Arch / BlackArch | pacman / libalpm, AUR build workflows |
-| Debian / Ubuntu / Kali | apt / dpkg |
-| Fedora | DNF / RPM, COPR |
-| openSUSE | zypper / RPM, OBS |
-| Alpine | apk |
-| Gentoo | Portage |
-| Void | xbps |
-| Nix | Nix store and Nixpkgs |
-| Flatpak | Flatpak / Flathub |
-| AppImage | Portable application integration |
-| Source | Reproducible source builds |
-
-## Responsibilities
-
-Package discovery and normalized metadata; source selection; dependency resolution delegated to ecosystem-native solvers; package provenance and signatures; isolated execution environments; application export; per-environment locks, receipts and rollback; shared cache management; profile package requests; a consistent CLI/API. Never let competing managers overwrite the same host root. Separate native host packages from foreign environments.
-
-## Example CLI (proposed)
-
-```bash
-scud install rust
-scud install aur:hyprland
-scud install debian:nginx
-scud install fedora:blender
-scud search --all
-scud update --all
+```sh
+cargo build --locked --bin scud
 ```
 
-## Integration boundary
+| Example | What it needs first |
+| --- | --- |
+| `scud search jq` | pacman 7, or an approved source |
+| `scud install jq --dry-run` | pacman 7. It only shows the plan. |
+| `scud install jq` | The same, and root |
+| `scud env doctor` | Nothing. It says what is missing for environments. |
+| `scud env create play --distro ubuntu --release 24.04` | Podman, as an ordinary user |
+| `scud sources refresh --env play` | The environment `play` |
+| `scud install jq --env play` | The package lists of `play` |
+| `scud install ubuntu-updates:jq` | A configured and approved source with this ID, and an environment that fits |
+| `scud export jq --env play` | `jq` installed in `play` |
 
-Ferox calls Scud for profile package transactions and coordinates system snapshots. Scud should not own Ferox-specific kernel policy, installer, fleet orchestration or desktop customization. Other distributions should be able to opt into Scud without replacing their native package manager. Rust is the proposed implementation language.
+## Not there yet
 
-## Engineering specifications
+- Releases, packages and an installer
+- AUR, COPR, Flatpak, Nix, AppImage and source builds
+- Environments of openSUSE, Alpine, Gentoo and Void
+- Installing from an RPM source, and Fedora as a source. A Fedora environment installs from its own repositories.
+- Programs with windows, sound and graphics acceleration
+- One update of all environments, rollback, checkpoints, and cleaning of caches
+- Portable manifests and locks, and package requests from [Ferox](https://github.com/Astraive/Ferox) profiles
+- Other architectures than x86_64
 
-[Environment architecture](docs/architecture/environment-architecture.md) — Environment and execution architecture: 20 sections, 6,333 words, 7 Mermaid diagrams.
+The architecture pages describe these as a proposed design: [environments](docs/architecture/environment-architecture.md) and [package management](docs/architecture/package-management-architecture.md). They go much further than the code.
 
-[Package management architecture](docs/architecture/package-management-architecture.md) — Universal package management architecture: 24 sections, 9,083 words, 9 Mermaid diagrams.
+## Boundary
 
-Both specifications are proposed implementation designs. The central invariant is one native package authority per root, with foreign applications retaining their own compatible userlands.
+Ferox is to call Scud for the packages of a profile and to coordinate system snapshots. Scud does not own Ferox's kernel policy, installer, fleet orchestration or desktop customization. Other distributions should be able to use Scud without replacing their package manager.
 
 ## Repository Guide
 
