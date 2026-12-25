@@ -83,8 +83,15 @@ fn an_operation_that_needs_repair_is_the_answer_to_its_request() {
     // A new root is not the one that the request was about.
     assert_eq!(shell.json("rebuild work")["status"], "success");
     assert_eq!(code(&shell.ask(&line)), "request-already-used");
+    let id = shell.environment("work");
     shell.json("remove work --yes");
-    assert_eq!(code(&shell.ask(&line)), "target-not-configured");
+    for line in [line.clone(), format!("{LINE} --env {id} --request r")] {
+        let gone = shell.ask(&line);
+        assert_eq!(code(&gone), "request-already-used", "{line}: {gone:#}");
+        let message = gone["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains("was removed"), "{message}");
+        assert!(message.ends_with("use a new request ID"), "{message}");
+    }
     assert_eq!((shell.applied(), shell.operations().len()), (2, 2));
 }
 

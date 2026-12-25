@@ -642,7 +642,7 @@ pub fn launch(
         }
         let router = Router::new(context.backends, settings);
         let target = router
-            .identify(id)
+            .identify(id)?
             .ok_or_else(|| Cause::from(missing(format!("no package manager answers for {id}"))))?;
         let look = || {
             let operation = Operation::Launch;
