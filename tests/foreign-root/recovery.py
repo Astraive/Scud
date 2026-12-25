@@ -75,11 +75,12 @@ def stored(subject, checkpoint, before):
     image = checkpoint["image"]
     print(json.dumps({**checkpoint, "inventory": len(checkpoint["inventory"])}, indent=2))
     script = f"""set -e; place=$(podman image mount {image})
-        cd $place; echo "opt $(cat opt/marker)"; echo "root $(cat root/marker)"; echo "home $(ls -A home | wc -l)"
+        cd $place; echo "opt $(cat opt/marker)"; echo "root $(cat root/marker)"; echo "home $(find home -name marker | wc -l) $(ls -A home)"
         echo "projects $(find projects -type f 2> /dev/null | wc -l)"; podman image unmount {image} > /dev/null"""
     found = subject.lab.text("podman unshare sh -c " + shlex.quote(script)).splitlines()
     print("     " + "\n     ".join(found))
-    expect(found == ["opt opt", "root root", "home 0", "projects 0"],
+    # Ubuntu's own image has a directory in /home.
+    expect(found[:2] == ["opt opt", "root root"] and found[2].startswith("home 0") and found[3] == "projects 0",
            "Podman finds the files of the root in it, and nothing of /home or the shared directory")
     listed = subject.lab.text(f"podman run --rm --network none --entrypoint /bin/sh {image} -c "
                               + shlex.quote(subject.distribution.inventory))
