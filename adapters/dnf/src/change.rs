@@ -3,17 +3,19 @@
 use std::collections::BTreeSet;
 
 use scud_core::{
-    ActionCause, AuthorizedPlan, BackendFailure, Blocker, BlockerCode, Completion, Component,
-    Digest, Effect, Ending, Evidence, Impact, Inputs, InstalledPackage, Leftovers, PackageChange,
-    Plan, Proposal, Repository, SignatureVerdict, SourceTrust, TargetIdentity,
+    ActionCause, AuthorizedPlan, BackendFailure, Blocker, BlockerCode, ChangeRequest, Completion,
+    Component, Digest, Effect, Ending, Evidence, Impact, Inputs, InstalledPackage, Leftovers,
+    PackageChange, Plan, Proposal, Repository, SignatureVerdict, SourceId, SourceTrust,
+    TargetIdentity,
 };
 use scud_runtime::Finished;
 use serde::Deserialize;
 
 use crate::{
     DnfBackend, Staged,
+    repair::{self, Repair},
     root::{Progress, Root, installed, malformed, unknown},
-    solve::{Solution, Wanted, nevra},
+    solve::{NO_SPACE, Solution, Wanted, nevra},
 };
 
 type Result<T> = std::result::Result<T, BackendFailure>;
@@ -70,8 +72,11 @@ fn blocker(code: BlockerCode, message: impl Into<String>) -> Blocker {
 
 /// What to ask DNF for, from a plan that it has answered.
 fn request(plan: &Plan) -> Result<Vec<String>> {
-    if plan.package.is_none() {
+    if plan.change == ChangeRequest::Update {
         return Ok(UPGRADE.map(str::to_owned).into());
+    }
+    if plan.change == ChangeRequest::Repair {
+        return Ok(repair::again(&plan.proposal.actions));
     }
     let mut actions = plan.proposal.actions.iter();
     let requested = actions
@@ -147,16 +152,18 @@ impl DnfBackend<'_> {
             synchronizes: false,
             remarks: Vec::new(),
         };
-        if !root.state.is_usable() {
+        let is_repair = matches!(change, PackageChange::Repair(_));
+        if !root.state.is_usable() && !is_repair {
             proposal.blockers.push(blocker(
                 BlockerCode::Incomplete,
-                "an earlier change of this environment was not finished; run `scud reconcile`",
+                "an earlier change of this environment was not finished; run `scud reconcile` and \
+                 then `scud repair`",
             ));
         }
         let incomplete = installed.iter().filter(|one| one.incomplete.is_some());
+        let incomplete = incomplete.filter(|_| !is_repair);
         proposal.blockers.extend(incomplete.map(|package| {
-            let message =
-                format!("{package}; `dnf5 remove --duplicates` in the environment finishes it");
+            let message = format!("{package}; `scud repair` shows what would finish it");
             blocker(BlockerCode::Incomplete, message)
         }));
         let unapproved = problems.into_iter();
@@ -182,14 +189,31 @@ impl DnfBackend<'_> {
             match change {
                 PackageChange::Install(wanted) => {
                     let words = install(&wanted.name, &wanted.version_raw, &wanted.arch);
-                    let solution =
-                        self.solve(root, &words, Some(&wanted.name), &installed, progress)?;
+                    let asked = Asked::Package(&wanted.name);
+                    let solution = self.solve(root, &words, asked, &installed, progress)?;
                     fill(&mut proposal, solution, &used);
                 }
                 PackageChange::Update => {
                     let words = UPGRADE.map(str::to_owned);
-                    let solution = self.solve(root, &words, None, &installed, progress)?;
+                    let solution = self.solve(root, &words, Asked::Update, &installed, progress)?;
                     fill(&mut proposal, solution, &used);
+                }
+                PackageChange::Repair(open) => {
+                    let has_ended = has_ended(root, progress)?;
+                    match repair::request(open, &installed, has_ended) {
+                        Repair::Nothing => proposal.nothing_to_do = true,
+                        Repair::NoWay(reason) => {
+                            let code = BlockerCode::Incomplete;
+                            proposal.blockers.push(blocker(code, reason));
+                        }
+                        Repair::Again(wanted) => {
+                            let names: Vec<_> = wanted.names.iter().map(String::as_str).collect();
+                            let asked = Asked::Repair(&names, wanted.is_update);
+                            let words = wanted.words;
+                            let solution = self.solve(root, &words, asked, &installed, progress)?;
+                            fill(&mut proposal, solution, &used);
+                        }
+                    }
                 }
                 PackageChange::Remove(name) => {
                     self.removal(root, &mut proposal, name.as_str(), &installed, progress)?;
@@ -209,16 +233,12 @@ impl DnfBackend<'_> {
         &self,
         root: &Root,
         request: &[String],
-        name: Option<&str>,
+        asked: Asked,
         installed: &[InstalledPackage],
         progress: Progress,
     ) -> Result<Solution> {
         let request: Vec<_> = request.iter().map(String::as_str).collect();
-        let wanted = Wanted {
-            name,
-            source: &root.record.distribution,
-            installed,
-        };
+        let wanted = asked.wanted(&root.record.distribution, installed);
         // Not the directory of `stage`, because a plan is made once more after that.
         let directory = format!("{}-plan", self.directory);
         let solution = root.solve(&directory, &request, wanted, progress);
@@ -238,7 +258,8 @@ impl DnfBackend<'_> {
             proposal.nothing_to_do = true;
             return Ok(());
         }
-        let solution = self.solve(root, &remove(name), Some(name), installed, progress)?;
+        let asked = Asked::Package(name);
+        let solution = self.solve(root, &remove(name), asked, installed, progress)?;
         proposal.blockers = solution.blockers;
         let others: Vec<_> = solution
             .actions
@@ -261,7 +282,7 @@ impl DnfBackend<'_> {
         proposal.actions = solution.actions;
         // What DNF would take along if Scud let it.
         let more = ["remove".to_owned(), name.to_owned()];
-        let more = self.solve(root, &more, Some(name), installed, progress)?;
+        let more = self.solve(root, &more, asked, installed, progress)?;
         let unneeded = more.actions.into_iter().map(|action| action.name);
         // RPM renames a changed configuration file and deletes an unchanged one.
         let changed = r#"rpm --verify "$1" | sed -n 's/^..5......  c \(.*\)$/\1.rpmsave/p'"#;
@@ -292,11 +313,17 @@ impl DnfBackend<'_> {
         let mut requested = actions
             .filter(|action| action.cause == ActionCause::Requested)
             .map(|action| action.name.as_str());
-        let wanted = Wanted {
-            name: requested.next(),
-            source: &root.record.distribution,
-            installed: &installed,
+        let named = plan.proposal.actions.iter();
+        let named = named.filter(|action| action.cause == ActionCause::Repair);
+        let named: Vec<_> = named.map(|action| action.name.as_str()).collect();
+        let asked = match (plan.change, requested.next()) {
+            (ChangeRequest::Repair, _) => {
+                Asked::Repair(&named, repair::is_update(&plan.proposal.actions))
+            }
+            (_, Some(name)) => Asked::Package(name),
+            (_, None) => Asked::Update,
         };
+        let wanted = asked.wanted(&root.record.distribution, &installed);
         let solution = root.solve(&self.directory, &request, wanted, progress)?;
         if solution.actions != plan.proposal.actions {
             return Err(BackendFailure::Stale(vec![Component::Proposal]));
@@ -364,7 +391,8 @@ impl DnfBackend<'_> {
         let plan = authorized.plan();
         if plan.proposal.trust.is_empty() {
             // Nothing had to be fetched and checked, so nothing is stored yet.
-            self.stage(&self.open(target, false, progress)?, plan, progress)?;
+            let is_repair = plan.change == ChangeRequest::Repair;
+            self.stage(&self.open(target, is_repair, progress)?, plan, progress)?;
         }
         let staged = self.staged.borrow_mut().take();
         let staged = staged.filter(|staged| staged.plan == plan.id);
@@ -411,9 +439,35 @@ impl DnfBackend<'_> {
         // DNF writes this only after RPM has run every script and trigger.
         Ok(match entry(&history, operation_id) {
             Some(entry) if entry.status == "Ok" => Ending::Ended,
-            Some(entry) if entry.status == "Started" => Ending::Started,
-            _ => Ending::Missing,
+            Some(_) => Ending::Started,
+            None => Ending::Missing,
         })
+    }
+}
+
+/// What a transaction is for.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    Package(&'a str),
+    Update,
+    /// These packages, and whether everything else is updated too.
+    Repair(&'a [&'a str], bool),
+}
+
+impl<'a> Asked<'a> {
+    fn wanted(self, source: &'a SourceId, installed: &'a [InstalledPackage]) -> Wanted<'a> {
+        let (name, repairs, is_update) = match self {
+            Self::Package(name) => (Some(name), &[] as &[_], false),
+            Self::Update => (None, &[] as &[_], true),
+            Self::Repair(names, is_update) => (None, names, is_update),
+        };
+        Wanted {
+            name,
+            repairs,
+            is_update,
+            source,
+            installed,
+        }
     }
 }
 
@@ -537,7 +591,9 @@ fn completion(done: &Finished, printed: &str) -> Completion {
     Completion {
         succeeded: done.code == 0,
         messages: lines()
-            .filter(|line| wanted.iter().any(|start| line.starts_with(start)))
+            .filter(|line| {
+                wanted.iter().any(|start| line.starts_with(start)) || line.contains(NO_SPACE)
+            })
             .map(str::to_owned)
             .collect(),
         failed_steps: failed

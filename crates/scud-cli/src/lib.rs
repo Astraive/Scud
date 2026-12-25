@@ -143,6 +143,12 @@ enum Command {
     /// Show what going back to the time before an operation in an environment would mean, and do
     /// it with `--yes`. `/home` stays as it is, and so does the old root.
     Rollback(rollback::RollbackArguments),
+    /// Finish what an operation left behind that did not end as planned. The package manager of
+    /// the environment plans it, and nothing happens without your consent.
+    Repair {
+        #[command(flatten)]
+        options: ChangeOptions,
+    },
     /// Look after the sources of packages.
     Sources {
         #[command(subcommand)]
@@ -651,6 +657,20 @@ fn execute(
                 asked: &change::asked(None, &settings),
                 chosen: None,
                 no_checkpoint: *no_checkpoint,
+            };
+            let router = Router::new(context.backends, &settings);
+            let json = arguments.json;
+            change::answer_or_run(&request, options, json, &router, context, progress)
+        }
+        Command::Repair { options } => {
+            let settings = settings(Operation::Repair)?;
+            let request = change::Request {
+                change: ChangeRequest::Repair,
+                package: None,
+                requester: None,
+                asked: &change::asked(None, &settings),
+                chosen: None,
+                no_checkpoint: false,
             };
             let router = Router::new(context.backends, &settings);
             let json = arguments.json;

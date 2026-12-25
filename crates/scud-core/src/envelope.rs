@@ -90,6 +90,9 @@ pub enum Payload {
         removal: Option<Box<Removal>>,
         /// The way back, or why there would be none. `None` for a refused change.
         recovery: Option<Recovery>,
+        /// The operations that a repair would finish.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repairs: Vec<String>,
     },
     /// An installation that waits for an environment. Nothing was solved or created.
     PendingPlan {
