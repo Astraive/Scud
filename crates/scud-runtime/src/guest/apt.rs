@@ -161,6 +161,7 @@ fn sources(path: &str, text: &str) -> std::result::Result<Vec<Repository>, Strin
         .collect()
 }
 
+/// Every installed package. Kept configuration files alone are no package.
 pub fn installed(run: Run) -> Result<Vec<InstalledPackage>> {
     let installed = run(&[
         "/usr/bin/dpkg-query",
@@ -173,8 +174,10 @@ pub fn installed(run: Run) -> Result<Vec<InstalledPackage>> {
 
 fn inventory(installed: &str, manual: &str) -> Result<Vec<InstalledPackage>> {
     let manual: BTreeSet<_> = manual.lines().map(str::trim).collect();
+    let is_package = |line: &&str| !line.ends_with("\tconfig-files");
     let packages: Vec<_> = installed
         .lines()
+        .filter(is_package)
         .map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
             [name, version, arch, "installed"] if !name.is_empty() && !version.is_empty() => {
                 let explicit =
@@ -287,7 +290,8 @@ mod tests {
 
     #[test]
     fn half_installed_packages_are_no_inventory() {
-        let good = "apt\t2.8.3\tamd64\tinstalled\ntzdata\t2025b\tall\tinstalled\n";
+        let good = "apt\t2.8.3\tamd64\tinstalled\ntzdata\t2025b\tall\tinstalled\n\
+            nano\t7.2\tamd64\tconfig-files\n";
         let packages = inventory(good, "apt\n").unwrap();
         let reasons: Vec<_> = packages.iter().map(|package| package.reason).collect();
         assert_eq!(

@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     BackendFailure, BackendId, Blocker, Capability, Component, Digest, EnvironmentError,
-    EnvironmentFit, EnvironmentId, ExportError, HostComponent, IdentifierError, Misfit, Operation,
-    Origin, PackageName, PackageSelector, RequestId, Requester, RequesterError, Scope,
+    EnvironmentFit, EnvironmentId, ExportError, HostComponent, IdentifierError, Misfit, NoRecovery,
+    Operation, Origin, PackageName, PackageSelector, RequestId, Requester, RequesterError, Scope,
     SelectorError, SettingsError, SourceFailure, SourceId, SourceProblem, Status, TargetIdentity,
 };
 
@@ -68,6 +68,9 @@ pub enum Cause {
     /// Nothing was found, and a source could not say whether it has the package.
     #[error("no match in what Scud has, but that is no proof that there is none: {}", .0.join("; "))]
     InsufficientEvidence(Vec<String>),
+    /// Something that `scud doctor` looks at could not be looked at.
+    #[error("Scud could not look at everything, so more may be wrong: {}", .0.join("; "))]
+    NotExamined(Vec<String>),
     /// Some source has the package, and none of the candidates may be used.
     #[error("`{package}` cannot be installed: {}", .reasons.join("; "))]
     NoEligibleCandidate {
@@ -147,6 +150,9 @@ pub enum Cause {
     Unverified(Vec<String>),
     #[error("nobody approved the plan")]
     NotApproved,
+    /// Somebody interrupted Scud before the turn of this root.
+    #[error("this was not started, because Scud was interrupted before; nothing changed here")]
+    NotStarted,
     #[error("this change needs root; run the same command as root")]
     RootRequired,
     #[error("the outcome of operation {0} is not known; run `scud reconcile` first")]
@@ -169,6 +175,12 @@ pub enum Cause {
     },
     #[error("there is no operation {0}")]
     UnknownOperation(String),
+    #[error("operation {operation} cannot be taken back: {}", no_way_back(*.reason))]
+    NoWayBack {
+        operation: String,
+        /// `None` when its record is from before Scud took checkpoints.
+        reason: Option<NoRecovery>,
+    },
     /// Without its record an operation may not start.
     #[error("the record of operations cannot be used: {0}")]
     Journal(String),
@@ -189,6 +201,22 @@ pub enum Cause {
     },
     #[error("{0}")]
     Requester(#[from] RequesterError),
+}
+
+fn no_way_back(reason: Option<NoRecovery>) -> String {
+    let reason_text = reason.map_or_else(
+        || "its record is older than checkpoints".to_owned(),
+        |reason| reason.to_string(),
+    );
+    match reason {
+        Some(NoRecovery::NativeHost | NoRecovery::NothingToDo | NoRecovery::NothingChanged) => {
+            reason_text
+        }
+        _ => format!(
+            "{reason_text}. Instead, `scud env rebuild` gives the environment a new root with the \
+             same `/home`"
+        ),
+    }
 }
 
 fn components(changed: &[Component]) -> String {
@@ -306,6 +334,7 @@ impl Cause {
             Self::InsufficientEvidence(_) => {
                 ("insufficient-evidence", Domain::Source, Failed, Retry::Safe)
             }
+            Self::NotExamined(_) => ("insufficient-evidence", Domain::Store, Failed, Retry::Safe),
             Self::NoEligibleCandidate { .. } => (
                 "no-eligible-candidate",
                 Domain::Policy,
@@ -377,6 +406,7 @@ impl Cause {
                 Retry::Never,
             ),
             Self::NotApproved => ("not-approved", Domain::Request, Rejected, Retry::Never),
+            Self::NotStarted => ("not-started", Domain::Request, Rejected, Retry::Safe),
             Self::RootRequired => (
                 "permission-denied",
                 Domain::Policy,
@@ -408,6 +438,16 @@ impl Cause {
             Self::UnknownOperation(_) => {
                 ("unknown-operation", Domain::Request, Rejected, Retry::Never)
             }
+            Self::NoWayBack {
+                reason: Some(NoRecovery::NativeHost),
+                ..
+            } => (
+                "rollback-of-host",
+                Domain::Capability,
+                Rejected,
+                Retry::Never,
+            ),
+            Self::NoWayBack { .. } => ("no-checkpoint", Domain::Request, Rejected, Retry::Never),
             Self::Journal(_) => ("journal-unusable", Domain::Store, Failed, Retry::Safe),
             Self::Backend { failure, .. } => match failure {
                 BackendFailure::Stale(_) => ("stale-plan", Domain::Request, Rejected, Retry::Never),
@@ -418,6 +458,9 @@ impl Cause {
                     Rejected,
                     Retry::Never,
                 ),
+                BackendFailure::NoCheckpoint(_) => {
+                    ("checkpoint-failed", Domain::Backend, Failed, Retry::Safe)
+                }
                 BackendFailure::Unavailable => {
                     ("backend-unavailable", Domain::Backend, Failed, Retry::Safe)
                 }

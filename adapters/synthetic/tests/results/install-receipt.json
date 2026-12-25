@@ -138,6 +138,10 @@
           "signature": "trusted"
         }
       ],
+      "recovery": {
+        "kind": "none",
+        "reason": "native-host"
+      },
       "startedAt": "2026-12-23T04:26:40Z",
       "completion": {
         "succeeded": true,

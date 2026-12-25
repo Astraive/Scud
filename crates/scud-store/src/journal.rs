@@ -58,6 +58,12 @@ impl Journal {
     /// Every operation, oldest first. An unfinished write is no operation: nothing was started
     /// for it.
     pub fn entries(&self) -> Result<Vec<Entry>, StoreError> {
+        self.each()?.into_iter().collect()
+    }
+
+    /// Like [`entries`](Self::entries), with an answer of its own for each record. It fails only
+    /// when nobody can say which records there are.
+    pub fn each(&self) -> Result<Vec<Result<Entry, StoreError>>, StoreError> {
         let at = |error| self.at(&self.directory, error);
         let files = match fs::read_dir(&self.directory) {
             Ok(files) => files,
@@ -74,7 +80,7 @@ impl Journal {
         });
         // An ID starts with its time.
         paths.sort();
-        paths.iter().map(|path| self.read(path)).collect()
+        Ok(paths.iter().map(|path| self.read(path)).collect())
     }
 
     /// Whether anybody ever changed something here through Scud, or is about to.
