@@ -392,15 +392,17 @@ fn an_interrupted_change_makes_a_root_unavailable() {
     };
     alice.advance(lock, NeedsRepair).unwrap();
     assert!(!usable());
-    for refused in [Running, Updating] {
-        assert_eq!(
-            alice.advance(lock, refused),
-            Err(EnvironmentError::IllegalTransition {
-                from: NeedsRepair,
-                to: refused
-            })
-        );
-    }
+    assert_eq!(
+        alice.advance(lock, Running),
+        Err(EnvironmentError::IllegalTransition {
+            from: NeedsRepair,
+            to: Running
+        })
+    );
+    // A repair is a change like any other, and can be interrupted like one.
+    alice.advance(lock, Updating).unwrap();
+    assert!(!usable());
+    alice.advance(lock, NeedsRepair).unwrap();
     alice.advance(lock, Ready).unwrap();
     assert!(usable());
     let started = alice.begin_removal(lock).unwrap();
@@ -479,7 +481,7 @@ fn the_whole_table_of_steps_is_what_the_design_draws() {
             "ready: running updating superseded archived removing",
             "running: ready",
             "updating: ready needs-repair",
-            "needs-repair: ready superseded removing",
+            "needs-repair: ready updating superseded removing",
             "superseded: removing",
             "archived: removing",
             "removing: removed",

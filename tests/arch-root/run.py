@@ -1,6 +1,6 @@
 """Run Scud against pacman in the pinned Arch root and check every claim about it.
 
-    sudo python3 -B tests/arch-root/run.py --scud BINARY --native-tests BINARY [--measure]
+    sudo python3 -B tests/arch-root/run.py --scud BINARY --native-tests BINARY [--measure | --faults]
 
 --measure also builds libalpm-probe and prints the comparison behind docs/decisions/scud-nat-001.md.
 """
@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import catalog
+import faults
 import lifecycle
 import updates
 from lifecycle import expect, heading
@@ -270,11 +271,17 @@ def measure(root, probe):
     expect("does not support libalpm v16.0.1" in older.stderr, "a binding for another libalpm refuses to build")
 
 
+def native_tests(root):
+    heading("Adapter tests with the real pacman")
+    enter(root, "/opt/native-tests", "--include-ignored", capture_output=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scud", type=Path, required=True)
     parser.add_argument("--native-tests", type=Path, required=True)
     parser.add_argument("--measure", action="store_true")
+    parser.add_argument("--faults", action="store_true", help="only let changes fail, and repair them")
     args = parser.parse_args()
     target = load()
     with tempfile.TemporaryDirectory(prefix="scud-arch-root-") as directory:
@@ -288,10 +295,9 @@ def main():
         print(enter(root, "/opt/scud", "--version").stdout)
         sealed = fingerprint(root)
 
-        heading("Adapter tests with the real pacman")
-        with disposable(root, work) as copy:
-            enter(copy, "/opt/native-tests", "--include-ignored", capture_output=False)
-        for step in (queries, side_effects, drift, *catalog.STEPS, *lifecycle.STEPS, *updates.STEPS):
+        steps = faults.STEPS if args.faults else (native_tests, queries, side_effects, drift, *catalog.STEPS,
+                                                  *lifecycle.STEPS, *updates.STEPS)
+        for step in steps:
             with disposable(root, work) as copy:
                 step(copy)
         if args.measure:
