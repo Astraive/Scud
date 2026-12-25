@@ -13,6 +13,8 @@ from recovery import Subject
 
 # dpkg writes this while it works. RPM adds the new version of a package before it takes the old one away.
 UNPACKED = "grep -qs '^Status: .* unpacked' /var/lib/dpkg/status /var/lib/dpkg/updates/*"
+# APT finishes a package like libc6 before it goes on, so one alone can be complete a moment later.
+SEVERAL = "test $(cat /var/lib/dpkg/status /var/lib/dpkg/updates/* 2> /dev/null | grep -c '^Status: .* unpacked') -gt 9"
 TWICE = "rpm -qa --queryformat '%{NAME}\\n' | grep -v gpg-pubkey | sort | uniq -d | grep -q ."
 # DNF writes this before RPM starts. The number is how many transactions have no end.
 BEGUN = "test $(dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l) -eq {}"
@@ -115,7 +117,7 @@ def stopped(subject):
     """Ubuntu, where dpkg has a record of each step."""
     heading(f"{subject.name}: the root stops while dpkg works")
     host, before = subject.lab.host(), subject.native()
-    subject.cut_off("install build-essential", UNPACKED)
+    subject.cut_off("install build-essential", SEVERAL)
     expect(subject.state() == "updating", "Scud and the root ended in the middle")
     early = subject.scud("repair --dry-run")
     expect(early["codes"] == ["operation-unresolved"], "what nobody has looked at cannot be repaired")
@@ -162,7 +164,7 @@ def stopped(subject):
 
 def without_files(subject):
     heading(f"{subject.name}: a repair without its files")
-    subject.cut_off("install cmake", UNPACKED)
+    subject.cut_off("install cmake", SEVERAL)
     operation = subject.settled()
     # A power cut can leave this, and only the package itself can mend it.
     name = next(one["after"]["name"] for one in operation["outcome"]["changes"] if one["after"])
