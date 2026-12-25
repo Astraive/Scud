@@ -127,8 +127,8 @@ def outdated(aging, fetched, plan):
                f"`install {request}` installs nothing: {considered}")
     # The host's own package of that name is no replacement, but it is the answer to the plain name.
     plain = aging.considered(aging.scud("install tree --dry-run"))
-    expect({name.split(":")[0]: decision for name, decision in plain.items()}
-           == {"arch": "selected", "ubuntu-24.04": "stale-metadata"}, f"a plain name is the host's: {plain}")
+    expect(plain.pop("arch:extra/tree") == "selected" and set(plain.values()) == {"stale-metadata"},
+           f"a plain name is the host's, and not that of {', '.join(plain)}")
 
 
 def repaired(aging, fetched, plan):
