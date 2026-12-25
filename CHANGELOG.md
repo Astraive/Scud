@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Established the repository and published the initial design documentation.
+- Added a [walkthrough](docs/try-scud.md), and the README says what works and what does not.
 - Recorded the approved command-line run of the proof with existing tools: an Arch host started the `jq` of an Ubuntu guest, and its own packages stayed the same. No Scud command took part.
 - Added the Rust workspace with a read-only `scud` command line, versioned settings and JSON results.
 - Added `scud search`, `scud info` and `scud list` for the native packages of an Arch system, read through pacman 7 without changing anything. `scud list` keeps a dated record and shows what changed outside Scud.
@@ -16,12 +17,11 @@
 - Kernels, drivers, firmware and boot loaders are refused in environments, because they belong to the host.
 - Added sources of other distributions. After an approval of their keys, `scud sources refresh` fetches the signed package lists of Debian-style and RPM repositories. `scud search` and `scud info` then show their packages beside the native ones, each with its own source, version and age. `scud install` keeps native packages first, never replaces an explicit source, installs a chosen package with the package manager of the environment that has its distribution, and shows what is missing if there is none.
 - Each recorded operation has a history of its states. `--request <ID>` makes a change repeatable: the second time shows what became of the first.
+- A change that is repeated with `--request` after its environment was removed ends with `request-already-used` and says that it takes a new request ID. It was `target-not-configured`.
+- A package list that APT's option `APT::Sources::With` adds under a name, or as its own value, makes a root unapproved as well.
 - Programs of an environment start in the directory of the caller if it is in a shared one.
 - An installation from a configured source compares every environment with what the package needs and gives the reasons. If none fits, it proposes a new one, which `--new-env` or a yes makes.
 - Added a record of who asked for a package. `scud why` shows every request and everything else that keeps a package, and `scud release` takes one request back without removing anything.
 - Added `scud export`, which makes a command or a menu entry on the host for one program of one environment. It never replaces a file, a command or a menu entry of somebody else, and never starts another program than the recorded one. `scud exports` shows what is wrong with each, and removing the package or the environment removes them.
-- Added a [walkthrough](docs/try-scud.md), and the README says what works and what does not.
-- A change that is repeated with `--request` after its environment was removed ends with `request-already-used` and says that it takes a new request ID. It was `target-not-configured`.
-- A package list that APT's option `APT::Sources::With` adds under a name, or as its own value, makes a root unapproved as well.
 
 No software releases have shipped.
