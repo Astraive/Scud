@@ -11,15 +11,9 @@ defaults:
   run:
     shell: bash
 jobs:
-  host:
+  offline:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: |
-          rustup toolchain install
-          cargo build --locked --bin scud
-          tests=$(cargo test --locked --no-run --package scud-runtime-podman --test podman --message-format json | jq -r 'select(.executable != null) | .executable')
-          echo "PODMAN_TESTS=$tests" >> "$GITHUB_ENV"
-          sudo install -m 755 target/debug/scud /usr/local/bin/scud
-      - run: python3 -B tests/foreign-root/run_host.py repair 2>&1
+      - run: podman run --rm -v "$PWD/probe:/probe:ro" registry.fedoraproject.org/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0 bash /probe/offline.sh 2>&1
