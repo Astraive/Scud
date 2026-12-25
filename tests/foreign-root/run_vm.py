@@ -17,6 +17,7 @@ import sys
 
 from distributions import check_distributions
 from exports import check_exports, check_fedora_exports
+from freshness import check_freshness
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
 from routing import check_routing
@@ -53,6 +54,8 @@ def routes(lab):
     check_slice(lab, native=True)
     check_exports(lab, native=True)
     check_fedora_exports(lab, native=True)
+    # The last one, because it changes the clock of the machine.
+    check_freshness(lab)
 
 
 def main():
