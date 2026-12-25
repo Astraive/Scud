@@ -218,8 +218,9 @@ def lost_network(root):
     expect(lab.lists() == own and lab.scud("history")["payload"]["operations"] == [], "nor pacman's lists or the record")
 
     # Every package and its signature, and nothing after that.
-    cached = {path.name for path in (root / "var/cache/pacman/pkg").iterdir()}
-    web.budget, web.is_torn, web.refused = sum(name not in cached for f in files for name in (f, f + ".sig")), False, 0
+    for path in (root / "var/cache/pacman/pkg").glob("scud-*"):
+        path.unlink()
+    web.budget, web.is_torn = 2 * len(files), False
     result = lab.scud("update", "--plan", plan["id"], network=True)
     expect(web.budget == 0, "the network goes away with the last of the files")
     expect(result["status"] == "success" and lab.outdated() == [], "and the same approved update ends normally")
@@ -264,13 +265,14 @@ def half_updated(root, script):
 def interrupted_update(root):
     heading("Repair: pacman ended between two packages of an update")
     lab = half_updated(root, LAST_WORDS)
-    plan, before = lab.preview(), lab.installed()
+    plan, watched = lab.preview(), Watched(lab)
     left = cut_off(lab, BY_ITSELF, "update", "--plan", plan["id"])
     outcome = left["outcome"]
     changed = {(one["after"] or one["before"])["name"] for one in outcome["changes"]}
-    print(json.dumps(outcome, indent=2))
-    expect(outcome["state"] == "needs-repair" and changed == {n for n, row in lab.installed().items() if before.get(n) != row}
-           and "scud-slow" in changed and "scud-unrelated" not in changed, f"{len(changed)} packages changed, and not all")
+    print(json.dumps(outcome["problems"], indent=2))
+    watched.agrees(outcome)
+    expect(outcome["state"] == "needs-repair" and "scud-slow" in changed and "scud-unrelated" not in changed,
+           "the update has begun and not ended")
     expect(lab.scud("install", "scud-other")["code"] == "plan-blocked", "nothing can be installed on top of it")
     expect("scud-later" not in lab.installed(), "a new package did not have its turn yet")
 
