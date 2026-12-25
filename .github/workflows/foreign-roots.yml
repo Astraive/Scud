@@ -80,7 +80,7 @@ jobs:
   arch:
     name: Podman 6.2 in an Arch VM
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - *checkout
       - *build
@@ -106,7 +106,7 @@ jobs:
   arch-routes:
     name: Packages of two authorities in an Arch VM
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - *checkout
       - *build
