@@ -19,10 +19,14 @@ use crate::{
 type Result<T> = std::result::Result<T, BackendFailure>;
 
 /// Prints the versions, the digest of the effective options of DNF and that of its repositories.
-/// A part that DNF did not print completely must not look like a changed configuration.
+/// A part that DNF did not print completely must not look like a changed configuration, nor must
+/// another order: DNF prints the repositories sometimes in one and sometimes in another.
 const AUTHORITY: &str = r#"dump() {
     text=$(dnf5 "$1") || { echo "dnf5 $1 ended with $?" >&2; exit 1; }
-    printf '%s\n' "$text" | sha256sum | cut -d ' ' -f 1
+    printf '%s\n' "$text" | while IFS= read -r line; do
+        case $line in '======== '*) section=$line ;; esac
+        printf '%s %s\n' "$section" "$line"
+    done | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1
 }
 rpm --query --queryformat '%{EVR}\n' dnf5 rpm && dump --dump-main-config && dump '--dump-repo-config=*'"#;
 
@@ -577,6 +581,16 @@ mod tests {
         let lines: Vec<_> = text.lines().collect();
         assert_eq!((code, lines.len()), (Some(0), 4), "{text}");
         assert_ne!(lines[2], lines[3]);
+        let repositories = |[first, second]: [(&str, u8); 2]| {
+            let section = |(id, is_checked)| {
+                format!("echo '======== \"{id}\"'; echo 'pkg_gpgcheck = {is_checked}'")
+            };
+            program("dnf5", &format!("{}; {}", section(first), section(second)));
+            run().1.lines().last().unwrap().to_owned()
+        };
+        let one = repositories([("fedora", 1), ("updates", 0)]);
+        assert_eq!(one, repositories([("updates", 0), ("fedora", 1)]));
+        assert_ne!(one, repositories([("fedora", 0), ("updates", 1)]));
         for broken in ["--dump-main-config", "--dump-repo-config=*"] {
             program(
                 "dnf5",

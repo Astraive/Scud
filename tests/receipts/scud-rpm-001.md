@@ -60,6 +60,10 @@ Ubuntu's root had a file of its own in the same run.
 
 On 2026-12-25 no Fedora environment could be made: `quay.io` answered `manifest unknown` for the approved digest. It had deleted every image of the days before, and had only the newest one. Fedora's own registry had the same list and images under the same digests, and [every other one that was asked for](https://github.com/Astraive/Scud/actions/runs/51803399550), back to 2026-12-14. Scud gets the image there now. The digests, sizes and repositories did not change, and the [comparison with the registry](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392213) found them so.
 
+## The order of the repositories
+
+An approved plan was refused as `stale-plan` in three jobs, the last one [on 2026-12-25](https://github.com/Astraive/Scud/actions/runs/51814367420/job/160186476378), although nothing had changed. [A probe](https://github.com/Astraive/Scud/actions/runs/51820266552) kept every text that `dnf5 --dump-repo-config=*` printed in twelve Fedora roots. In nine of them there were two texts, with the same settings and another order: seven times only of `fedora-cisco-openh264-debuginfo` and `fedora-cisco-openh264-source`, and twice also of others, such as `updates`. The digest in the plan was one of the whole text. It is one of all lines in a fixed order now, each with the repository that it belongs to. Fixture: two orders have one digest, and a setting that moves to another repository has another one.
+
 ## Cleanup
 
 The test removed its environments and volumes; no container or volume of Scud was left. The runner and the VM's disk are thrown away.
