@@ -4,16 +4,17 @@ name: Probe
     branches: [claude/failures-probe]
 permissions:
   contents: read
+concurrency:
+  group: failures-probe
+  cancel-in-progress: true
 jobs:
-  fedora:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: podman run --rm -v $PWD/probe:/probe:ro,Z registry.fedoraproject.org/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0 bash /probe/fedora.sh 2>&1
   arch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: sudo python3 -B probe/arch.py 2>&1
+      - run: |
+          rustup toolchain install
+          cargo build --locked --bin scud
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          sudo python3 -B probe/faults.py target/debug/scud 2>&1
