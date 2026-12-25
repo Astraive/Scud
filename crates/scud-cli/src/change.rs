@@ -858,11 +858,13 @@ fn reported(completion: &Completion) -> Ending {
 }
 
 /// What the native log has after a report of a failure. Whoever ended the package manager may also
-/// have ended that report. The log of an end that nobody reported proves none.
+/// have ended that report. An end in the log proves no success then, and without the log nobody can
+/// say that there was no beginning.
 fn logged(router: &Router, plan: &Plan, operation_id: &str) -> Ending {
     match router.ending(plan, operation_id) {
         Ok(ending @ (Ending::Started | Ending::Prepared)) => ending,
-        _ => Ending::Missing,
+        Ok(_) => Ending::Missing,
+        Err(_) => Ending::Started,
     }
 }
 
