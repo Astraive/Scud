@@ -330,7 +330,9 @@ pub fn run(
         if let Recovery::Checkpoint { id: Some(id), .. } = &recovery
             && let Err(error) = router.settle_checkpoint(&plan, id, used)
         {
-            progress(&format!("An older checkpoint is still there: {error}"));
+            progress(&format!(
+                "A checkpoint that nobody needs is still there: {error}"
+            ));
         }
     };
     let stopped = |error| Box::new(Err(error));
@@ -756,8 +758,8 @@ fn not_seen(now: Timestamp) -> Outcome {
         observed_at: now,
         changes: Vec::new(),
         problems: vec![
-            "the environment has another root since then, so nobody can see any more what became \
-             of this"
+            "the root that this was about was replaced or removed before anybody looked, so nobody \
+             knows what became of it"
                 .to_owned(),
         ],
     }
