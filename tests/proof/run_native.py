@@ -252,6 +252,7 @@ def half_an_update(guest):
     guest.scud("sources refresh")
     before = guest.packages()
     plan = guest.scud("update")["payload"]["plan"]
+    print(json.dumps({a["name"]: [a["beforeVersionRaw"], a["afterVersionRaw"]] for a in plan["actions"]}))
     print(f"an update of {len(plan['actions'])} packages, which waits after {', '.join(first)}")
     guest.operator(f"sudo systemd-run --quiet --unit scud-lab /usr/local/bin/scud update --plan {plan['id']}")
     deadline = time.monotonic() + 600
@@ -358,6 +359,10 @@ def main():
         guest = Guest(work, overlay)
         after_restart(guest, packages)
         guest.shut_down()
+    except Stop:
+        # What a guest that does not start has to say.
+        print("\n".join((work / "serial.log").read_text(errors="replace").splitlines()[-80:]))
+        raise
     finally:
         guest.kill()
     expect(file_sha256(image) == target["imageSha256"], "the image is unchanged; the overlay is thrown away")
