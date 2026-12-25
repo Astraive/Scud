@@ -31,6 +31,19 @@ class Broken(Subject):
         super().__init__(lab, distribution)
         self.tool = "dnf" if distribution is FEDORA else "apt"
 
+    def native(self):
+        """Every package, and in Ubuntu also which of them somebody asked for. APT writes that down only at its end."""
+        asked = self.inside("apt-mark showmanual | sed 's/$/ manual/'") if self.tool == "apt" else ""
+        return super().native() + "\n" + asked
+
+    def holds_up(self, change, name):
+        """Has a script of an installed package wait, so that a change cannot end before somebody cuts it off."""
+        script = f"/var/lib/dpkg/info/{name}.prerm"
+        wait = "test -e /root/go || { touch /root/waits; sleep 600; }"
+        self.inside(f"rm -f /root/go /root/waits; {{ echo '#!/bin/sh'; echo '{wait}'; tail -n +2 {script} 2> /dev/null; }} "
+                    f"> /root/held; cat /root/held > {script}; chmod 755 {script}; rm /root/held; sync")
+        print(f"     `{change}` waits before it takes {name} away")
+
     def says(self, result):
         payload = result["payload"] or {}
         outcome = (payload.get("receipt") or {}).get("outcome")
@@ -135,9 +148,11 @@ def stopped(subject):
     expect(subject.lab.host() == host, "the host's packages are unchanged")
 
     heading(f"{subject.name}: an update and its repair are stopped")
-    subject.cut_off("update --no-checkpoint", UNPACKED)
+    subject.holds_up("update", "hello")
+    subject.cut_off("update --no-checkpoint", "test -e /root/waits")
     first = subject.settled()
     expect(first["outcome"]["state"] == "needs-repair", "the update needs repair")
+    subject.inside("touch /root/go")
     # A script that fails keeps the repair from its end.
     script = "/var/lib/dpkg/info/libc-bin.postinst"
     subject.inside("dpkg --unpack $(cd /root && apt-get download libc-bin > /dev/null 2>&1; ls /root/libc-bin*.deb) > /dev/null; "
@@ -151,7 +166,7 @@ def stopped(subject):
 
     heading(f"{subject.name}: a removal is stopped, and a file is empty")
     subject.change("install nano")
-    subject.inside("""sed -i '2i test -e /root/go || { touch /root/waits; sleep 60; }' /var/lib/dpkg/info/nano.prerm""")
+    subject.holds_up("remove", "nano")
     subject.cut_off("remove nano", "test -e /root/waits")
     operation = subject.settled()
     subject.inside("touch /root/go; : > /usr/bin/nano")
@@ -380,6 +395,9 @@ def before_power_cut(lab, distribution):
     before = subject.native()
     plan = subject.plan("update --no-checkpoint")
     moment = TWICE if subject.tool == "dnf" else UNPACKED
+    if subject.tool == "apt":
+        # There are few packages, and the update must not be over before the power fails.
+        subject.holds_up("update", "hello")
     lab.user(f"nohup scud update --no-checkpoint --env {subject.name} --plan {plan['id']} > /dev/null 2>&1 & "
              f"until podman exec {subject.root} sh -c {shlex.quote(moment)} 2> /dev/null; do :; done")
     return subject, before
@@ -396,6 +414,8 @@ def after_power_cut(subject, before, native):
         expect(subject.native() == before, "nothing had reached the disk, and the root has its packages of before")
         return
     expect(operation["outcome"]["state"] == "needs-repair", "it needs repair")
+    if subject.tool == "apt":
+        subject.inside("touch /root/go")
     names = subject.inside(INCOMPLETE).splitlines() if subject.tool == "apt" else []
     print(f"     dpkg has {len(names)} incomplete packages")
     if subject.tool == "apt":
