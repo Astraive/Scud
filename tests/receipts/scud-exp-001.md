@@ -85,6 +85,8 @@ The DNF adapter then learned to tell the programs of a package and what needs it
 
 In the VM, `jq-fedora-45` was `exp-b2528a624ba4d7d4ee6e1f479b5b630a` for UID 1100, in `env-0aed5fb75071fd9a0b2f33d11d5b4dd2`, with the file SHA-256 `fd5066e9aa7c071bd1fc876561df33d60018e3de39a077e28e6498633926e068`. It was called directly, without a terminal, through `scud launch`.
 
+**A link that several packages share.** The review of this work found that RPM also lists files that a package does not install. Fedora's `nmap-ncat` and `netcat` both have `/usr/bin/nc` in that list, which is a link of `alternatives` to `/usr/bin/ncat` or `/usr/bin/netcat`. Up to `8f900b43`, Scud offered it for both, and an export of one would have started the other one's program after `alternatives` had changed. It is no command of either now. Seen on 2026-12-25 at `65a582ec` on [the runner](https://github.com/Astraive/Scud/actions/runs/51845846556/job/160287030474) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51845846556/job/160287030729), a **KVM guest**, with both packages installed and the link on each program in turn: `--entry nc` was `no-entry-point` for either package, and `ncat-fedora-45` started Ncat both times.
+
 Fixture, in [entries.rs](../../adapters/dnf/src/entries.rs): conditions as in `(a if b)`, files that are required by their path, and a file without an owner, each with prepared answers of RPM. The script that lists the files of a package is one for both package managers now, and only the command in it differs.
 
 ## In a graphical session
