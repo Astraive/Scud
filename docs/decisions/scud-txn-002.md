@@ -17,7 +17,7 @@
 | Files of a package's record in pacman's database | `package-database-damaged` with the names | Scud changes nothing on top of that. |
 
 - **A cause is named only if the package manager named it.** Otherwise the outcome says that it is unknown why the change stopped.
-- **`not-applied` needs a proof.** Every package is as before, and the package manager's own log shows no beginning. Once it has begun, an end that it did not write down is `needs-repair`, also if no package differs: a hook or a script can have done half of its work. Before, a pacman that was killed in a hook before its first package was `not-applied`.
+- **`not-applied` needs a proof.** Every package is as before, and the package manager's own log shows no beginning. Once it has begun, an end that it did not write down is `needs-repair`, also if no package differs: a hook or a script can have done half of its work. In Ubuntu, Debian and Kali dpkg knows better than APT's log: it writes down that it begins with a package before it runs any script, so if every package is complete and the same, nothing was done. Before, a pacman that was killed in a hook before its first package was `not-applied`.
 - **Scud keeps pacman's output in a file**, whose room is reserved before pacman starts. On a full disk pacman would otherwise wait for ever for a question that Scud cannot read.
 
 ## `scud repair`
