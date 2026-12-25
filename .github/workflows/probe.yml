@@ -22,4 +22,4 @@ jobs:
           tests=$(cargo test --locked --no-run --package scud-runtime-podman --test podman --message-format json | jq -r 'select(.executable != null) | .executable')
           echo "PODMAN_TESTS=$tests" >> "$GITHUB_ENV"
           sudo install -m 755 target/debug/scud /usr/local/bin/scud
-      - run: python3 -B tests/foreign-root/run_host.py repair 2>&1
+      - run: python3 probe/only.py; python3 -B tests/foreign-root/run_host.py repair 2>&1
