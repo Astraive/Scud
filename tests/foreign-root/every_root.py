@@ -110,7 +110,7 @@ def check_ends(lab, project):
     options = plans(lab, *roots)
     before = {name: root.native() for name, root in roots.items()}
     # The update may bring another ldconfig, which then goes beside this one.
-    broken.inside("dpkg-divert --local --rename --divert /usr/sbin/ldconfig.real --add /usr/sbin/ldconfig > /dev/null "
+    broken.inside("dpkg-divert --local --rename --divert /usr/sbin/ldconfig.kept --add /usr/sbin/ldconfig > /dev/null "
                   "&& printf '%s\\n' '#!/bin/sh' "
                   f"'echo \"W: {SCRIPT_SAYS}, also /home/{MARKER}/x and https://{MARKER}@mirror.invalid/{MARKER}\" >&2' "
                   "'exit 1' > /usr/sbin/ldconfig && chmod 755 /usr/sbin/ldconfig")
