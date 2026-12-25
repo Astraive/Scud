@@ -94,14 +94,20 @@ impl<'a> Router<'a> {
         known.collect()
     }
 
-    /// An environment by its ID, as its backend reports it now.
-    pub fn identify(&self, environment: &EnvironmentId) -> Option<TargetIdentity> {
-        let bound = self.bound(environment)?;
-        Some(
-            Target::bind(bound.backend.id(), &bound.record)
-                .identity()
-                .clone(),
-        )
+    /// An environment by its ID, as its backend reports it now. There is none only if every
+    /// backend answered.
+    pub fn identify(&self, environment: &EnvironmentId) -> Result<Option<TargetIdentity>, Cause> {
+        if let Some(bound) = self.bound(environment) {
+            let target = Target::bind(bound.backend.id(), &bound.record);
+            return Ok(Some(target.identity().clone()));
+        }
+        for backend in self.backends {
+            backend.environments().map_err(|failure| Cause::Backend {
+                backend: backend.id().clone(),
+                failure,
+            })?;
+        }
+        Ok(None)
     }
 
     /// Whether asking this environment would start it. Nobody waits for that who only looks

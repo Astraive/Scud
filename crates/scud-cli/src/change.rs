@@ -644,14 +644,12 @@ fn earlier(
         None => &receipt.plan.package,
     };
     let target = &receipt.plan.target;
-    let current = router.identify(&target.environment_id);
-    let current =
-        current.ok_or_else(|| Cause::UnknownEnvironment(target.environment_id.clone()))?;
+    let current = router.identify(&target.environment_id)?;
     let scope = target.owner.scope();
     let is_same = receipt.plan.change == request.change
         && *package == request.asked.package
         && receipt.requester.as_ref() == request.requester
-        && current.generation == target.generation
+        && current.is_some_and(|current| current.generation == target.generation)
         && request.asked.scope.is_none_or(|asked| asked == scope);
     if !is_same {
         return Err(Cause::RequestReused {

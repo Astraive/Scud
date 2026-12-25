@@ -119,7 +119,7 @@ The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scu
 
 There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
 
-With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. It does not matter what Scud would choose by now: the record has the command as it was typed, and the answer is the one of the first time, also when that needs repair or when nobody knows how it ended. The ID counts for exactly this command, and only as long as the environment has the same root. Naming another environment with `--env` asks for another operation there.
+With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. It does not matter what Scud would choose by now: the record has the command as it was typed, and the answer is the one of the first time, also when that needs repair or when nobody knows how it ended. The ID counts for exactly this command, and only as long as the environment has the same root. After a rebuild or a removal of the environment it takes a new ID. Naming another environment with `--env` asks for another operation there.
 
 - **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
@@ -319,7 +319,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `environment-busy` | Another Scud command works on the environment. |
 | `environment-record-unusable` | The record of environments cannot be read or written. |
 | `storage-already-owned` | The record gives one storage item to two environments. |
-| `request-already-used` | The request ID was used for something else or for an older generation of the environment, or that request failed. |
+| `request-already-used` | The request ID was used for something else, for an older generation of the environment or for one that was removed, or that request failed. Use a new ID. |
 | `image-not-approved` | There is no approved image for this distribution, release and architecture. |
 | `share-refused` | A share cannot be given as it was asked for. The message has every reason. Nothing was created. |
 | `directory-replaced` | The directory that you are in was replaced while the environment's root runs, which still has the old one. Nothing was started. |
