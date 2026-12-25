@@ -67,23 +67,35 @@ pub fn differences(before: &[InstalledPackage], after: &[InstalledPackage]) -> V
     fn identity(package: &InstalledPackage) -> (&str, &str) {
         (&package.name, &package.arch)
     }
-    let mut gone: BTreeMap<_, _> = before
-        .iter()
-        .map(|package| (identity(package), package))
-        .collect();
+    // An interrupted update can leave two versions of a package.
+    let mut gone: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for package in before {
+        gone.entry(identity(package)).or_default().push(package);
+    }
     let mut sorted: Vec<_> = after.iter().collect();
     sorted.sort();
-    let mut found: Vec<_> = sorted
+    let mut found = Vec::new();
+    // The same version belongs together, whatever else stands beside it.
+    let is_same = |one: &InstalledPackage, other: &InstalledPackage| {
+        (identity(one), &one.version_raw) == (identity(other), &other.version_raw)
+    };
+    let (kept, new): (Vec<_>, Vec<_>) = sorted
         .into_iter()
-        .filter_map(|package| {
-            let before = gone.remove(&identity(package));
-            (before != Some(package)).then(|| Difference {
+        .partition(|package| before.iter().any(|known| is_same(known, package)));
+    for package in kept.into_iter().chain(new) {
+        let known = gone.entry(identity(package)).or_default();
+        let place = known.iter().position(|one| is_same(one, package));
+        let place = place.or((!known.is_empty()).then_some(0));
+        let before = place.map(|place| known.remove(place));
+        if before != Some(package) {
+            found.push(Difference {
                 before: before.cloned(),
                 after: Some(package.clone()),
-            })
-        })
-        .collect();
-    found.extend(gone.into_values().map(|package| Difference {
+            });
+        }
+    }
+    found.sort_by(|one, other| one.after.cmp(&other.after));
+    found.extend(gone.into_values().flatten().map(|package| Difference {
         before: Some(package.clone()),
         after: None,
     }));

@@ -9,7 +9,8 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Digest, InstallReason, PackageCandidate, PackageName, SourceId, TargetIdentity, Timestamp,
+    Digest, InstallReason, PackageCandidate, PackageName, Receipt, SourceId, TargetIdentity,
+    Timestamp,
 };
 
 /// The revision of the rules by which Scud refuses or offers a plan. A plan that was approved
@@ -23,6 +24,8 @@ pub enum ChangeRequest {
     Remove,
     /// Every package of the environment, and never only some of them.
     Update,
+    /// Finishes what operations left behind that did not end as planned.
+    Repair,
 }
 
 impl fmt::Display for ChangeRequest {
@@ -31,6 +34,7 @@ impl fmt::Display for ChangeRequest {
             Self::Install => "install",
             Self::Remove => "remove",
             Self::Update => "update",
+            Self::Repair => "repair",
         })
     }
 }
@@ -41,6 +45,9 @@ pub enum PackageChange {
     Install(PackageCandidate),
     Remove(PackageName),
     Update,
+    /// The operations of this environment that still need a repair, oldest first. Without one, the
+    /// environment itself may still have something to finish.
+    Repair(Vec<Receipt>),
 }
 
 /// Everything that the native answer depends on. If any of it changes, the plan is stale.
@@ -63,6 +70,10 @@ pub enum Effect {
     Upgrade,
     Downgrade,
     Remove,
+    /// The same version again, from its file.
+    Reinstall,
+    /// Its files are there. Only its last step, such as a script, is made again.
+    Configure,
 }
 
 impl fmt::Display for Effect {
@@ -72,6 +83,8 @@ impl fmt::Display for Effect {
             Self::Upgrade => "upgrade",
             Self::Downgrade => "downgrade",
             Self::Remove => "remove",
+            Self::Reinstall => "reinstall",
+            Self::Configure => "configure",
         })
     }
 }
@@ -84,7 +97,10 @@ pub enum ActionCause {
     Dependency,
     /// The whole environment is being updated.
     Update,
-    /// It conflicts with a package that is being installed.
+    /// An operation that did not end as planned was about it, or left it incomplete.
+    Repair,
+    /// It conflicts with a package that is being installed, or is an older version that was left
+    /// beside the new one.
     ReplacedBy {
         name: String,
     },
@@ -102,7 +118,7 @@ pub struct Action {
     pub after_version_raw: Option<String>,
     /// The reason that the native database will hold afterwards, or held before a removal.
     pub reason: InstallReason,
-    /// `None` for a removal.
+    /// `None` for a removal, and where nothing but the last step is made.
     pub artifact: Option<Artifact>,
 }
 
@@ -159,6 +175,8 @@ pub enum BlockerCode {
     /// A package is only partly installed, or an earlier change of the environment was not
     /// finished.
     Incomplete,
+    /// The native package manager's lock is there, and no program has it.
+    LockLeftBehind,
 }
 
 /// Something that has to be settled before the plan can be applied.

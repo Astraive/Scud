@@ -1,12 +1,12 @@
 //! What became of an approved plan.
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeSet, fmt};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Approval, Effect, EnvironmentId, Event, Evidence, InstallReason, InstalledPackage, Plan,
-    Proposal, Recovery, Requester, Scope, Timestamp,
+    Approval, EnvironmentId, Event, Evidence, InstallReason, InstalledPackage, Plan, Proposal,
+    Recovery, Requester, Scope, Timestamp,
     inventory::{Difference, differences},
 };
 
@@ -38,9 +38,11 @@ pub enum Ending {
     Logged { hooks: Vec<String> },
     /// The native log says that all of it ended without an error, scripts and hooks included.
     Ended,
-    /// The native log says that it began, and has no end of it.
+    /// The native log says that it began, and has no end of it, or a bad one.
     Started,
-    /// Nothing says that it reached its end.
+    /// The native log only says that the hooks before the transaction were started.
+    Prepared,
+    /// Nothing says that it began to change anything.
     Missing,
 }
 
@@ -111,6 +113,10 @@ pub struct Receipt {
     /// The way back, or why there is none. `None` in older records.
     #[serde(default)]
     pub recovery: Option<Recovery>,
+    /// The operations that this one finishes. They count as repaired once it has succeeded, or
+    /// once a look has shown that nothing was left to do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repairs: Vec<String>,
     pub started_at: Timestamp,
     /// `None` while the native package manager has not reported back.
     pub completion: Option<Completion>,
@@ -165,7 +171,11 @@ impl Outcome {
                         format!(": {}", hooks.join(", "))
                     }
                 )),
-                Ending::Started | Ending::Missing => Some(
+                Ending::Missing if changes.is_empty() => Some(
+                    "every package is as it was, because the package manager did not begin"
+                        .to_owned(),
+                ),
+                Ending::Started | Ending::Prepared | Ending::Missing => Some(
                     "every package is as planned, but the transaction did not end properly, so \
                      scripts and hooks may not have run"
                         .to_owned(),
@@ -174,12 +184,13 @@ impl Outcome {
         }
         let state = if problems.is_empty() {
             OutcomeState::Succeeded
-        } else if changes.is_empty() && *ending == Ending::Started {
+        } else if changes.is_empty() && matches!(ending, Ending::Started | Ending::Prepared) {
             problems.push(
-                "the package manager began and was interrupted before it recorded any package, so \
-                 scripts may have run and files may be left"
+                "the package manager began and shows no change, so scripts may have run and files \
+                 may be left"
                     .to_owned(),
             );
+            problems.extend(lists_note(plan));
             OutcomeState::NeedsRepair
         } else if changes.is_empty() {
             problems.extend(lists_note(plan));
@@ -217,35 +228,68 @@ fn lists_note(plan: &Plan) -> Option<String> {
 
 /// The packages that the plan leads to.
 fn expected(proposal: &Proposal, baseline: &[InstalledPackage]) -> Vec<InstalledPackage> {
-    let mut packages: BTreeMap<_, _> = baseline
-        .iter()
-        .map(|package| (package.name.as_str(), package.clone()))
-        .collect();
-    for action in &proposal.actions {
-        match (action.effect, &action.after_version_raw) {
-            (Effect::Remove, _) | (_, None) => {
-                packages.remove(action.name.as_str());
-            }
-            (_, Some(version)) => {
-                packages.insert(
-                    &action.name,
-                    InstalledPackage {
-                        name: action.name.clone(),
-                        arch: action.arch.clone(),
-                        version_raw: version.clone(),
-                        reason: action.reason,
-                        incomplete: None,
-                    },
-                );
-            }
+    let mut packages = baseline.to_vec();
+    let actions = || proposal.actions.iter();
+    // One of two versions of a package can go while the other one stays.
+    for gone in actions().filter(|action| action.after_version_raw.is_none()) {
+        let version = gone.before_version_raw.as_ref();
+        packages.retain(|one| one.name != gone.name || Some(&one.version_raw) != version);
+    }
+    for action in actions() {
+        if let Some(version) = &action.after_version_raw {
+            packages.retain(|one| one.name != action.name);
+            packages.push(InstalledPackage {
+                name: action.name.clone(),
+                arch: action.arch.clone(),
+                version_raw: version.clone(),
+                reason: action.reason,
+                incomplete: None,
+            });
         }
     }
-    packages.into_values().collect()
+    packages
 }
 
 impl Receipt {
     pub fn is_unresolved(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    fn has_ended_as(&self, states: &[OutcomeState]) -> bool {
+        let state = self.outcome.as_ref().map(|outcome| outcome.state);
+        state.is_some_and(|state| states.contains(&state))
+    }
+
+    /// Those of `receipts`, oldest first, that did not end as planned and that no later repair has
+    /// finished.
+    pub fn open(receipts: Vec<Self>) -> Vec<Self> {
+        let done = [OutcomeState::Succeeded, OutcomeState::Unchanged];
+        let repairs = receipts
+            .iter()
+            .filter(|receipt| receipt.has_ended_as(&done));
+        let repaired: Vec<_> = repairs
+            .flat_map(|receipt| receipt.repairs.clone())
+            .collect();
+        let is_repaired = |receipt: &Self| {
+            let id = receipt.operation_id.as_ref();
+            id.is_some_and(|id| repaired.contains(id))
+        };
+        receipts
+            .into_iter()
+            .filter(|receipt| receipt.has_ended_as(&[OutcomeState::NeedsRepair]))
+            .filter(|receipt| !is_repaired(receipt))
+            .collect()
+    }
+
+    /// Every package that the operation was about, or that was not the same afterwards.
+    pub fn packages(&self) -> BTreeSet<&str> {
+        let planned = self.plan.proposal.actions.iter();
+        let planned = planned.map(|action| action.name.as_str());
+        let found = self.outcome.iter().flat_map(|outcome| &outcome.changes);
+        let found = found.filter_map(|change| change.after.as_ref().or(change.before.as_ref()));
+        planned
+            .chain(found.map(|package| package.name.as_str()))
+            .collect()
     }
 }
 
@@ -257,5 +301,79 @@ impl InstallReason {
         } else {
             Self::Dependency
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Action, ActionCause, Digest, Effect, Impact, Inputs};
+
+    fn package(version: &str, incomplete: bool) -> InstalledPackage {
+        InstalledPackage {
+            name: "vim".to_owned(),
+            arch: "x86_64".to_owned(),
+            version_raw: version.to_owned(),
+            reason: InstallReason::Explicit,
+            incomplete: incomplete.then(|| "one of two versions".to_owned()),
+        }
+    }
+
+    fn action(effect: Effect, before: &str, after: Option<&str>) -> Action {
+        Action {
+            effect,
+            cause: ActionCause::Repair,
+            name: "vim".to_owned(),
+            arch: "x86_64".to_owned(),
+            before_version_raw: Some(before.to_owned()),
+            after_version_raw: after.map(str::to_owned),
+            reason: InstallReason::Explicit,
+            artifact: None,
+        }
+    }
+
+    #[test]
+    fn a_repair_leaves_one_of_two_versions() {
+        let proposal = Proposal {
+            inputs: Inputs {
+                authority: [].into(),
+                installed: Digest::of(""),
+                package_lists: [].into(),
+            },
+            nothing_to_do: false,
+            actions: vec![
+                action(Effect::Reinstall, "2", Some("2")),
+                action(Effect::Remove, "1", None),
+            ],
+            trust: Vec::new(),
+            blockers: Vec::new(),
+            requires_root: false,
+            impact: Impact::default(),
+            leftovers: None,
+            synchronizes: false,
+            remarks: Vec::new(),
+        };
+        let both = [package("1", true), package("2", true)];
+        let one = [package("2", false)];
+        assert_eq!(expected(&proposal, &both), one);
+
+        // Both the interruption and the repair are accounted for, whatever stands beside.
+        let versions = |before: &[_], after: &[_]| -> Vec<_> {
+            let found = differences(before, after).into_iter();
+            let version = |package: Option<InstalledPackage>| package.map(|one| one.version_raw);
+            found
+                .map(|one| (version(one.before), version(one.after)))
+                .collect()
+        };
+        let text = |version: &str| Some(version.to_owned());
+        assert_eq!(
+            versions(&[package("1", false)], &both),
+            [(text("1"), text("1")), (None, text("2"))]
+        );
+        assert_eq!(
+            versions(&both, &one),
+            [(text("2"), text("2")), (text("1"), None)]
+        );
+        assert_eq!(versions(&both, &both), []);
     }
 }
