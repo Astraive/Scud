@@ -22,6 +22,7 @@ What was needed, and what the approved image has:
 | Applying that plan and no other | `dnf5 replay <directory>` |
 | Installed packages with epoch and release | `rpm --query --queryformat` |
 | Why a package is installed | `dnf5 repoquery --installed` |
+| The files of a package, and what it requires and provides, for [exports and `scud why`](scud-exp-001.md) | `rpm --query` with `--list`, `--queryformat` and `--whatprovides` |
 | The end of a transaction, also after an interruption | `dnf5 history list --json`, where `--comment` leaves the ID of the operation |
 
 Scud asks for the versions when it builds the root and records them. It does not take `dnf` to mean these abilities: Fedora's older DNF 4 and the small `microdnf` have the same purpose and not the same interface. If one of the calls above fails, that is an error. Nothing falls back to reading tables that are made for people, or to RPM alone.
