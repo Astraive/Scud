@@ -1,6 +1,7 @@
 """Debian, Kali and Fedora: each root keeps to its own packages, and Ubuntu's root and the host do not notice."""
 from dataclasses import dataclass
 import json
+import shlex
 import time
 
 from fedora import check_fedora
@@ -8,6 +9,8 @@ from lifecycle import Failed, expect, heading
 from packages import Packages
 
 LISTS = "/var/lib/apt/lists"
+# A file of the user with its owner, its rights and its time.
+DATA = "cd {}/kept && stat -c '%u:%g %a %Y %s' note && cat note"
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,34 @@ class Guest(Packages):
                "that is what the root says about itself")
         expect({suite for one in guest["repositories"] for suite in one["suites"]} == distribution.suites,
                "with the approved repositories and no other")
+        # Another text in each volume, so that a wrong one would be noticed.
+        self.inside(f"mkdir /home/kept && printf '%s\\n' 'only in {self.name}' '  $HOME' > /home/kept/note && "
+                    "chmod 640 /home/kept/note")
+        self.data = self.inside(DATA.format("/home"))
+        print("     " + self.data.replace("\n", "\n     "))
+
+    def keeps(self, moment):
+        expect(self.inside(DATA.format("/home")) == self.data, f"{moment}, the file in /home of {self.name} is the same")
+
+    def rebuild(self):
+        """A new root for the same data."""
+        rebuilt = self.lab.scud(f"rebuild {self.name}")
+        expect(rebuilt["status"] == "success", f"{self.name} is rebuilt")
+        newest = max(rebuilt["payload"]["environment"]["generations"], key=lambda one: one["generation"])
+        expect(newest["root"] != self.root, f"in generation {newest['generation']} it has another root")
+        self.root = newest["root"]
+
+    def retire(self):
+        """Removes the environment and then, as only a person may, its data."""
+        [volume] = self.environment["dataVolumes"]
+        removed = self.lab.scud(f"remove {self.name} --yes")["payload"]["removed"]
+        expect(removed["keptVolumes"] == [volume] and self.root in removed["roots"]
+               and [name for name in self.lab.held() if name in (volume, *removed["roots"])] == [volume],
+               f"of {self.name} only the volume is left")
+        place = self.lab.text(f"podman volume inspect --format '{{{{.Mountpoint}}}}' {volume}")
+        kept = self.lab.text("podman unshare sh -c " + shlex.quote(DATA.format(place)))
+        expect(kept == self.data, "and the file in it is the same, without any root")
+        self.lab.text(f"podman volume rm {volume}")
 
     def now(self):
         """What a neighbor must not change."""
@@ -96,6 +127,7 @@ def round_trip(work, neighbors, native):
     expect(chosen <= listed and receipt["outcome"]["state"] == "succeeded", "the native database has every one of them")
     expect(work.lab.text(f"echo '{{\"a\": [1, 2]}}' | scud exec {work.name} -- jq .a[1]") == "2", "the program works")
     expect(before == inventories(neighbors, work.lab.host), "the host and the other roots are what they were")
+    work.keeps("after the installation")
     new = sorted(action["name"] for action in plan["actions"] if action["effect"] == "install" and action["name"] != "jq")
     for name in ("jq", *new):
         work.change(f"remove {name}")
@@ -109,6 +141,7 @@ def round_trip(work, neighbors, native):
     expect(others(left) == others(packages), "after the removal the native database is the one from before")
     expect(work.lab.user(f"scud exec {work.name} -- jq --version").returncode == 127, "and nothing starts it any more")
     expect(before == inventories(neighbors, work.lab.host), "the host and the other roots are still what they were")
+    work.keeps("after the removal")
     return {name: version for name, version in chosen}["jq"]
 
 
@@ -229,9 +262,11 @@ def check_distributions(lab):
         expect(snapshot(rolling) == begun, "Kali's snapshot did not change during this run, so its result counts")
         kali(rolling)
     check_fedora(fedora, [ubuntu, first, rolling], round_trip)
+    heading("The data in /home after a rebuild and after the environment")
     for guest in guests:
-        lab.scud(f"remove {guest.name} --yes")
-        lab.text(f"podman volume rm {guest.environment['dataVolumes'][0]}")
+        guest.rebuild()
+        guest.keeps("after the rebuild")
+        guest.retire()
     expect(lab.held() == [], "no container or volume of Scud is left")
     print(f"{time.monotonic() - started:.0f} seconds")
 

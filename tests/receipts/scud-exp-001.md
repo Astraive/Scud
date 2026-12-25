@@ -68,6 +68,46 @@ The branch then got the change with Debian, Fedora, Kali and shared directories,
 | LAUNCH-004, COEXIST-001 | Several users of an idle root all get it. | On `65eba097` one of three equal exports had failed once in twenty rounds, because Podman refuses to start a root that somebody else has just started. Now twenty rounds of five programs at once: all ran, and the root was stopped again after each. The twenty rounds of three equal exports each had one `created` and two `unchanged`. Fixture: ten rounds of five, which fail without the lock. |
 | ROUTE-004 | Parts of the host are refused by one list. | `linux-image-generic` and `grub-pc`: `host-only` before the root was started. Fedora's `kmod` and `kmod-devel` were planned. |
 
+## Fedora beside Ubuntu and the host
+
+The DNF adapter then learned to tell the programs of a package and what needs it. These observations are of 2026-12-25 from revision `a3271a983ddf79db6c3db8498c0c6f5bd9b18f1d`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392298) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392366), a **KVM guest**. `check_fedora_exports` in [exports.py](../foreign-root/exports.py) had one root of Fedora 45 and one of Ubuntu 24.04, both with their own `jq`, on a host with a third one: 1.8.2 in the VM and 1.7 on the runner. What RPM and DNF say was asked for without Scud.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| LAUNCH-001, EXP-002 | Names with their source do not change what the host's name means. | `jq-fedora-45` and `jq-ubuntu-24.04` each read the marker of their own root, and the first one read `ID=fedora` and `VERSION_ID=45`. `command -v jq` and `jq --version` were the same before and after. |
+| LAUNCH-001 | A name that is taken needs another choice. | `--as jq-ubuntu-24.04` for Fedora's `jq`: `export-name-taken`, and that command still led to Ubuntu. |
+| EXP-001, REGISTRY-001 | The record is of RPM's package. | `fedora:jq`, `x86_64`, 1.8.2-5.fc45, `/usr/bin/jq`, with the environment and generation 1. `rpm --query` had the same version. |
+| REGISTRY-002 | Only what the package brings is offered. | `oniguruma`: `no-entry-point`, also after somebody had put a program `/usr/bin/oniguruma` there. `findutils`: `entry-point-ambiguous` with `find` and `xargs`, which are all that `rpm --query --list` has in `/usr/bin`. `--entry xargs` made `xargs-fedora-45`, which worked. |
+| LAUNCH-002, EXP-003 | Arguments, streams and interruptions are as with Ubuntu. | The same checks with the same results, exit code 7 and `SIGINT` included. |
+| EXP-004, XDG-001, XDG-002 | A menu entry of Fedora's `htop`. | The name says `fedora 45`, the icon is the PNG of the package, and `desktop-file-validate` accepted it in the VM. There, GLib's `gio launch` started `scud launch` with exactly this export. A script took the place of the terminal. `scud unexport` left none of its files. |
+| INTENT-003 | What needs a package is what the package manager says. | `scud why` had the same direct dependents as `dnf5 repoquery --installed --whatrequires`: 1 for `oniguruma`, 22 for `bash`, 130 for `glibc`, 14 for `filesystem`. DNF refused to remove `oniguruma` for the same reason. |
+| REGISTRY-003, RETAIN-003, RETAIN-004 | A rebuild and a removal mean the same as with Ubuntu. | The new root had no `jq`: exit code 125, `export-disabled`, although Ubuntu's root and the host had one. After an installation the same command led to generation 2. The removal of the package took the command along, a copy of its file started nothing, the other two still worked, and the file in `/home` was there. |
+
+In the VM, `jq-fedora-45` was `exp-b2528a624ba4d7d4ee6e1f479b5b630a` for UID 1100, in `env-0aed5fb75071fd9a0b2f33d11d5b4dd2`, with the file SHA-256 `fd5066e9aa7c071bd1fc876561df33d60018e3de39a077e28e6498633926e068`. It was called directly, without a terminal, through `scud launch`.
+
+**A link that several packages share.** The review of this work found that RPM also lists files that a package does not install. Fedora's `nmap-ncat` and `netcat` both have `/usr/bin/nc` in that list, which is a link of `alternatives` to `/usr/bin/ncat` or `/usr/bin/netcat`. Up to `8f900b43`, Scud offered it for both, and an export of one would have started the other one's program after `alternatives` had changed. It is no command of either now. Seen on 2026-12-25 at `65a582ec` on [the runner](https://github.com/Astraive/Scud/actions/runs/51845846556/job/160287030474) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51845846556/job/160287030729), a **KVM guest**, with both packages installed and the link on each program in turn: `--entry nc` was `no-entry-point` for either package, and `ncat-fedora-45` started Ncat both times.
+
+Fixture, in [entries.rs](../../adapters/dnf/src/entries.rs): conditions as in `(a if b)`, files that are required by their path, and a file without an owner, each with prepared answers of RPM. The script that lists the files of a package is one for both package managers now, and only the command in it differs.
+
+## In a graphical session
+
+[run_export.py](../export-session/run_export.py) opened a desktop entry of `scud export` in a real session on 2026-12-25, at revision `78871e73`, in [a disposable Arch VM](https://github.com/Astraive/Scud/actions/runs/51807318930/job/160164072980) under **KVM** on GitHub's runner. The session is the one of [the display rehearsals](../../docs/decisions/scud-display-001.md#the-session), with Xorg and Openbox, plus `xterm` 414 from the pinned Arch snapshot. [session.json](../export-session/session.json) has what was added. **This is Scud's own test and not the graphical M0 proof of [#8](https://github.com/Astraive/Scud/issues/8)**, which needs an approval and in which no Scud command takes part.
+
+![The screen of the virtual machine: the editor micro in a terminal window on a grey desktop](export-session-window.png)
+
+The picture is what QEMU's graphics card showed, SHA-256 `0831c7174be2cea56dabbc8ecbfed2f0a13c3347b42fe865d7d8f2086dea2011`.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| EXP-004, XDG-001 | One new entry, which names its source and target. | `scud export micro --desktop --env work` added `scud-91434760-micro.desktop` and no other launcher, with `Exec=/usr/local/bin/scud launch exp-bc45be3a47657fb7496ea481feac6a39 -- %F` and `X-Scud-Package=ubuntu:micro`. |
+| EXP-004 | One visible window shows the program of the export. | A key of the session ran `gio launch` with the entry. One new window: `XTerm`, `IsViewable`, 484 by 316. Its terminal ran `scud launch` with the ID of the export, and Scud ran Podman with the job `9d5a3f3e3637096c`. The one process with that job was `/usr/bin/micro` of `micro` 2.0.13-1, in the mount namespace of Scud's root, which is `ubuntu 24.04`. 152,896 of the window's 152,944 pixels were not as before. |
+| EXP-004 | It closes. | `Ctrl+Q`, the editor's own key, ended it. Window and process were gone, Podman recorded exit code 0, every pixel was as before, and the root was `stopped` again. |
+| EXP-004 | An entry that opens nothing is no pass. | `/usr/bin/micro` was moved away in the root, and the key was pressed again. The terminal opened and closed by itself. The same check refused it: `0 new windows, not one`, no job and no process. The export was `disabled` then: `micro 2.0.13-1 has no /usr/bin/micro`. Fixture: a terminal without the program, another export, root, window or program, and a screen without a change are refused too. |
+| EXP-004, XDG-005 | Only the entry goes. | `scud unexport` kept no file. After a restart of the machine, in a new session, every launcher was as before the export, one that Scud did not make included. Of the account's other files, only Scud's own records had changed. |
+| EXP-004 | The host has the same packages. | Every row of `pacman -Qi` and pacman's log were as before the first command. The files of the account were as before the first command too, once the test had removed the environment, its kept home, its image and Scud's records. |
+
+**Attempts that stopped before:** twice to measure the inventory of the prepared host, which is pinned now. Twice because the editor and the desktop were both black, so that too few pixels differed; the desktop is grey now. Once because Podman had recorded the end of one command twice, both times with 0. Twice at Scud's own state directory and at the home that `scud env remove` keeps, which the test had not named. None needed a change of Scud.
+
 ## Review record
 
 The command `jq-ubuntu-24.04` in the VM:
@@ -88,7 +128,6 @@ The test removed its environments and with them all exports, and found none of t
 
 ## Not run
 
-- A desktop session in which somebody sees and closes a program. No runner has one.
+- A physical screen, a person in front of it, Wayland, the menu of a desktop environment, and another terminal than `xterm`. Opening a file with an entry was seen with a script in the place of the terminal only.
 - A physical computer.
-- Fedora beside Ubuntu, which LAUNCH-001 names. The DNF adapter does not tell the commands of a package, so an export from Fedora is refused with `missing-capability`. The two roots were both Ubuntu, and the third `jq` was the host's.
 - Starting in the caller's directory (LAUNCH-003). It is a change of its own.
