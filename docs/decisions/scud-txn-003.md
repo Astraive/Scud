@@ -1,6 +1,6 @@
 # SCUD-TXN-003 and SCUD-TXN-004: checkpoints and the way back
 
-**Decision: before an update of an environment, Scud has Podman store the stopped root as an image, and a rollback builds the next generation from that image.** The old root is never changed back. It covers SCUD-TXN-003 and SCUD-TXN-004. The code is in `crates/scud-runtime/src/checkpoint.rs`, `crates/scud-runtime/src/environments.rs` and `crates/scud-cli/src/rollback.rs`. It was written by Claude; the review by a maintainer is still open. `tests/foreign-root/recovery.py` has the checks against a real Podman.
+**Decision: before an update of an environment, Scud has Podman store the stopped root as an image, and a rollback builds the next generation from that image.** The old root is never changed back. It covers SCUD-TXN-003 and SCUD-TXN-004. The code is in `crates/scud-runtime/src/checkpoint.rs`, `crates/scud-runtime/src/environments.rs` and `crates/scud-cli/src/rollback.rs`. It was written by Claude; the review by a maintainer is still open. `tests/foreign-root/recovery.py` has the checks against a real Podman, and the [receipt](../../tests/receipts/scud-txn-003.md) what they showed.
 
 ## What a checkpoint is
 
