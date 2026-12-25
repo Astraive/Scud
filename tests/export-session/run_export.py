@@ -23,7 +23,7 @@ sys.path[:0] = [str(HERE.parent / name) for name in ("display", "proof", "foreig
 import evidence  # noqa: E402
 from exports import Host  # noqa: E402
 import graphics  # noqa: E402
-from lifecycle import Failed, Lab  # noqa: E402
+from lifecycle import Failed, Lab, clean  # noqa: E402
 from run_display import (HOME, PRESERVED_ENTRY, Machine, Stop, display_session, exit_codes, new_overlay,  # noqa: E402
                          prepare_display, require, steady, wait_for)
 import run_proof  # noqa: E402
@@ -212,8 +212,8 @@ def exported_entry(machine, pins, prepared, reboot):
     print("Changed since before the export:", json.dumps(review, indent=2))
     require(review["unownedChanges"], "every other file of the account is too, except Scud's own records")
 
-    lab.scud("remove work --yes")
-    require(lab.held(), "no container or volume of Scud is left")
+    # The environment, and its home, which Scud keeps on purpose.
+    clean(lab)
     images = {name for name in machine.resources().keys() - before.keys() if name.startswith("image:")}
     machine.user(f"rm -r {' '.join(RECORDS)} && rmdir {STATE} && podman rmi {' '.join(name.removeprefix('image:') for name in images)}")
     final = evidence.cleanup_review(before, machine.resources(), records | images)
