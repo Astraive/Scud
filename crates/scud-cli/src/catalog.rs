@@ -32,7 +32,7 @@ type Progress<'p> = &'p mut dyn FnMut(&str);
 pub struct SearchFilters {
     /// Only this source. Repeat it for several.
     #[arg(long = "source", value_name = "ID")]
-    sources: Vec<String>,
+    pub sources: Vec<String>,
     /// Only packages for this architecture, in any distribution's spelling, and those for every
     /// architecture.
     #[arg(long, value_name = "NAME")]

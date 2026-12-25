@@ -802,3 +802,92 @@ fn effective_settings(
     layers.push(LayerSettings::invocation(scope, environment));
     Ok(EffectiveSettings::resolve(layers))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The commands of a page: every line of its shell blocks and every piece of code in its text
+    /// that starts with `scud` and has no placeholder.
+    fn commands(page: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (index, part) in page.split("```").enumerate() {
+            match part.strip_prefix("sh\n") {
+                Some(lines) if index % 2 == 1 => found.extend(lines.lines()),
+                _ => found.extend(part.split('`').skip(1).step_by(2)),
+            }
+        }
+        found.retain(|line| line.starts_with("scud ") && !line.contains(['<', '[', '\u{2026}']));
+        // What the shell does with the output is no part of the command.
+        let own = |line: &str| line.split(['|', '>']).next().unwrap().trim().to_owned();
+        found.into_iter().map(own).collect()
+    }
+
+    /// The sources that a command names, with the package if it takes one.
+    fn sources(command: Command) -> Vec<String> {
+        let of = |package: String| {
+            let parsed: Result<PackageSelector, _> = package.parse();
+            let selector = parsed.unwrap_or_else(|error| panic!("`{package}`: {error}"));
+            selector.source.map(|source| source.to_string())
+        };
+        match command {
+            Command::Search { package, filters } => {
+                filters.sources.into_iter().chain(of(package)).collect()
+            }
+            Command::Info { package } | Command::Install { package, .. } => {
+                of(package).into_iter().collect()
+            }
+            Command::Sources { command } => match command {
+                SourcesCommand::List => Vec::new(),
+                SourcesCommand::Refresh { sources } => sources,
+                SourcesCommand::Approve { source, .. }
+                | SourcesCommand::Disable { source, .. }
+                | SourcesCommand::Enable { source } => vec![source],
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// Only the parser, the form of the package and its source are checked. Nothing is run.
+    #[test]
+    fn the_commands_of_the_documentation_exist() {
+        let start = include_str!("../../../README.md");
+        let walk = include_str!("../../../docs/try-scud.md");
+        let reference = include_str!("../../../docs/reference/command-line.md");
+        // The native source, and each one that a page configures.
+        let configured = [walk, reference].into_iter().flat_map(str::lines);
+        let configured = configured.filter_map(|line| line.strip_prefix("id = \""));
+        let known: Vec<_> = configured
+            .filter_map(|id| id.strip_suffix('"'))
+            .chain(["arch"])
+            .collect();
+        for (page, at_least) in [(start, 9), (walk, 18), (reference, 40)] {
+            let found = commands(page);
+            assert!(found.len() >= at_least, "{found:#?}");
+            for line in found {
+                let command = match Arguments::try_parse_from(line.split_whitespace()) {
+                    Ok(parsed) => parsed.command,
+                    Err(error) if error.kind() == ErrorKind::DisplayVersion => continue,
+                    // The reference also speaks of a command by its name alone.
+                    Err(error)
+                        if page == reference
+                            && matches!(
+                                error.kind(),
+                                ErrorKind::MissingRequiredArgument
+                                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => panic!("`{line}`: {error}"),
+                };
+                for source in sources(command) {
+                    assert!(
+                        known.contains(&&*source),
+                        "`{line}`: there is no `{source}`"
+                    );
+                }
+            }
+        }
+    }
+}

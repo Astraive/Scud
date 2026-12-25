@@ -621,11 +621,23 @@ fn earlier(
         found.extend(receipts.filter(|receipt| receipt.request_id() == Some(id)));
     }
     let environment = |receipt: &Receipt| receipt.plan.target.environment_id.clone();
+    let reused = |receipt: &Receipt| Cause::RequestReused {
+        request: id.clone(),
+        operation: receipt.operation_id.clone().unwrap_or_default(),
+    };
     let unnamed = |receipt: &Receipt| {
         let asked = receipt.asked.as_ref();
         asked.is_some_and(|asked| asked.environment.is_none())
     };
     if let Some(named) = &request.asked.environment {
+        // What no environment has as its name comes here as it was typed. If one had it that was
+        // removed, that name is only in the record.
+        let had_name = |receipt: &&Receipt| receipt.plan.target.name == named.as_str();
+        if let Some(receipt) = found.iter().rfind(had_name)
+            && router.identify(&environment(receipt))?.is_none()
+        {
+            return Err(reused(receipt));
+        }
         found.retain(|receipt| environment(receipt) == *named);
     } else if found.iter().any(unnamed) {
         found.retain(unnamed);
@@ -638,29 +650,23 @@ fn earlier(
             return Err(Cause::AmbiguousEnvironment(several));
         }
     };
-    let operation = receipt.operation_id.clone().unwrap_or_default();
     let package = match &receipt.asked {
         Some(asked) => &asked.package,
         None => &receipt.plan.package,
     };
     let target = &receipt.plan.target;
-    let current = router.identify(&target.environment_id);
-    let current =
-        current.ok_or_else(|| Cause::UnknownEnvironment(target.environment_id.clone()))?;
+    let current = router.identify(&target.environment_id)?;
     let scope = target.owner.scope();
     let is_same = receipt.plan.change == request.change
         && *package == request.asked.package
         && receipt.requester.as_ref() == request.requester
-        && current.generation == target.generation
+        && current.is_some_and(|current| current.generation == target.generation)
         && request.asked.scope.is_none_or(|asked| asked == scope);
     if !is_same {
-        return Err(Cause::RequestReused {
-            request: id.clone(),
-            operation,
-        });
+        return Err(reused(&receipt));
     }
     match receipt.outcome {
-        None => Err(Cause::Unresolved(operation)),
+        None => Err(Cause::Unresolved(receipt.operation_id.unwrap_or_default())),
         Some(_) => Ok(Some(receipt)),
     }
 }
