@@ -274,6 +274,9 @@ def lost_network(subject, package):
     plan = subject.plan(f"install {package}")
     with Offline(subject):
         result = subject.scud(f"install {package} --plan {plan['id']}")
+    if result["status"] != "success":
+        subject.says(result)
+        print(result["progress"])
     expect(result["status"] == "success", "after the download: an approved change ends normally")
     expect(subject.native() != before, f"{len(plan['actions'])} packages are there")
 
