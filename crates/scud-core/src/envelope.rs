@@ -88,7 +88,7 @@ pub enum Payload {
         requester: Option<Requester>,
         /// What else ends with a removal, and what stays. `None` for any other change.
         removal: Option<Box<Removal>>,
-        /// The way back, or why there would be none. `None` for a refused change.
+        /// The way back, or why there would be none. `None` for a plan that cannot be approved now.
         recovery: Option<Recovery>,
     },
     /// An installation that waits for an environment. Nothing was solved or created.
