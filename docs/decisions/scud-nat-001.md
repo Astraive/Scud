@@ -19,7 +19,7 @@ All pins are in [target.json](../../tests/arch-root/target.json). A mirror's cur
 
 **Restore point.** The prepared root is sealed. Each check gets a writable overlay that is thrown away, and the run ends by comparing the sealed root with its first fingerprint. The digest of `pacman -Q` is pinned too, so a rebuilt root has to hold the same packages.
 
-This fixture is separate from the host and guest pair of [SCUD-LAB-001](scud-lab-001-approval.md), whose approval is still open.
+This fixture is separate from the host and guest pair of [SCUD-LAB-001](scud-lab-001-approval.md), whose approval covers one run of another proof and not this fixture.
 
 ## What was compared
 

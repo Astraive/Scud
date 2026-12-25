@@ -1,0 +1,123 @@
+{
+  "run": {
+    "runId": "cli-51797511505-1",
+    "nickname": "m0-cli",
+    "status": "approved",
+    "approvedBy": "NeerajCodz",
+    "approvedAt": "2026-12-24T06:30:41Z",
+    "approval": "https://github.com/Astraive/Scud/issues/10#issuecomment-8023564681",
+    "approvalBodySha256": "f0ecfeb4f279e4ab9ab755fa6c70ca9c178a458ac4c29c2b2b71d6ffb9767929",
+    "baselineOwner": "@NeerajCodz",
+    "targetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+    "harnessRevision": "d9dc314563159df699d9582ad1e65aa83b54ecc6",
+    "resetSha256": "69a794f25b80c9bdc8445e1ec61cf180df86d0dac5377347eeeb16720a567015",
+    "overlayId": "66305:4731623",
+    "tools": {
+      "pacman": "7.1.0.r9.g54d9411-4",
+      "podman": "6.2.1-1",
+      "distrobox": "1.8.2.6-1",
+      "crun": "1.31-1",
+      "jq": "1.8.2-1",
+      "kernel": "7.3.8-arch1-1"
+    },
+    "preparationCutoff": "2026-12-25T14:13:18Z",
+    "preparedInventorySha256": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+    "startedAt": "2026-12-25T14:13:20Z"
+  },
+  "observations": {
+    "session": {
+      "uidMap": " 0 1100 1 1 165536 65536 ",
+      "rootless": "true",
+      "runtime": "crun systemd v2 overlay",
+      "session": "Name=scudlab Remote=yes Type=tty Class=user ",
+      "display": "",
+      "sudo": "refused",
+      "home": "/home/scudlab"
+    },
+    "containerId": "25a1be38c6b85603b156a7971d77ed172de58cd977728dc8fdcf87f938f1b235",
+    "containerName": "scud-lab-cli-51797511505-1",
+    "imageId": "6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+    "guestRelease": "ubuntu 24.04",
+    "guestPackagesBefore": 348,
+    "guestInventorySha256Before": "118f78d4f646c417aa8d25b630fe12ccab3158527f2c3b835e45dbc5f5c5dea1",
+    "guestDelta": [
+      "jq (amd64): absent -> 1.7.1-3ubuntu0.24.04.3 installed",
+      "libjq1 (amd64): absent -> 1.7.1-3ubuntu0.24.04.3 installed",
+      "libonig5 (amd64): absent -> 6.9.9-1build1 installed"
+    ],
+    "nativeInventorySha256": {
+      "beforeGuest": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+      "afterInstall": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+      "beforeCleanup": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be",
+      "afterCleanup": "3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be"
+    },
+    "resolution": {
+      "alias": {
+        "path": "/home/scudlab/.local/bin/ubuntu-jq",
+        "realPath": "/home/scudlab/.local/bin/ubuntu-jq",
+        "nativeOwner": "",
+        "wrapperFor": "scud-lab-cli-51797511505-1",
+        "version": "jq-1.7",
+        "value": "expected",
+        "rootSeen": "ubuntu 24.04"
+      },
+      "native": {
+        "path": "/usr/bin/jq",
+        "realPath": "/usr/bin/jq",
+        "nativeOwner": "jq",
+        "wrapperFor": "",
+        "version": "jq-1.8.2",
+        "value": "expected",
+        "rootSeen": "arch"
+      },
+      "decoy": {
+        "path": "/home/scudlab/scud-lab-cli-51797511505-1/decoy/ubuntu-jq",
+        "realPath": "/usr/bin/jq",
+        "nativeOwner": "jq",
+        "wrapperFor": "",
+        "version": "jq-1.8.2",
+        "value": "expected",
+        "rootSeen": "arch"
+      }
+    },
+    "sharedPaths": [
+      "/",
+      "/dev",
+      "/dev/null",
+      "/etc/hostname",
+      "/etc/hosts",
+      "/etc/resolv.conf",
+      "/home/scudlab",
+      "/run/user/1100",
+      "/sys",
+      "/tmp",
+      "/usr/bin/distrobox-export",
+      "/usr/bin/distrobox-host-exec",
+      "/usr/bin/distrobox-init"
+    ],
+    "owned": [
+      "/home/scudlab/.local/bin/ubuntu-jq",
+      "/home/scudlab/scud-lab-cli-51797511505-1",
+      "/home/scudlab/scud-lab-cli-51797511505-1/decoy",
+      "/home/scudlab/scud-lab-cli-51797511505-1/decoy/ubuntu-jq",
+      "/home/scudlab/scud-lab-cli-51797511505-1/disposable-marker",
+      "/home/scudlab/scud-lab-cli-51797511505-1/fixture.json",
+      "/home/scudlab/scud-lab-cli-51797511505-1/guest-sources.sh",
+      "command:ubuntu-jq",
+      "container:25a1be38c6b85603b156a7971d77ed172de58cd977728dc8fdcf87f938f1b235",
+      "image:sha256:6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+      "volume:2522f4df5ed782c783b62a3d5adb49093b2d40dcb65620629921c29e22ba99cb",
+      "volume:45cc590ce1d5194dd38d4e739a597c89b7963ab3992ad8b595b86d44064857a7"
+    ],
+    "installedAt": "2026-12-25T14:16:31Z"
+  },
+  "teardown": {
+    "runId": "cli-51797511505-1",
+    "targetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+    "harnessRevision": "d9dc314563159df699d9582ad1e65aa83b54ecc6",
+    "resetSha256": "69a794f25b80c9bdc8445e1ec61cf180df86d0dac5377347eeeb16720a567015",
+    "overlayId": "66305:4731623",
+    "verdict": "complete",
+    "tornDownAt": "2026-12-25T14:16:34Z"
+  }
+}
