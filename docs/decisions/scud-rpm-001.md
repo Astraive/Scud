@@ -57,7 +57,7 @@ The repositories count as they are in force, wherever DNF got its settings from.
 | Question | Choice |
 | --- | --- |
 | Does a preview download anything? | Yes, the packages, into the cache of the environment. DNF stores a transaction only with its files. The plan says how much it was. `scud remove` and `--dry-run` of an update that changes nothing get nothing. |
-| Why not the copy on `quay.io`? | It has the same images under the same digests, but deletes one as soon as the tag leads to the next, which is every day. On 2026-12-25 the approved one had been gone for a day, and no Fedora environment could be made. Fedora's own registry still had every image of the last eleven days, which was as far back as could be asked. It promises no end date either, so if it ever deletes the approved one, creating an environment fails until a newer image is approved. |
+| Why not the copy on `quay.io`? | It has the same images under the same digests, but deletes one as soon as the tag leads to the next, which is every day. On 2026-12-25 the approved one had been gone for a day, and no Fedora environment could be made. Fedora's own registry still had every one that was asked for, back to 2026-12-14. It promises no end date either, so if it ever deletes the approved one, creating an environment fails until a newer image is approved. |
 | What if a package replaces another one? | The plan has the removal with the reason `replaced-by` and the name of the new one. |
 | May an update skip a package? | Yes, if it would not fit. The plan names it. |
 | What if a removal needs others to go? | The plan is blocked and names them. |
