@@ -76,6 +76,21 @@ Every result has the review record of these tickets: `snapshot.revision`, `fetch
 | CAT-004 | A plain name explains its choice. | `jq` was `arch:extra/jq`, `selected`. Both of Ubuntu's were `native-preferred`. |
 | CAT-004 | Two environments that fit are a question. | `target-ambiguous`, and `--env work` answers it. Nothing was changed. |
 
+## A real source that gets too old
+
+Of 2026-12-25, from revision `a3271a983ddf79db6c3db8498c0c6f5bd9b18f1d`, by [freshness.py](../foreign-root/freshness.py) in [an Arch VM](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392366), a **KVM guest** with the real pacman and a real Ubuntu 24.04 root. The sources were Ubuntu's `noble` and `noble-updates` with the default `max_age_days` of 7, fetched from Ubuntu's own server a minute before. The clock is the one of the whole machine, set with `date`, and the network was closed for the whole machine by a route.
+
+| Step | Expected | Observed |
+| --- | --- | --- |
+| On the day of the refresh | A complete list can show an absence. | Both `fetched`. An unknown name: `package-not-found`. `ubuntu-updates:jq` had a plan. |
+| Without a network | A failed refresh keeps what was there, with its age. | `source-unavailable` for both, then `retained` with the same `fetchedAt`. |
+| The clock 8 days ahead | Age alone ends the trust in a list. | Both `expired` with the same `fetchedAt`, also after another failed refresh. |
+| `scud search ubuntu-updates:jq` | What there was, and that it is old | `jq` with `source-metadata-old`: "too old to say what there is now", in JSON and as text |
+| `scud search` and `scud info` for an unknown name | No proof of absence | `insufficient-evidence` |
+| `scud install ubuntu-updates:jq`, the same with the plan of before, and `scud install libjq1` | No package and no substitute | `no-eligible-candidate`, with `stale-metadata` for every candidate and no target. Contents of pacman's database and lists, `pacman -Q`, dpkg's list in the root, the containers and Scud's history were what they were. |
+| `scud install tree --dry-run` | The host's own package is no substitute but the first choice for a plain name. | `arch:extra/tree` was `selected`, and both of Ubuntu's were `stale-metadata`. |
+| The clock and the network right again, `scud sources refresh` | It works again. | Both `fetched` with a new time, `package-not-found` for the unknown name, and the plan of the first step installed `jq` in the root. |
+
 ## Not run
 
 - **Installing a package of an `rpm` source:** there is no environment for one.

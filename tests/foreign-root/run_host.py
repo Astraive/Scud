@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 from distributions import check_distributions
-from exports import check_exports
+from exports import check_exports, check_fedora_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
 from routing import check_routing
@@ -160,6 +160,7 @@ def main():
         check_routing(lab, native=False)
         check_slice(lab, native=False)
         check_exports(lab, native=False)
+        check_fedora_exports(lab, native=False)
         return
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())
