@@ -21,5 +21,6 @@
 - Added a record of who asked for a package. `scud why` shows every request and everything else that keeps a package, and `scud release` takes one request back without removing anything.
 - Added `scud export`, which makes a command or a menu entry on the host for one program of one environment. It never replaces a file, a command or a menu entry of somebody else, and never starts another program than the recorded one. `scud exports` shows what is wrong with each, and removing the package or the environment removes them.
 - `scud export` and `scud why` work for Fedora environments too, with what RPM says about the files and the requirements of each package.
+- Fedora's image comes from Fedora's own registry now, with the same digest. The copy on `quay.io` is deleted after a day, so no new Fedora environment could be made.
 
 No software releases have shipped.
