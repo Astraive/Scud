@@ -4,7 +4,7 @@ name: M0 CLI proof
     paths:
       - tests/*.py
       - tests/proof/**
-      - tests/receipts/m0-cli-rehearsals.json
+      - tests/receipts/m0-*.json
       - docs/decisions/scud-lab-001-approval.md
       - .github/workflows/m0-cli-proof.yml
   workflow_dispatch:

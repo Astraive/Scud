@@ -1,6 +1,15 @@
 # SCUD-LAB-001: approval text for the CLI run
 
-**Proposed. Nobody has approved it.** [Issue #10](https://github.com/Astraive/Scud/issues/10) needs the repository owner to approve one exact pair and to name the accountable baseline owner. This page gives the text to agree to and says what it covers. The [harness](../../tests/proof/run_proof.py) runs as a rehearsal until then.
+**Approved on 2026-12-24 for one CLI run, and used by that run on 2026-12-25.** [Issue #10](https://github.com/Astraive/Scud/issues/10) needed the repository owner to approve one exact pair and to name the accountable baseline owner. This page has the text that was agreed to and says what it covers. It covers nothing else.
+
+| Approval | Value |
+| --- | --- |
+| Comment | [8023564681](https://github.com/Astraive/Scud/issues/10#issuecomment-8023564681) on issue #10, unedited; GitHub names no app for it. Its text is the one below with `@NeerajCodz` in the last line, SHA-256 `f0ecfeb4f279e4ab9ab755fa6c70ca9c178a458ac4c29c2b2b71d6ffb9767929`. |
+| Account and time | `NeerajCodz`, an administrator of this repository, `2026-12-24T06:30:41Z` |
+| Baseline owner | `@NeerajCodz` |
+| Run | [cli-51797511505-1](https://github.com/Astraive/Scud/actions/runs/51797511505) at `d9dc314563159df699d9582ad1e65aa83b54ecc6`: the [receipt](../../tests/receipts/scud-proof-001.md) and the [record](../../tests/receipts/m0-cli-approved.json) |
+
+The approval is used up. Another approved run needs a new comment. Without one, the [harness](../../tests/proof/run_proof.py) runs as a rehearsal. An [earlier comment](https://github.com/Astraive/Scud/issues/10#issuecomment-8023493933) with nearly the same text was edited after it was posted, so it approves nothing.
 
 ## What the owner would post
 
@@ -18,12 +27,12 @@ Then start the workflow **M0 CLI proof** on `main` with that comment's ID (the n
 
 Two things the harness cannot check:
 
-- **Who wrote it.** GitHub shows which account posted the comment, and accepts any organization member. The reviewer confirms that it is the owner's.
-- **Single use.** One comment covers one run. The reviewer checks that no other run record names the same comment.
+- **Who wrote it.** GitHub shows which account posted the comment, not who typed it, and the harness accepts any organization member. The reviewer confirms that it is the owner's.
+- **Single use.** One comment covers one run. A [test](../../tests/proof/test_evidence.py) refuses a second committed record with the same comment. It cannot see a run whose record is not in the repository, so the reviewer also looks at the runs of the workflow.
 
-## A choice for the owner to confirm
+## A choice that the owner has not confirmed
 
-The target sheet said that selection does not permit setup or guest execution. The rehearsals did both, on this unapproved pair, in machines that were thrown away. They test the harness and do not count as results of #10 to #14 or of either experiment. If the owner wants no rehearsals either, remove the workflow's `pull_request` trigger.
+The target sheet said that selection does not permit setup or guest execution. The rehearsals did both, before this pair was approved, in machines that were thrown away. They test the harness and do not count as results of #10 to #14 or of either experiment. If the owner wants no rehearsals either, remove the workflow's `pull_request` trigger. The approval says nothing about this, so the trigger is still there.
 
 ## What the target ID covers
 
