@@ -15,7 +15,7 @@ use crate::{
     DnfBackend, Staged,
     repair::{self, Repair},
     root::{Progress, Root, installed, malformed, unknown},
-    solve::{NO_SPACE, Solution, Wanted, nevra},
+    solve::{KEPT, NO_SPACE, Solution, Wanted, nevra},
 };
 
 type Result<T> = std::result::Result<T, BackendFailure>;
@@ -416,7 +416,9 @@ impl DnfBackend<'_> {
             .roots
             .change(target, plan, progress, installed, has_ended, run)?;
         let (root, done) = (Root(changed.root), changed.done);
-        root.script(r#"rm -rf "$1""#, &[&self.directory], progress)?;
+        let mut over = vec![self.directory.as_str()];
+        over.extend((done.code == 0).then_some(KEPT));
+        root.script(r#"rm -rf "$@""#, &over, progress)?;
         let printed = format!("{}\n{}", done.stdout, done.stderr);
         // DNF adds an entry to its history right before it starts RPM, so without one no script
         // has run.

@@ -17,6 +17,23 @@ use crate::root::{Progress, Root, malformed, unknown};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
+/// Where the package files of the last plan stay until they are installed. DNF puts the files of a
+/// stored transaction only beside it, not into its own cache, and would download them anew for
+/// each step. It takes a file that is there already if the digest is the one in the list.
+pub const KEPT: &str = "/var/cache/scud/packages";
+
+/// Makes room for a transaction, with the files that are there already.
+const BEGIN: &str = r#"rm -rf "$1" && mkdir -p "$1/packages" "$2" || exit
+for file in "$2"/*.rpm; do test ! -e "$file" || ln "$file" "$1/packages" || exit; done"#;
+
+/// Takes away the files that this transaction does not have, and keeps the others for the next one.
+const KEEP: &str = r#"cd "$1/packages" || exit
+has_any=
+for file in *.rpm; do
+    if grep -qF "/$file\"" ../transaction.json; then has_any=yes; else rm -f "$file"; fi
+done
+test -z "$has_any" || { rm -rf "$2" && mkdir -p "$2" && ln *.rpm "$2"; }"#;
+
 /// Prints the stored transaction, and for each of its files the digest, the size, the name, what
 /// package it is and which others it replaces.
 const STORED: &str = r#"cd "$1" && cat transaction.json || exit
@@ -94,11 +111,7 @@ impl Root<'_> {
         wanted: Wanted,
         progress: Progress,
     ) -> Result<Solution> {
-        self.script(
-            r#"rm -rf "$1" && mkdir -p "${1%/*}""#,
-            &[directory],
-            progress,
-        )?;
+        self.script(BEGIN, &[directory, KEPT], progress)?;
         let store = format!("--store={directory}");
         let words: Vec<_> = request.iter().copied().chain([store.as_str()]).collect();
         let done = self.dnf(&words, progress)?;
@@ -132,6 +145,7 @@ impl Root<'_> {
                 ..Solution::default()
             });
         }
+        self.script(KEEP, &[directory, KEPT], progress)?;
         let text = self.script(STORED, &[directory, FILE], progress)?;
         Ok(Solution {
             skipped,

@@ -7,8 +7,8 @@
 | What fails | Answer | What is left |
 | --- | --- | --- |
 | The network, while package lists are fetched | `backend-unavailable` | The complete old lists |
-| The network, while packages are downloaded | `backend-unavailable` with the names of the missing files. It does not become an operation. | Every package as before, and an environment that is still `ready` |
-| The network, after the download | Nothing: the change needs it no more. | |
+| The network, while packages are downloaded | `backend-unavailable` with the names of the missing files, and in Fedora with what DNF says. It does not become an operation. | Every package as before, and an environment that is still `ready` |
+| The network, after the download | Nothing: the change needs it no more. In Fedora the preview has downloaded the packages already. | |
 | No room for the packages, before the package manager begins | `no-space-left` | Every package as before |
 | No room for the packages, in the middle | `needs-repair` with the package manager's own message | What the receipt lists |
 | No room for Scud's record, before the change | `journal-unusable`. The package manager is not started. | Every package as before |
