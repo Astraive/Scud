@@ -220,6 +220,10 @@ impl Backend for DnfBackend<'_> {
         self.logged_ending(&root, operation_id, &mut quiet)
     }
 
+    fn leave(&self) {
+        self.roots.leave();
+    }
+
     fn settle(&self, progress: Progress) -> Result<()> {
         self.roots
             .settle(progress, root::installed, change::has_ended)

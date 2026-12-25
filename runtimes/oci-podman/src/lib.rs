@@ -360,7 +360,10 @@ impl Runtime for Podman {
     }
 
     fn execute(&self, name: &str, program: &Program) -> Result<Finished> {
-        self.podman(exec_arguments(name, program, &[]))?.finished()
+        // An interruption of Scud from the terminal must not reach a package manager's connection
+        // in the middle of a change. The program in the container goes on in any case.
+        self.podman_apart(exec_arguments(name, program, &[]))?
+            .finished()
     }
 
     fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child> {

@@ -8,15 +8,16 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, ErrorKind},
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
-    EnvironmentRecord, Evidence, InstallReason, InstalledPackage, Lookup, Owner, PackageCandidate,
-    PackageChange, PackageDetail, PackageIndex, PackageName, PackageRequest, Plan, Proposal,
-    RawRecord, Relation, RepositoryName, SourceId, Target,
+    EnvironmentRecord, Evidence, Examination, InstallReason, InstalledPackage, Lookup, NativeLock,
+    Owner, PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageName,
+    PackageRequest, Plan, Proposal, RawRecord, Relation, RepositoryName, SourceId, Target,
 };
 
 mod change;
@@ -329,6 +330,31 @@ fn installed_state(database: &Path) -> Result<(SystemTime, usize), BackendFailur
     read().map_err(|error: std::io::Error| read_failure(error.kind()))
 }
 
+/// The processes of a program that this user can see.
+fn processes(name: &str) -> io::Result<Vec<u32>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(id) = entry.file_name().to_str().and_then(|id| id.parse().ok()) else {
+            continue;
+        };
+        // One that has ended in the meantime has no name any more.
+        let own = fs::read_to_string(entry.path().join("comm"));
+        if own.is_ok_and(|own| own.trim_end() == name) {
+            found.push(id);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+/// When the machine was started.
+fn started_at() -> Option<SystemTime> {
+    let text = fs::read_to_string("/proc/stat").ok()?;
+    let seconds = text.lines().find_map(|line| line.strip_prefix("btime "))?;
+    Some(UNIX_EPOCH + Duration::from_secs(seconds.trim().parse().ok()?))
+}
+
 impl Backend for PacmanBackend {
     fn id(&self) -> &BackendId {
         &self.id
@@ -478,6 +504,32 @@ impl Backend for PacmanBackend {
 
     fn ending(&self, _target: &Target, operation_id: &str) -> Result<Ending, BackendFailure> {
         self.logged_ending(operation_id)
+    }
+
+    fn examine(&self, _target: &Target) -> Result<Examination, BackendFailure> {
+        let mut quiet = |_: &str| {};
+        let mut places = Vec::new();
+        for directory in ["RootDir", "DBPath", "CacheDir"] {
+            let answer = self.programs.configuration(&[directory], &mut quiet)?;
+            // pacman keeps new packages in the first cache.
+            places.extend(answer.lines().next().map(PathBuf::from));
+        }
+        let path = self.database(&mut quiet)?.join("db.lck");
+        let locked_at = match fs::metadata(&path).and_then(|lock| lock.modified()) {
+            Ok(time) => time,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let lock = None;
+                return Ok(Examination { lock, places });
+            }
+            Err(error) => return Err(read_failure(error.kind())),
+        };
+        let lock = NativeLock {
+            path,
+            processes: processes("pacman").map_err(|error| read_failure(error.kind()))?,
+            predates_boot: started_at().is_some_and(|start| locked_at < start),
+        };
+        let lock = Some(lock);
+        Ok(Examination { lock, places })
     }
 
     fn apply(

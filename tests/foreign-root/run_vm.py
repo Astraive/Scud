@@ -1,9 +1,10 @@
 """Check Scud's environments in a disposable Arch VM:
 
-    python3 tests/foreign-root/run_vm.py roots|routes --work-dir DIR --scud FILE --podman-tests FILE
+    python3 tests/foreign-root/run_vm.py roots|routes|every-root --work-dir DIR --scud FILE --podman-tests FILE
 
 `roots` is about environments and the packages in them. `routes` is about packages that the host and an environment
 have, from the choice of a source to the command on the host. Each is about half of the work, for a machine of its own.
+`every-root` is about the commands that go through the host and all environments.
 
 The guest is the pinned host image of tests/proof/target.json with the Podman of the pinned package snapshot. Every
 result is about that virtual machine. Needs QEMU with KVM, cloud-localds and ssh.
@@ -16,6 +17,7 @@ import subprocess
 import sys
 
 from distributions import check_distributions
+from every_root import check_with_host
 from exports import check_exports, check_fedora_exports
 from freshness import check_freshness
 from lifecycle import Failed, Lab, check, expect, heading
@@ -60,7 +62,7 @@ def routes(lab):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("part", choices=("roots", "routes"))
+    parser.add_argument("part", choices=("roots", "routes", "every-root"))
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--scud", type=Path, required=True)
     parser.add_argument("--podman-tests", type=Path, required=True)
@@ -99,6 +101,8 @@ def main():
         lab = Lab(run("scudlab"), run("laboperator"))
         if args.part == "routes":
             routes(lab)
+        elif args.part == "every-root":
+            check_with_host(lab)
         else:
             roots(lab)
         machine.shut_down()

@@ -1,15 +1,15 @@
 //! Text for people. Programs read the JSON envelope instead.
 
-use std::fmt::Display;
+use std::{collections::BTreeMap, fmt::Display};
 
 use scud_core::{
     Action, ActionCause, CatalogDetail, ChangeCause, Decision, Diagnostic, EffectiveSettings,
     Envelope, Freshness, InstalledPackage, Inventory, Owner, PackageCandidate, PackageIndex,
-    Payload, Placement, Plan, Proposal, Receipt, Removal, Requester, Routing, Scope, Setting,
-    Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
+    Payload, Placement, Plan, Proposal, Receipt, Removal, Requester, RootResults, Routing, Scope,
+    Setting, Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
 };
 
-use crate::{exports, intents, placement};
+use crate::{doctor, exports, inspect, intents, placement};
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
 /// from a backend can neither drive the terminal nor reorder a line.
@@ -35,10 +35,15 @@ pub fn diagnostic(diagnostic: &Diagnostic) -> String {
 
 /// Only descriptions are cut to `width`. An identity is always written in full.
 pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
+    let lines = lines(envelope, width);
+    lines.iter().map(|line| plain(line) + "\n").collect()
+}
+
+fn lines(envelope: &Envelope, width: Option<usize>) -> Vec<String> {
     let place = envelope.target.as_ref().map_or_else(String::new, |target| {
         format!(" in {}", target.environment_id)
     });
-    let lines = match &envelope.payload {
+    match &envelope.payload {
         Some(Payload::Search {
             candidates,
             total,
@@ -199,9 +204,66 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
         Some(Payload::History { operations }) => {
             operations.iter().flat_map(receipt_lines).collect()
         }
+        Some(Payload::Roots(results)) => roots_lines(results, width),
+        Some(Payload::Diagnosis(diagnosis)) => doctor::lines(diagnosis),
+        Some(Payload::Inspection(inspection)) => inspect::lines(inspection),
         None => Vec::new(),
-    };
-    lines.iter().map(|line| plain(line) + "\n").collect()
+    }
+}
+
+/// Every root with its own result, and how many there are of each kind.
+fn roots_lines(results: &RootResults, width: Option<usize>) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut ends = BTreeMap::<&str, usize>::new();
+    let mut next = Vec::new();
+    for root in &results.roots {
+        let end = match (&root.payload, root.status) {
+            (Some(Payload::Plan { .. }), Status::Success) => "only planned",
+            (_, Status::Success) => "updated",
+            (Some(Payload::Receipt { receipt, .. }), Status::Unchanged)
+                if receipt.approval.is_some() =>
+            {
+                "updated before"
+            }
+            (_, Status::Unchanged) => "nothing to do",
+            _ => "not as asked",
+        };
+        *ends.entry(end).or_default() += 1;
+        let name = root.target.as_ref().map(|target| &target.name);
+        all.push(format!(
+            "== {}: {end}",
+            name.map_or("Unknown", String::as_str)
+        ));
+        all.extend(lines(root, width));
+        all.extend(root.diagnostics.iter().map(diagnostic));
+        if let Some(Payload::Plan { plan, .. }) = &root.payload
+            && plan.is_applicable()
+            && (!plan.proposal.requires_root || results.owner_uid == 0)
+        {
+            next.push(format!(" --plan {}", plan.id));
+        }
+    }
+    let ends: Vec<_> = ends
+        .iter()
+        .map(|(end, count)| format!("{count} {end}"))
+        .collect();
+    all.push(format!(
+        "Of {} roots: {}.",
+        results.roots.len(),
+        ends.join(", ")
+    ));
+    all.push(format!(
+        "They are the environments of user {} and the host. Environments of other users are not \
+         among them.",
+        results.owner_uid
+    ));
+    if !next.is_empty() {
+        all.push(format!(
+            "To apply exactly these plans: scud update --all{}",
+            next.concat()
+        ));
+    }
+    all
 }
 
 /// `arch:extra/jq 1.8.1-1 x86_64`. The first word is also what `scud info` takes.
@@ -510,6 +572,7 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         requires_root,
         synchronizes,
         remarks,
+        indexes,
         ..
     } = &plan.proposal;
     let mut lines = vec![format!(
@@ -598,6 +661,9 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
             };
             lines.push(format!("{label}: {names}"));
         }
+    }
+    if !indexes.is_empty() {
+        lines.push(format!("Package lists: {}", list_ages(indexes)));
     }
     lines.extend(
         remarks

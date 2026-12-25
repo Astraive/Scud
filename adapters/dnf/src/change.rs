@@ -146,6 +146,10 @@ impl DnfBackend<'_> {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: indexes
+                .iter()
+                .map(|index| index.described(&root.record.distribution))
+                .collect(),
         };
         if !root.state.is_usable() {
             proposal.blockers.push(blocker(

@@ -237,6 +237,10 @@ impl Backend for AptBackend<'_> {
         self.logged_ending(&root, operation_id, &mut quiet)
     }
 
+    fn leave(&self) {
+        self.roots.leave();
+    }
+
     fn settle(&self, progress: Progress) -> Result<()> {
         self.roots
             .settle(progress, root::installed, root::has_ended)

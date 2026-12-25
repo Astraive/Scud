@@ -14,7 +14,7 @@ use std::{
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, Backend, BackendFailure, BackendId, Blocker,
-    BlockerCode, Capability, Completion, Digest, Effect, EntryPoints, EnvironmentRecord,
+    BlockerCode, Capability, Completion, Digest, Effect, Ending, EntryPoints, EnvironmentRecord,
     EnvironmentState, Evidence, Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup,
     PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
     SignatureVerdict, Target, Userland, UserlandRepository,
@@ -138,7 +138,9 @@ impl Backend for World {
     }
 
     fn environments(&self) -> Result<Vec<EnvironmentRecord>> {
-        let views = self.registry.read().unwrap().views().into_iter();
+        let snapshot = self.registry.read();
+        let views = snapshot.map_err(|_| BackendFailure::Unavailable)?.views();
+        let views = views.into_iter();
         let usable = views.filter(|view| view.environment.current.is_some() && view.name.is_some());
         Ok(usable
             .map(|view| {
@@ -175,6 +177,7 @@ impl Backend for World {
             Capability::Apply,
             Capability::EntryPoints,
             Capability::Refresh,
+            Capability::Reconcile,
         ]);
         if !self.is_silent.load(Relaxed) {
             all.insert(Capability::Dependents);
@@ -305,6 +308,7 @@ impl Backend for World {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: Vec::new(),
         };
         let mut add = |name: &str, cause: ActionCause| {
             let before = has(name).map(|package| package.version_raw.clone());
@@ -382,6 +386,10 @@ impl Backend for World {
                 signature: SignatureVerdict::TrustedRelease,
             })
             .collect())
+    }
+
+    fn ending(&self, _: &Target, _: &str) -> Result<Ending> {
+        Ok(Ending::Missing)
     }
 
     fn apply(
