@@ -43,7 +43,7 @@ Scud writes an entry of its own instead of copying the package's one.
 
 - It takes over the name, with the environment behind it, the comment, categories, keywords and file types. Actions, D-Bus activation and conditions are left out.
 - `Exec` is taken apart by the rules of the specification and put together again. One code for files or addresses is passed on. Anything that Scud does not know refuses the whole entry, and nothing in it is ever run to find out.
-- **Only entries with `Terminal=true` are accepted.** An environment has no access to the screen, so any other program could not show its window.
+- **Only entries with `Terminal=true` are accepted.** An environment has no access to the screen, so any other program could not show its window. The terminal is a program of the host, which the desktop chooses. A [test](../../tests/export-session/run_export.py) opens such an entry in a graphical session of a virtual machine and looks at the screen.
 - The icon has to be a square PNG of up to 1 MiB. It is copied under a name made from its content, so two entries can share it. Otherwise the entry has `application-x-executable`, which icon themes bring themselves.
 - The ID of an entry in one of the system's directories (`XDG_DATA_DIRS`) is refused, also with `--override`, and so is its form with subdirectories. The new entry would take that program out of the menu, and open all files that it opens now.
 - A new entry changes no default. That is a decision of its own, in the user's `mimeapps.list`. The line of before is kept and comes back when the export goes, unless the user has changed it since. If that line names another export that is gone by then, the line which that one had replaced comes back instead.
@@ -52,6 +52,7 @@ Scud writes an entry of its own instead of copying the package's one.
 
 - **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. A program starts in the directory of its caller if that is in a shared one, and in `/home` otherwise. Its arguments stay as they are, so a file has to be named relative to that directory: an editor that is opened with a complete path of the host finds nothing under it.
 - **Programs with windows cannot be exported.**
+- If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
 - Only environments have exports. A package of the host needs none.
 - The record is per user. There are no exports for all users of a machine.
 - `scud launch` asks dpkg or RPM before each start, which costs a fraction of a second beside the start of an idle root.
