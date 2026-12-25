@@ -10,6 +10,8 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
 - [Change decision](decisions/scud-nat-005.md): how Scud plans and applies a change with pacman
 - [History decision](decisions/scud-txn-001.md): what is recorded about an operation, and what a repeated request does
+- [Every root](decisions/scud-txn-006.md): why `scud update --all` is no common transaction, and when it is a success
+- [Diagnosis and reports](decisions/scud-txn-007.md): what `scud doctor` finds, and what `scud inspect` leaves out
 - [Update decision](decisions/scud-nat-008.md): how Scud updates the whole system, and why never a part of it
 - [Catalog decision](decisions/scud-cat-001.md): how Scud trusts and reads the package lists of other distributions
 - [Inventory record decision](decisions/scud-nat-004.md)
