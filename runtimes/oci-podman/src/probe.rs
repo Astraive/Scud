@@ -114,9 +114,8 @@ impl Podman {
             ));
         }
         report.mapping = Some(mapping);
-        let info: Info = self
-            .podman(["info", "--format", "json"])
-            .and_then(|reply| json(&reply.success()?))
+        let info = self
+            .info()
             .map_err(|error| problem("runtime-unusable", error.to_string()))?;
         let runtime = &info.host.oci_runtime;
         report.oci_runtime = Some(first_line(&runtime.name, &runtime.version));
@@ -141,6 +140,15 @@ impl Podman {
             .extend(storage::problems(&info.store, &storage));
         report.storage = Some(storage);
         Ok(())
+    }
+
+    fn info(&self) -> Result<Info> {
+        json(&self.podman(["info", "--format", "json"])?.success()?)
+    }
+
+    /// Where Podman keeps its images and containers.
+    pub(crate) fn store(&self) -> Result<storage::Store> {
+        Ok(self.info()?.store)
     }
 
     fn version(&self) -> Result<String> {

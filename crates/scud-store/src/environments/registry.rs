@@ -7,14 +7,15 @@ use std::{
 
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
-    BackendId, BaseImage, Environment, EnvironmentError, EnvironmentId, EnvironmentName,
-    EnvironmentState, Generation, GuestIdentity, InstalledPackage, Owner, Repository, RequestId,
-    RootGeneration, Share, SourceId, TargetIdentity, Timestamp, Transition,
+    BackendId, BaseImage, Checkpoint, CheckpointId, CheckpointRequester, Environment,
+    EnvironmentError, EnvironmentId, EnvironmentName, EnvironmentState, Generation, GuestIdentity,
+    InstalledPackage, Owner, Repository, RequestId, RootGeneration, Share, SourceId,
+    StoredCheckpoint, TargetIdentity, Timestamp, Transition,
 };
 use serde::Deserialize;
 
 use super::{Snapshot, snapshot::FORMAT};
-use crate::store::replace;
+use crate::store::{backup_path, replace};
 
 const ID_PREFIX: &str = "env-";
 
@@ -34,6 +35,7 @@ pub struct NewRoot {
     pub release: String,
     pub arch: String,
     pub image: BaseImage,
+    pub restored_from: Option<CheckpointId>,
     pub repositories: Vec<Repository>,
     pub backend: BackendId,
     pub backend_version: String,
@@ -133,9 +135,9 @@ impl EnvironmentRegistry {
         };
         let version: Version =
             serde_json::from_slice(&contents).map_err(|error| unusable(error.to_string()))?;
-        if version.format != FORMAT {
+        if version.format == 0 || version.format > FORMAT {
             return Err(unusable(format!(
-                "it has format {}; this Scud knows format {FORMAT}",
+                "it has format {}; this Scud knows up to {FORMAT}",
                 version.format
             )));
         }
@@ -199,6 +201,7 @@ impl EnvironmentRegistry {
                         current: None,
                         data_volumes: vec![format!("scud-{digits}-home")],
                         generations: Vec::new(),
+                        checkpoints: Vec::new(),
                     });
                     Generation(1)
                 }
@@ -224,6 +227,7 @@ impl EnvironmentRegistry {
                 release: root.release.clone(),
                 arch: root.arch.clone(),
                 image: root.image.clone(),
+                restored_from: root.restored_from.clone(),
                 repositories: root.repositories.clone(),
                 backend: root.backend.clone(),
                 backend_version: root.backend_version.clone(),
@@ -393,11 +397,81 @@ impl EnvironmentRegistry {
         })
     }
 
+    /// Records a checkpoint of the claimed root before anything of it exists, so that an
+    /// interrupted one can be found and removed.
+    pub fn begin_checkpoint(
+        &self,
+        lock: &RootLock,
+        requested_by: CheckpointRequester,
+        taken_at: Timestamp,
+        mut inventory: Vec<InstalledPackage>,
+    ) -> Result<(Checkpoint, Transition), EnvironmentError> {
+        inventory.sort();
+        let id = format!("cp-{}", random_digits()?);
+        let checkpoint = Checkpoint {
+            image: format!("localhost/scud-checkpoint:{id}"),
+            id: id.parse().expect("an ID of allowed characters"),
+            generation: lock.generation,
+            taken_at,
+            requested_by,
+            inventory,
+            stored: None,
+        };
+        let transition = self.change(lock, |environment, _| {
+            environment.checkpoints.push(checkpoint.clone());
+            Ok(())
+        })?;
+        Ok((checkpoint, transition))
+    }
+
+    /// Records that a checkpoint is complete and on the disk. From now on somebody can go back to
+    /// it.
+    pub fn finish_checkpoint(
+        &self,
+        lock: &RootLock,
+        id: &CheckpointId,
+        stored: StoredCheckpoint,
+    ) -> Result<Transition, EnvironmentError> {
+        self.change(lock, |environment, _| {
+            let mut checkpoints = environment.checkpoints.iter_mut();
+            let own = checkpoints.find(|one| one.id == *id);
+            own.ok_or_else(|| EnvironmentError::CheckpointGone(id.clone()))?
+                .stored = Some(stored);
+            Ok(())
+        })
+    }
+
+    /// Forgets a checkpoint after everything of it was removed.
+    pub fn drop_checkpoint(
+        &self,
+        lock: &RootLock,
+        id: &CheckpointId,
+    ) -> Result<Transition, EnvironmentError> {
+        self.change(lock, |environment, _| {
+            environment.checkpoints.retain(|one| one.id != *id);
+            Ok(())
+        })
+    }
+
+    /// Checkpoints that some process was making when it ended. Whoever gets them has to remove
+    /// them.
+    pub fn unfinished_checkpoints(&self) -> Result<Vec<(RootLock, Checkpoint)>, EnvironmentError> {
+        self.abandoned(|environment| {
+            let unfinished = environment.checkpoints.iter();
+            unfinished
+                .filter(|one| one.stored.is_none())
+                .map(|one| (one.generation, one.clone()))
+                .collect()
+        })
+    }
+
     /// Records that every root is gone and frees the name. The record and the persistent data
     /// that it names stay.
     pub fn finish_removal(&self, lock: &RootLock) -> Result<Transition, EnvironmentError> {
         self.write(|registry| {
-            for root in &mut entry(registry, &lock.environment)?.generations {
+            let environment = entry(registry, &lock.environment)?;
+            environment.checkpoints.clear();
+            for root in &mut environment.generations {
                 if root.state != EnvironmentState::Failed {
                     root.state = after(root.state, EnvironmentState::Removed)?;
                 }
@@ -442,39 +516,51 @@ impl EnvironmentRegistry {
     /// Roots that some process was building or changing when it ended. Whoever gets them has to
     /// settle them.
     pub fn interrupted(&self) -> Result<Vec<(RootLock, EnvironmentState)>, EnvironmentError> {
-        let busy = |snapshot: &Snapshot| -> Vec<_> {
-            let roots = snapshot.environments.iter().flat_map(|environment| {
-                let id = &environment.environment_id;
-                environment
-                    .generations
-                    .iter()
-                    .map(move |root| (id.clone(), root.generation, root.state))
-            });
+        self.abandoned(|environment| {
+            let roots = environment.generations.iter();
             roots
-                .filter(|(_, _, state)| {
+                .filter(|root| {
                     matches!(
-                        state,
+                        root.state,
                         EnvironmentState::Provisioning | EnvironmentState::Updating
                     )
+                })
+                .map(|root| (root.generation, root.state))
+                .collect()
+        })
+    }
+
+    /// What `find` finds in environments that no process works on, with the right to do so.
+    fn abandoned<T: PartialEq>(
+        &self,
+        find: impl Fn(&Environment) -> Vec<(Generation, T)>,
+    ) -> Result<Vec<(RootLock, T)>, EnvironmentError> {
+        let all = |snapshot: Snapshot| -> Vec<_> {
+            let environments = snapshot.environments.iter();
+            environments
+                .flat_map(|one| {
+                    let found = find(one).into_iter();
+                    found.map(|(generation, found)| (one.environment_id.clone(), generation, found))
                 })
                 .collect()
         };
         let mut found = Vec::new();
-        for (environment, generation, state) in busy(&self.read()?) {
-            let file = self.lock_file(&environment)?;
+        for abandoned in all(self.read()?) {
+            let file = self.lock_file(&abandoned.0)?;
             match file.try_lock() {
                 Ok(()) => {}
                 // Its process is alive.
                 Err(TryLockError::WouldBlock) => continue,
                 Err(TryLockError::Error(error)) => return Err(self.unusable(&error)),
             }
-            if busy(&self.read()?).contains(&(environment.clone(), generation, state)) {
+            if all(self.read()?).contains(&abandoned) {
+                let (environment, generation, what) = abandoned;
                 let lock = RootLock {
                     environment,
                     generation,
                     _file: file,
                 };
-                found.push((lock, state));
+                found.push((lock, what));
             }
         }
         Ok(found)
@@ -514,12 +600,20 @@ impl EnvironmentRegistry {
         let Some((id, generation)) = change(&mut after)? else {
             return Ok(None);
         };
+        let path = self.path();
+        if before.format != FORMAT {
+            // Copying this back undoes the upgrade.
+            fs::read(&path)
+                .and_then(|old| replace(&backup_path(&path, before.format), &old))
+                .map_err(|error| self.unusable(&error))?;
+            after.format = FORMAT;
+        }
         after.revision += 1;
         after.written_by.clone_from(&self.written_by);
         after.check()?;
         let contents = serde_json::to_vec(&after)
             .map_err(|error| EnvironmentError::Record(error.to_string()))?;
-        replace(&self.path(), &contents).map_err(|error| self.unusable(&error))?;
+        replace(&path, &contents).map_err(|error| self.unusable(&error))?;
         let old = before.environment(&id).ok();
         let new = after.environment(&id)?;
         Ok(Some(Transition {
@@ -587,7 +681,8 @@ fn previous(
         }
     };
     let same_root = (&root.distribution, &root.release, &root.arch)
-        == (&new.distribution, &new.release, &new.arch);
+        == (&new.distribution, &new.release, &new.arch)
+        && root.restored_from == new.restored_from;
     if same_place && same_root {
         Ok(Some(Allocation::Existing(id.clone(), root.generation)))
     } else {

@@ -36,6 +36,7 @@ mod exports;
 mod human;
 mod intents;
 mod placement;
+mod rollback;
 mod sources;
 
 pub use environments::Foreign;
@@ -133,9 +134,15 @@ enum Command {
     /// Show what updating every package would do, and do it once you agree. It uses the package
     /// lists that `scud sources refresh` fetched.
     Update {
+        /// Do not take a checkpoint of the environment first. There is no way back then.
+        #[arg(long)]
+        no_checkpoint: bool,
         #[command(flatten)]
         options: ChangeOptions,
     },
+    /// Show what going back to the time before an operation in an environment would mean, and do
+    /// it with `--yes`. `/home` stays as it is, and so does the old root.
+    Rollback(rollback::RollbackArguments),
     /// Look after the sources of packages.
     Sources {
         #[command(subcommand)]
@@ -626,12 +633,16 @@ fn execute(
                 requester: Some(&requester),
                 asked: &change::asked(Some(&selector), &settings),
                 chosen: None,
+                no_checkpoint: false,
             };
             let router = Router::new(context.backends, &settings);
             let json = arguments.json;
             change::answer_or_run(&request, options, json, &router, context, progress)
         }
-        Command::Update { options } => {
+        Command::Update {
+            no_checkpoint,
+            options,
+        } => {
             let settings = settings(Operation::Update)?;
             let request = change::Request {
                 change: ChangeRequest::Update,
@@ -639,10 +650,15 @@ fn execute(
                 requester: None,
                 asked: &change::asked(None, &settings),
                 chosen: None,
+                no_checkpoint: *no_checkpoint,
             };
             let router = Router::new(context.backends, &settings);
             let json = arguments.json;
             change::answer_or_run(&request, options, json, &router, context, progress)
+        }
+        Command::Rollback(asked) => {
+            let settings = settings(Operation::Rollback)?;
+            rollback::run(asked, &settings, arguments, context, progress)
         }
         Command::Sources { command } => {
             let settings = settings(command.operation())?;

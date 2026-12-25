@@ -16,6 +16,7 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud sources approve <id>` | What trusting a configured source means. It is trusted once you agree. |
 | `scud sources disable <id>`, `enable <id>` | Takes no new packages from a source, or takes them again. Installed packages stay. |
 | `scud update` | What updating every package would do. It is done once you agree. |
+| `scud rollback <operation>` | What [going back](#checkpoints-and-the-way-back) to the time before an update of an environment would mean. With `--yes` it is done. |
 | `scud history [<operation>]` | The recorded operations. |
 | `scud reconcile` | Finds out how interrupted operations ended. It changes no package. |
 | `scud exec <environment> -- <program>` | Runs a [program in an environment](#programs-in-an-environment). |
@@ -117,6 +118,8 @@ The metadata, approvals and a record of every attempt are in `$XDG_DATA_HOME/scu
 | With `--dry-run` or `--json` | Only the plan and its ID. |
 | Otherwise, without a terminal or without root | The plan and its ID, and a failure: `not-approved` or `permission-denied`. A script does not go on as if the change was made. |
 
+Beside the plan is the **way back**. For the host there is none: Scud takes no checkpoint of it, and its recovery belongs to the system itself or to its administrator. The preview and the receipt say so. For an environment, see [checkpoints](#checkpoints-and-the-way-back).
+
 There is no option that accepts whatever plan comes up. `--wait <seconds>` says how long to wait for another package manager, 10 by default. The time to read the plan does not count. Scud never removes pacman's lock file.
 
 With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. It does not matter what Scud would choose by now: the record has the command as it was typed, and the answer is the one of the first time, also when that needs repair or when nobody knows how it ended. The ID counts for exactly this command, and only as long as the environment has the same root. Naming another environment with `--env` asks for another operation there.
@@ -174,16 +177,17 @@ An environment is a root of another distribution in a container of the user. Scu
 | `scud env inspect <environment>` | One environment with all its generations. |
 | `scud env enter <environment>` | A shell in the environment. It needs a terminal. |
 | `scud env rebuild <environment>` | A new root from the approved image as the next generation. `/home` stays, and so does the old root until the environment is removed. The new root shares the same directories. With `--private` it shares none. |
+| `scud env checkpoint <environment>` | Keeps the root as it is now, to [go back to it](#checkpoints-and-the-way-back) later. `--remove <id>` removes one. |
 | `scud env rename <environment> <name>` | Another name. The ID stays. |
 | `scud env remove <environment>` | What a removal would take away. With `--yes` it is removed. A root that somebody uses, that runs or that is paused is not. |
 
 - An environment is named by its name or its ID, not with `--env`. `--scope` chooses between a name in user scope and the same one in system scope. Scud changes user scope only.
-- `--generation <number>` makes `rebuild`, `rename` and `remove` go on only if that is still the current generation.
+- `--generation <number>` makes `rebuild`, `checkpoint`, `rename` and `remove` go on only if that is still the current generation.
 - `--request <id>` makes `create` and `rebuild` safe to repeat: the same ID never builds a second root. A repeated request ends with `unchanged`.
 - What Scud recorded and what the runtime says right now are two things. The state `ready` is recorded; `stopped`, `running`, `paused`, `missing` and `unknown` are what Podman says about the root. Looking never starts one.
 - `/home` is a Podman volume that Scud never removes together with a root. `scud env list` keeps showing it after a removal; `podman volume rm` deletes it.
 - A command that was killed leaves an environment that is `provisioning` and cannot be used. The next `create`, `rebuild` or `remove` cleans it up.
-- The record is `$XDG_DATA_HOME/scud/environments/registry.json` (`~/.local/share` by default).
+- The record is `$XDG_DATA_HOME/scud/environments/registry.json` (`~/.local/share` by default). One in the older format 1 is upgraded when it is next written, and stays beside it as `registry.json.format-1`. An older Scud refuses the new format, because it would lose the checkpoints in it.
 
 ### What an environment can reach
 
@@ -224,6 +228,25 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 - A removal keeps configuration files and dependencies, and says which.
 - `scud update` never removes a package. It says what it leaves alone.
 - After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete and, in Fedora, DNF's last transaction has ended. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a` (in Fedora repeat the change with `dnf5`, after `dnf5 remove --duplicates` if packages are there twice), or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
+
+### Checkpoints and the way back
+
+Before `scud update` changes an environment, Scud keeps its root as a **checkpoint**. `scud rollback` goes back to it. [How this works](../decisions/scud-txn-003.md) has its own page.
+
+```sh
+scud rollback 20261225T120000Z-1        # what it would mean
+scud rollback 20261225T120000Z-1 --yes  # do it
+```
+
+- **What is in it.** The whole root with its packages and settings, also what is in `/root`. `/home` and shared directories are not in it. The preview of the update says so, and how much room it takes.
+- **No program may run.** The checkpoint ends the root for a moment. If a program runs in it, there is too little room, or Scud could not use the root again as it is, nothing is updated, with `checkpoint-failed`. `scud update --no-checkpoint` goes on without a way back, and the receipt says that.
+- **How many.** Of those before updates, the newest stays. One from `scud env checkpoint` stays until you remove it or the environment. One that a root was made from cannot be removed as long as there is that root. `scud env list` shows the room that all of them take.
+- **Before other changes** Scud takes none by itself. Take one with `scud env checkpoint <environment>`, and go back to it with `scud rollback <its ID>`.
+- **Going back** makes a new root from the checkpoint, as the next generation, and looks at it before it takes the place of the old one. If something is wrong, the current root stays. This also works when the environment needs repair or Podman has lost its root. An operation that nobody has looked at yet needs `scud reconcile` first.
+- **What does not go back.** `/home` and shared directories stay exactly as they are, also a database there that a newer program has converted. Files elsewhere in the root that are newer than the checkpoint are only in the old root, which stays until the environment is removed. The preview names it, every package that would differ, and every later operation whose effect would be lost.
+- **Exports and requests** are compared with the new root. An export whose program is gone starts nothing, and nothing is installed by itself.
+- `--generation` and `--request` work as with `scud env rebuild`.
+- **It is no backup.** It is on the same disk and in the same Podman. `podman image prune --all` deletes checkpoints that no root was made from.
 
 ### Who asked for a package
 
@@ -312,6 +335,14 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `target-of-another-owner` | The environment belongs to another user or runtime. |
 | `stale-generation` | Another generation is the current one now. |
 | `environment-not-ready` | The state of the environment does not allow this. |
+| `checkpoint-failed` | The environment could not be kept before its update, so nothing was changed. The message has the reason. |
+| `checkpoint-refused` | The same for `scud env checkpoint`. |
+| `no-checkpoint` | Nothing was kept before this operation. The message has the reason and what is possible instead. |
+| `rollback-of-host` | The operation changed the host, which Scud cannot take back. |
+| `checkpoint-gone` | There was a checkpoint, and it was removed or a newer one took its place. |
+| `checkpoint-unfinished` | The command that took it was interrupted. Any later command removes it. |
+| `checkpoint-missing` | The record has the checkpoint, but Podman does not. |
+| `checkpoint-in-use` | A root was made from this checkpoint and needs it. |
 | `root-missing` | The record has the root, but Podman does not. |
 | `terminal-required` | This needs a terminal for input and output. |
 | `command-not-found` | The root has no such program. |
@@ -326,7 +357,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
-| `cleanup-failed` | Warning: the unfinished root of another environment could not be removed yet. |
+| `cleanup-failed` | Warning: an unfinished root or checkpoint of an environment could not be removed yet. |
 | `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
 | `package-not-installed` | The environment does not have the package, so nothing can keep or export it. |
 | `intent-unknown` | This requester did not ask for the package there. |
@@ -375,4 +406,4 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | 6 | `partial` | Some changes were made and some were not. Reconcile before retrying. |
 | 7 | `failed` | The backend was unavailable, failed or reported a state Scud does not know. |
 
-`scud exec`, `scud env enter` and exported programs have the [exit code of the program](#programs-in-an-environment) instead. Any other code means that the outcome is not known. `scud env create` and `scud env rebuild` end with 3 when an earlier command had carried out the same request.
+`scud exec`, `scud env enter` and exported programs have the [exit code of the program](#programs-in-an-environment) instead. Any other code means that the outcome is not known. `scud env create`, `scud env rebuild` and `scud rollback` end with 3 when an earlier command had carried out the same request.

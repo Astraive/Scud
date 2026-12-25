@@ -114,7 +114,11 @@
     },
     "routing": null,
     "requester": "manual",
-    "removal": null
+    "removal": null,
+    "recovery": {
+      "kind": "none",
+      "reason": "native-host"
+    }
   },
   "diagnostics": []
 }

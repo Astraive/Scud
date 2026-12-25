@@ -171,6 +171,17 @@ fn an_approved_plan_is_applied_once_and_its_result_is_observed() {
     let one = shell.json(&format!("history {id}"));
     assert_eq!(one["payload"]["operations"].as_array().unwrap().len(), 1);
     assert_eq!(code(&shell.json("history absent")), "unknown-operation");
+    // There is no way back from it, and a refusal is all that happens.
+    let back = shell.json(&format!("rollback {id} --yes"));
+    assert_eq!(code(&back), "rollback-of-host", "{back}");
+    let answers = back["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(answers.contains("administrator"), "{answers}");
+    assert_eq!(shell.history(), std::slice::from_ref(&receipt));
+    let shown = shell.run(&format!("history {id}")).stdout;
+    assert!(
+        shown.contains("no way back: Scud takes no checkpoint of the host"),
+        "{shown}"
+    );
 }
 
 #[test]

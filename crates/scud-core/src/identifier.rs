@@ -99,6 +99,11 @@ identifier!(
     "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
 );
 identifier!(
+    /// What Scud stored of a root at one moment.
+    CheckpointId, "checkpoint ID", is_id_char,
+    "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
+);
+identifier!(
     /// One export of a program. The name of its command can change; the ID cannot.
     ExportId, "export ID", is_id_char,
     "use lowercase letters, digits, `-` and `.`, starting with a letter or digit"
