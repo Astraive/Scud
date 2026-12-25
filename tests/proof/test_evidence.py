@@ -8,6 +8,7 @@ import copy
 import json
 from pathlib import Path
 import random
+import re
 import unittest
 
 import evidence
@@ -279,6 +280,78 @@ class Rehearsals(unittest.TestCase):
                    "body": text.split("```")[1]}
         self.assertEqual(evidence.approval_problems(comment, "issue", self.TARGET_ID, evidence.APPROVED_REF),
                          ["the comment names no baseline owner by @login"])
+
+
+class Approved(unittest.TestCase):
+    """The committed record of the approved run, as its log printed it."""
+
+    RECEIPTS = HERE.parent / "receipts"
+    RECORD = json.loads((RECEIPTS / "m0-cli-approved.json").read_text())
+    RUN, SEEN = RECORD["run"], RECORD["observations"]
+
+    def test_the_approval_is_the_documented_text_for_this_target(self):
+        text = (HERE.parents[1] / "docs/decisions/scud-lab-001-approval.md").read_text()
+        body = text.split("```text\n")[1].split("\n```")[0].replace("@<login>", self.RUN["baselineOwner"])
+        # Equal hashes: the comment had exactly this target ID, this scope and this baseline owner.
+        self.assertEqual(evidence.sha256(body), self.RUN["approvalBodySha256"])
+        comment = {"issue_url": "issue", "author_association": "MEMBER", "created_at": "t", "updated_at": "t",
+                   "body": body}
+        self.assertEqual(
+            evidence.approval_problems(comment, "issue", self.RUN["targetId"], evidence.APPROVED_REF), [])
+        self.assertEqual(self.RUN["targetId"], Rehearsals.TARGET_ID)
+        self.assertEqual(self.RUN["status"], "approved")
+        self.assertRegex(self.RUN["approval"], r"^https://github\.com/Astraive/Scud/issues/10#issuecomment-\d+$")
+
+    def test_one_approval_is_named_by_one_run_only(self):
+        runs = []
+        for file in sorted(self.RECEIPTS.glob("m0-*.json")):
+            records = json.loads(file.read_text())
+            runs += [record["run"] for record in (records if isinstance(records, list) else [records])]
+        self.assertIn(self.RUN, runs)
+        self.assertEqual(len(runs), len({run["runId"] for run in runs}))
+        approvals = [run["approval"] for run in runs if run["status"] != "rehearsal"]
+        self.assertEqual(len(approvals), len(set(approvals)))
+        self.assertFalse([run["runId"] for run in runs if run["status"] == "rehearsal" and "approval" in run])
+
+    def test_the_run_had_the_pinned_inputs_in_the_required_order(self):
+        self.assertEqual(TARGET["host"]["tools"], {name: self.RUN["tools"][name] for name in TARGET["host"]["tools"]})
+        self.assertEqual({self.RUN["preparedInventorySha256"], *self.SEEN["nativeInventorySha256"].values()},
+                         {TARGET["host"]["preparedInventorySha256"]})
+        times = [self.RUN["approvedAt"], self.RUN["preparationCutoff"], self.RUN["startedAt"],
+                 self.SEEN["installedAt"], self.RECORD["teardown"]["tornDownAt"]]
+        self.assertEqual(times, sorted(times))
+
+    def test_what_it_saw_is_accepted(self):
+        seen, release = self.SEEN, TARGET["guest"]["release"]
+        self.assertEqual(evidence.allocation_problems(CLI, seen["sharedPaths"]), [])
+        self.assertEqual((seen["session"]["display"], seen["guestRelease"]), ("", f"ubuntu {release}"))
+        self.assertEqual([change.split()[0] for change in seen["guestDelta"]], ["jq", "libjq1", "libonig5"])
+        alias, native, decoy = (seen["resolution"][name] for name in ("alias", "native", "decoy"))
+        self.assertEqual(evidence.launch_problems(alias, native, seen["containerName"], release), [])
+        self.assertIn("the qualified alias resolves to native:jq",
+                      evidence.launch_problems(decoy, native, seen["containerName"], release))
+        self.assertLessEqual({alias["path"], "command:ubuntu-jq", f"container:{seen['containerId']}"},
+                             set(seen["owned"]))
+
+    def test_its_guest_delta_with_an_unrelated_native_change_is_refused(self):
+        # host-inventory.txt has the hash of the inventory that the approved run measured.
+        self.assertEqual(evidence.sha256(CAPTURE), self.SEEN["nativeInventorySha256"]["afterInstall"])
+        installed = "".join(change.replace(" (amd64): absent -> ", " amd64 ") + "\n"
+                            for change in self.SEEN["guestDelta"])
+        planned = ["jq", "libjq1", "libonig5"]
+        self.assertEqual(evidence.guest_install_problems(CAPTURE, CAPTURE, GUEST, GUEST + installed, planned), [])
+        changed = re.sub(r"^(zlib x86_64 \S+)", r"\1.1", CAPTURE, flags=re.M)
+        problems = evidence.guest_install_problems(CAPTURE, changed, GUEST, GUEST + installed, planned)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("attribution stopped: zlib (x86_64)", problems[0])
+
+    def test_its_teardown_settles_no_other_run(self):
+        self.assertEqual(evidence.discharge_problems(self.RUN, self.RECORD["teardown"]), [])
+        differ = [f"{key} differs or is missing" for key in ("runId", "harnessRevision", "resetSha256", "overlayId")]
+        for other in Rehearsals.RECORDS:
+            self.assertEqual(other["run"]["nickname"], self.RUN["nickname"])
+            self.assertEqual(evidence.discharge_problems(other["run"], self.RECORD["teardown"]), differ)
+            self.assertEqual(evidence.discharge_problems(self.RUN, other["teardown"]), differ)
 
 
 if __name__ == "__main__":
