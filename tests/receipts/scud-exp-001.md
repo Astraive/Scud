@@ -68,6 +68,25 @@ The branch then got the change with Debian, Fedora, Kali and shared directories,
 | LAUNCH-004, COEXIST-001 | Several users of an idle root all get it. | On `65eba097` one of three equal exports had failed once in twenty rounds, because Podman refuses to start a root that somebody else has just started. Now twenty rounds of five programs at once: all ran, and the root was stopped again after each. The twenty rounds of three equal exports each had one `created` and two `unchanged`. Fixture: ten rounds of five, which fail without the lock. |
 | ROUTE-004 | Parts of the host are refused by one list. | `linux-image-generic` and `grub-pc`: `host-only` before the root was started. Fedora's `kmod` and `kmod-devel` were planned. |
 
+## In a graphical session
+
+[run_export.py](../export-session/run_export.py) opened a desktop entry of `scud export` in a real session on 2026-12-25, at revision `78871e73`, in [a disposable Arch VM](https://github.com/Astraive/Scud/actions/runs/51807318930/job/160164072980) under **KVM** on GitHub's runner. The session is the one of [the display rehearsals](../../docs/decisions/scud-display-001.md#the-session), with Xorg and Openbox, plus `xterm` 414 from the pinned Arch snapshot. [session.json](../export-session/session.json) has what was added. **This is Scud's own test and not the graphical M0 proof of [#8](https://github.com/Astraive/Scud/issues/8)**, which needs an approval and in which no Scud command takes part.
+
+![The screen of the virtual machine: the editor micro in a terminal window on a grey desktop](export-session-window.png)
+
+The picture is what QEMU's graphics card showed, SHA-256 `0831c7174be2cea56dabbc8ecbfed2f0a13c3347b42fe865d7d8f2086dea2011`.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| EXP-004, XDG-001 | One new entry, which names its source and target. | `scud export micro --desktop --env work` added `scud-91434760-micro.desktop` and no other launcher, with `Exec=/usr/local/bin/scud launch exp-bc45be3a47657fb7496ea481feac6a39 -- %F` and `X-Scud-Package=ubuntu:micro`. |
+| EXP-004 | One visible window shows the program of the export. | A key of the session ran `gio launch` with the entry. One new window: `XTerm`, `IsViewable`, 484 by 316. Its terminal ran `scud launch` with the ID of the export, and Scud ran Podman with the job `9d5a3f3e3637096c`. The one process with that job was `/usr/bin/micro` of `micro` 2.0.13-1, in the mount namespace of Scud's root, which is `ubuntu 24.04`. 152,896 of the window's 152,944 pixels were not as before. |
+| EXP-004 | It closes. | `Ctrl+Q`, the editor's own key, ended it. Window and process were gone, Podman recorded exit code 0, every pixel was as before, and the root was `stopped` again. |
+| EXP-004 | An entry that opens nothing is no pass. | `/usr/bin/micro` was moved away in the root, and the key was pressed again. The terminal opened and closed by itself. The same check refused it: `0 new windows, not one`, no job and no process. The export was `disabled` then: `micro 2.0.13-1 has no /usr/bin/micro`. Fixture: a terminal without the program, another export, root, window or program, and a screen without a change are refused too. |
+| EXP-004, XDG-005 | Only the entry goes. | `scud unexport` kept no file. After a restart of the machine, in a new session, every launcher was as before the export, one that Scud did not make included. Of the account's other files, only Scud's own records had changed. |
+| EXP-004 | The host has the same packages. | Every row of `pacman -Qi` and pacman's log were as before the first command. The files of the account were as before the first command too, once the test had removed the environment, its kept home, its image and Scud's records. |
+
+**Attempts that stopped before:** twice to measure the inventory of the prepared host, which is pinned now. Twice because the editor and the desktop were both black, so that too few pixels differed; the desktop is grey now. Once because Podman had recorded the end of one command twice, both times with 0. Twice at Scud's own state directory and at the home that `scud env remove` keeps, which the test had not named. None needed a change of Scud.
+
 ## Review record
 
 The command `jq-ubuntu-24.04` in the VM:
@@ -88,7 +107,7 @@ The test removed its environments and with them all exports, and found none of t
 
 ## Not run
 
-- A desktop session in which somebody sees and closes a program. No runner has one.
+- A physical screen, a person in front of it, Wayland, the menu of a desktop environment, and another terminal than `xterm`. Opening a file with an entry was seen with a script in the place of the terminal only.
 - A physical computer.
 - Fedora beside Ubuntu, which LAUNCH-001 names. The DNF adapter does not tell the commands of a package, so an export from Fedora is refused with `missing-capability`. The two roots were both Ubuntu, and the third `jq` was the host's.
 - Starting in the caller's directory (LAUNCH-003). It is a change of its own.
