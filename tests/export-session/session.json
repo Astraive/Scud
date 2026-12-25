@@ -2,7 +2,7 @@
   "packages": [
     "xterm"
   ],
-  "preparedInventorySha256": "",
+  "preparedInventorySha256": "caa396934558b983ea09c49e5adfa40d0fdc49ccfd943c8badefbec598acede4",
   "application": {
     "package": "micro",
     "executable": "/usr/bin/micro",
