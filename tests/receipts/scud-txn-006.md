@@ -6,9 +6,9 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 
 | Field | Value |
 | --- | --- |
-| Scud | Revision `b3aea70586a845d771239277a1f7b5dd14f7af28` |
-| Runner | [Every root on the runner](https://github.com/Astraive/Scud/actions/runs/51838615847/job/160264012763): **containers** on GitHub's `ubuntu-24.04` machine with its own Podman (the exact version is not in the log), as a user made for the test. Scud has no adapter for that host, so there is no entry of a host. |
-| Arch VM | [Every root in an Arch VM](https://github.com/Astraive/Scud/actions/runs/51838615847/job/160264012437): a **KVM guest** with Podman 6.2.1, crun 1.31 and Linux 7.3.8, from the image and package snapshot of [target.json](../proof/target.json), and the containers in it |
+| Scud | Revision `dfe6c2d9b723ee624ff900a8a5242c7b91516e3a` |
+| Runner | [Every root on the runner](https://github.com/Astraive/Scud/actions/runs/51850201029/job/160301070445): **containers** on GitHub's `ubuntu-24.04` machine with its own Podman (the exact version is not in the log), as a user made for the test. Scud has no adapter for that host, so there is no entry of a host. |
+| Arch VM | [Every root in an Arch VM](https://github.com/Astraive/Scud/actions/runs/51850201029/job/160301070289): a **KVM guest** with Podman 6.2.1, crun 1.31 and Linux 7.3.8, from the image and package snapshot of [target.json](../proof/target.json), and the containers in it |
 | Roots | Ubuntu 24.04 and Fedora 45, x86_64, from the approved images in [images.json](../../crates/scud-runtime/images.json) |
 | Lists | Ubuntu's `noble` of 2024-04-25 with `noble-updates` of 2026-12-25T05:30:12Z, Fedora's `updates` of 2026-12-25T00:24:10Z |
 | Older packages | `libjq1` 1.7.1-3build1 and `vim-minimal` 2:9.2.1129-1.fc45, installed by their version from those lists |
@@ -28,6 +28,8 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | 4. Nothing left | Containers and VM | Then every root was `unchanged`, and so was the whole, with exit code 3. In the VM these were the two roots and the host. |
 | 4. One that could not be asked | VM | With pacman's lock there and `--wait 0`, the two roots were `unchanged`, the host was `failed` with `backend-busy`, and the whole was `failed` with exit code 7. |
 | Interruption | Containers | `SIGINT` went to Scud's whole group of processes while the first root changed. That change came to its end as `success`, the second root was `not-started` with its old package, and the whole was `partial`. |
+| The way back | Containers and VM | The preview had a checkpoint for each environment and `native-host` for the host. Afterwards the entry of each updated environment named the one checkpoint that Podman had of it, `lost` had none, and the receipt of the host said `native-host`. |
+| Without a checkpoint | Containers | While `sleep` ran in one root, its entry was `failed` with `checkpoint-failed`, which named `sleep`, and its package was the old one. The preview with `--no-checkpoint` named a command with the same option. With it the root was updated, its entry said `declined`, and it had no new checkpoint. |
 | A hold | Containers | With `apt-mark hold libjq1` the plan had 6 other actions, and a remark that names `libjq1`. |
 | An operation without an end | VM | Scud and the root were killed while dpkg worked. After that, `ubuntu` was `rejected` with `plan-blocked`, and `fedora` and the host still answered. |
 
@@ -40,6 +42,7 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | After an interruption the rest is `not-started`; before the first turn nothing has changed | `an_interruption_leaves_the_rest_not_started` |
 | On a terminal each root is a question of its own, and Ctrl+C at a question ends the command in order | `on_a_terminal_each_root_is_a_question_of_its_own`; the second one with the real program on a terminal in [process.rs](../../adapters/synthetic/tests/process.rs) |
 | An environment that is not finished, a host that does not answer and a registry that cannot be read are each an entry and no success | `everything_is_up_to_date_only_if_every_root_says_so`, `a_record_of_environments_that_cannot_be_read_is_no_success` |
+| Each root shows its way back in a preview, a refusal and a receipt. A program that runs stops every environment, and `--no-checkpoint` none. Each operation leads back to its own checkpoint. | `each_root_shows_its_way_back_and_loses_it_only_on_demand` |
 | A root is let go before the next one has its turn | `a_root_is_let_go_before_the_next_one_has_its_turn` |
 
 ## What went wrong before
@@ -48,6 +51,7 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | --- | --- | --- |
 | [Runner](https://github.com/Astraive/Scud/actions/runs/51836365966/job/160256806857) | After the diagnosis, before the interruptions | The test wanted to make a package old that was old already. |
 | [Runner](https://github.com/Astraive/Scud/actions/runs/51837570111/job/160260659293) | `scud doctor` after `scud list` | An error in Scud, see [SCUD-TXN-007](scud-txn-007.md#what-the-runs-found) |
+| [VM](https://github.com/Astraive/Scud/actions/runs/51846899991/job/160290440367) | Before any check | Arch's archive did not answer, so Podman could not be installed in the VM. |
 
 ## Cleanup
 
