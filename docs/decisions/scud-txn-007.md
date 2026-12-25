@@ -7,7 +7,7 @@
 | Finding | Cause | Next command |
 | --- | --- | --- |
 | `operation-unresolved` | Nobody knows how an operation ended. | `scud reconcile`, for the host as root |
-| `needs-repair` | A change did not end as planned. | `scud env rebuild <environment>`, or `sudo pacman -Su -- <packages>` for the host |
+| `needs-repair` | A change did not end as planned. | `scud repair`, with `--env <environment>` or for the host as root |
 | `environment-not-ready` | An environment is in the middle of something. | `scud reconcile` or `scud env remove <environment> --yes` |
 | `root-missing` | Podman does not have the current root of an environment. | `scud env rebuild <environment>` |
 | `runtime-not-ready` | Podman has a problem of its own. | `scud env doctor` |
@@ -22,13 +22,13 @@
 
 - **One cause is one finding.** A root that is gone also has an open operation and a state that is not ready, and a new root settles all of it. One full disk that holds packages, roots and records is named once.
 - **A lost checkpoint is found even if its environment is fine**, because nobody would notice before they need it. The next command makes Scud forget it. That also works if a root was made from it, once Podman has lost that root too. A checkpoint that is being made, or whose command was cut off, is no finding: any later command that changes something removes what is left of it.
-- **Where a root is gone or needs repair, the message names the way back**, if Podman still has a checkpoint. `scud env rebuild` stays the next command, because it works without one.
+- **Where a root is gone or needs repair, the message names the way back**, if Podman still has a checkpoint. The next command is one that works without it: `scud env rebuild` for a root that is gone, and [`scud repair`](scud-txn-002.md) for the other, whose message names the rebuild too.
 - **It starts no root and takes no lock.** So it says nothing about the inside of a root, and that is a part of every answer. A running container would be a change, and a lock could make another Scud fail.
 - **Not known is not fine.** A finding says with `examined` whether Scud could look. If one could not be looked at, the command ends with `insufficient-evidence` and exit code 7. Only if everything was looked at can the answer be that nothing needs attention. With findings and nothing unseen the exit code is 0: the command did what was asked.
 - **A lock is never called stale.** Scud sees processes with the name of pacman, and another program can hold the lock. So the next command finds out whether somebody has the file open, and the message says what that means.
 - **The record of environments is not to be moved away**, unlike the others. Without it Scud does not know its own roots. The finding names a command that lists them in Podman.
 
-A change of the host that needs repair stays a finding until a later change through Scud succeeds: that ran pacman to its end. Scud cannot see that somebody has repaired it by hand. For an environment its state decides, which `scud reconcile` brings up to date.
+A change of the host that needs repair stays a finding until `scud repair` has finished it. A later change that succeeds is not enough, because it leaves alone what it is not about. Scud cannot see that somebody has repaired it with pacman itself. For an environment its state decides, which `scud reconcile` brings up to date.
 
 ## `scud inspect`
 
@@ -53,5 +53,5 @@ A test puts a marker into every text of an operation and of its root, one after 
 ## Limits
 
 - What the inside of a root would show, such as a damaged file or a missing package list, is not found.
-- A repair of the host by hand is not seen.
+- A repair of the host with pacman itself is not seen. `scud repair` then installs the packages once more.
 - A path with a space in it is replaced up to the space, unless it is a shared directory itself.

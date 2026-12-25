@@ -32,5 +32,8 @@
 - **Changed:** `scud update` of an environment is refused while a program runs in it, because the checkpoint needs a root at rest. `--no-checkpoint` updates as before, without a way back.
 - The record of environments has a new format. The old file is kept as `registry.json.format-1`, and an older Scud refuses the new one.
 - `scud reconcile` can close an operation whose environment was rebuilt or removed before anybody looked at it, and until then it blocks nothing.
+- Added `scud repair`, which finishes what an interrupted or failed change left behind, for the host with pacman and for an environment with its own package manager. It shows its plan first, names the operations that it finishes, and never removes a lock, overwrites a file or forces anything. `scud doctor` names it as the way on.
+- A full disk, a lost network and a power failure end with what really happened: the message has the cause if the package manager named one, a missing download changes nothing, and a change whose record cannot be written stays open until `scud reconcile` has looked.
+- **Changed:** a change that pacman had begun is `needs-repair` if nobody saw its end, also if no package differs yet. It used to be `not-applied` while a hook before the first package was running.
 
 No software releases have shipped.

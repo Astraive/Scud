@@ -23,7 +23,7 @@ A generation has one of ten states. Only `ready` and `running` can be used.
 | `ready` | `running`, `updating`, `archived`, `removing`; `superseded`, only together with its successor |
 | `running` | `ready` |
 | `updating` | `ready`, `needs-repair` |
-| `needs-repair` | `ready`, `removing`; `superseded`, only together with its successor |
+| `needs-repair` | `ready`, `updating`, only for a [repair](scud-txn-002.md), `removing`; `superseded`, only together with its successor |
 | `superseded`, `archived` | `removing` |
 | `removing` | `removed` |
 

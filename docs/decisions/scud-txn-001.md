@@ -64,7 +64,7 @@ The records have format 2. Format 1 had no events. Such a record is still read, 
 ## Limits
 
 - **It undoes nothing.** A history shows what became of an operation. There are no checkpoints and no restoring.
-- `repair-required` is the end of an operation. A repair is another one, or is done with the package manager, and shows in the state of the environment.
+- `repair-required` is the end of an operation. A [repair](scud-txn-002.md) is another one, whose record names those that it finishes, or is done with the package manager. It shows in the state of the environment.
 - The times come from the clock of the machine. Only the ordinals give the order.
 - Nothing protects a record from its owner. The checks find mistakes and mixed-up files, and no forgery.
 - Other changes that Scud records, such as a new root, have their own [record](scud-root-001.md) and no events here.
