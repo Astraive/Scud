@@ -1,0 +1,58 @@
+# SCUD-TXN-002 and SCUD-TXN-005: failures and repair
+
+**Decision: what became of an operation is read from the package manager's own records, and a repair is a new operation of the same package manager that does the interrupted work again.** Scud repairs nothing itself: it removes no lock, overwrites no file and edits no package database. It covers SCUD-TXN-002 and SCUD-TXN-005. The code is in `crates/scud-core/src/receipt.rs`, `crates/scud-cli/src/change.rs` and the `repair.rs` of each adapter. It was written by Claude; the review by a maintainer is still open. `tests/arch-root/faults.py`, `tests/foreign-root/repair.py` and `tests/proof/run_native.py` have the checks, and the [receipt](../../tests/receipts/scud-txn-002.md) what they showed.
+
+## When something fails
+
+| What fails | Answer | What is left |
+| --- | --- | --- |
+| The network, while package lists are fetched | `backend-unavailable` | The complete old lists |
+| The network, while packages are downloaded | `backend-unavailable` with the names of the missing files. It does not become an operation. | Every package as before, and an environment that is still `ready` |
+| The network, after the download | Nothing: the change needs it no more. | |
+| No room for the packages, before the package manager begins | `no-space-left` | Every package as before |
+| No room for the packages, in the middle | `needs-repair` with the package manager's own message | What the receipt lists |
+| No room for Scud's record, before the change | `journal-unusable`. The package manager is not started. | Every package as before |
+| No room for Scud's record, in the middle | `operation-unresolved` and `journal-unusable`. The package manager comes to its end. | An open operation, whose outcome `scud reconcile` finds later |
+| The power, or Scud and the package manager together | An open operation | `scud reconcile` compares the packages with those of before |
+| Files of a package's record in pacman's database | `package-database-damaged` with the names | Scud changes nothing on top of that. |
+
+- **A cause is named only if the package manager named it.** Otherwise the outcome says that it is unknown why the change stopped.
+- **`not-applied` needs a proof.** Every package is as before, and the package manager's own log shows no beginning. Once it has begun, an end that it did not write down is `needs-repair`, also if no package differs: a hook or a script can have done half of its work. Before, a pacman that was killed in a hook before its first package was `not-applied`.
+- **Scud keeps pacman's output in a file**, whose room is reserved before pacman starts. On a full disk pacman would otherwise wait for ever for a question that Scud cannot read.
+
+## `scud repair`
+
+It is about every operation in one root that ended as `needs-repair` and that no later repair has finished. The preview and the receipt name them. An operation without an outcome has to go through `scud reconcile` first. Otherwise a repair is like every other change: a plan, an approval, checked files, a record, an outcome. It succeeds only if exactly the plan is found afterwards, and then the operations before it are finished. If it is interrupted itself, the next one names both.
+
+| Root | How | Why this is enough |
+| --- | --- | --- |
+| Arch | `pacman -Su` with the names of all packages that the operations planned or changed | They are installed again, with every file, script and hook, and the rest of an update is made in the same transaction. So there is never a partial update. The lists are the ones that pacman has: the interrupted update brought them. |
+| Ubuntu, Debian, Kali | `apt-get install --reinstall` with what is `half-installed` or damaged, and then `dpkg --configure --pending` for the rest | dpkg writes down how far it came with each package. What it calls complete is compared with its checksums, because the images tell dpkg not to wait for the disk, and a power cut can leave an empty file in a complete package. A package whose turn did not come stays as it is, unless another one needs it: these distributions allow that, and `scud update` makes the rest. |
+| Fedora | One transaction of DNF that installs the changed packages again, goes on with an update, and takes away the older one of two versions | RPM does not write down which package it was working on, so all of them count. |
+
+- **APT refuses to work on top of dpkg's own notes** of an interrupted run. `dpkg --set-selections` without any input puts them into dpkg's list and changes no package. For a preview, Scud does the same with a copy in memory.
+- **A damaged package that is only unpacked** goes to dpkg directly. APT announces that it installs such a package again, does not download it, and stops with an internal error. Scud has APT download it, compares its digest once more, and has dpkg unpack it before APT goes on.
+- **Never `--fix-broken`.** APT could then remove what it likes. Every package is named, and a repair that would need more than that shows it in its plan or is blocked.
+- **The reasons stay.** APT calls every package wanted that it was asked for by name, and Scud gives the dependencies their mark back.
+
+## What a repair does not do
+
+| Obstacle | Answer |
+| --- | --- |
+| pacman's lock is there and no program has it | `plan-blocked` with `lock-left-behind`. The lock stays. An administrator removes it after a look. |
+| Another program has the lock | `backend-busy` |
+| A file that no package owns is in the way | `plan-blocked` with `conflict` and the file. If the package has to be downloaded first, only the approved repair can find that out. It then says `stale-plan`, and the new plan names the file. |
+| A file cannot be downloaded | `backend-unavailable` with its name |
+| No repository has the package any more | The plan names it. For Arch it is blocked with `incomplete` if nothing else is left to do. |
+| A damaged package database | `package-database-damaged`. Bringing it back is up to an administrator. |
+
+In an environment there are two other ways: [`scud rollback`](scud-txn-003.md) to the checkpoint of before an update, and `scud env rebuild`. A blocked repair of an environment names both, and `scud doctor` names them beside the repair.
+
+## Limits
+
+- pacman runs `post_upgrade` of a package that is installed again, not `post_install`. A package whose first installation was cut off, and which does something only in `post_install`, misses that. Remove and install such a package.
+- A repair in Fedora marks a package that the interrupted transaction had just installed as wanted by the user, because RPM had no reason for it yet.
+- Who asked for the package of an interrupted installation is recorded when the installation is repeated, not by the repair.
+- A changed configuration file is not damage, and no repair touches it.
+- pacman does not wait for the disk. After a power cut an unpacked file can be empty although its package counts as installed. A repair installs all packages of the operation again, but it cannot know about packages that another program has changed shortly before.
+- Scud repairs neither the boot loader nor a kernel that does not start. On Arch, `scud repair` needs a system that runs.

@@ -241,7 +241,7 @@ def half_an_update(guest):
         guest.operator(f"echo {shlex.quote(script)} | sudo bash -eu")
 
     lab("1-1")
-    guest.operator("sudo cp -p /srv/lab/lab.db.tar.gz /var/lib/pacman/sync/lab.db; sudo pacman -S --noconfirm aa-scud-wait")
+    guest.operator("sudo pacman -Sy --noconfirm aa-scud-wait")
     cohort = json.loads((HERE / "update.json").read_text())
     mirror = f"Server = {cohort['packageSnapshot']}/$repo/os/$arch"
     guest.operator(f"echo {shlex.quote(mirror)} | sudo tee /etc/pacman.d/mirrorlist")
