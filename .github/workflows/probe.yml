@@ -6,21 +6,25 @@ permissions: {}
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
-      - name: Ask the registries
+      - name: Ask the same question many times
         run: |
-          own=registry.fedoraproject.org/fedora
-          for page in 1 2 3; do
-            curl -sS "https://quay.io/api/v1/repository/fedora/fedora/tag/?onlyActiveTags=false&limit=100&page=$page&filter_tag_name=eq:45" \
-              | jq -r '.tags[]? | [.manifest_digest, .last_modified] | @tsv'
-          done > history.tsv
-          wc -l history.tsv
-          awk 'NR <= 6 || NR % 12 == 0' history.tsv | while IFS=$'\t' read -r digest at; do
-            for from in quay.io/fedora/fedora $own; do
-              skopeo inspect --raw docker://$from@$digest > /dev/null 2> error && echo "has  $from $at" || echo "GONE $from $at: $(grep -o 'manifest unknown' error)"
+          image=registry.fedoraproject.org/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0
+          podman pull -q $image
+          cat > ask.sh <<'END'
+          for turn in $(seq 700); do
+            for what in --dump-main-config '--dump-repo-config=*'; do
+              text=$(dnf5 "$what") || echo "code $?"
+              digest=$(printf '%s\n' "$text" | sha256sum | cut -c 1-12)
+              echo "$what $digest"
+              test -e "/out/$digest" || printf '%s\n' "$text" > "/out/$digest"
             done
           done
-          curl -sSI https://registry.fedoraproject.org/v2/fedora/manifests/45 | grep -i 'HTTP\|location\|server'
-          podman pull -q $own@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0
-          podman image inspect $own@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0 | jq -c '.[0] | [.Digest, .RepoDigests, .Created]'
+          END
+          mkdir out
+          for one in 1 2 3 4; do podman run --rm -v "$PWD:/w:ro" -v "$PWD/out:/out" $image sh /w/ask.sh > said-$one & done; wait
+          cat said-* | sort | uniq -c
+          for one in out/*; do echo "== $one"; grep '^========' $one; done
+          first=$(grep -l 'repository configuration' out/* | head -1)
+          for one in $(grep -l 'repository configuration' out/*); do echo "== $first $one"; diff $first $one | head -20; done
