@@ -3,7 +3,7 @@
     "xterm",
     "xorg-xsetroot"
   ],
-  "preparedInventorySha256": "08b5b61d04d70cb85c4d6f31a28ff1cb05bbcf33cb7fc85f41336cd16e8508c9",
+  "preparedInventorySha256": "4d3f717f47381735a392b12d3f338753959e5aeec9f39b2eec613b36e084c267",
   "application": {
     "package": "micro",
     "executable": "/usr/bin/micro",
