@@ -15,7 +15,7 @@ A package manager knows one bit: whether somebody asked for a package. That is n
 | A package that vanished keeps its requests, marked with the time since when. Only a new installation, a removal through Scud or `scud release` ends that state. | Looking at packages installs none. |
 | `scud release` never removes a package. `scud remove` is a plan of the package manager, which still refuses if another package needs it. | No request left is not a permission. |
 
-`scud why` reads what needs a package from the package manager itself: `pacman -Qi`, the `Depends` and `Pre-Depends` of what dpkg has installed, or what RPM's database says that each package requires, with everything that a package provides. In Fedora a package can also require a file, whose owner RPM names, or state a condition, as in `(a if b)`, which counts only while `b` is installed. If any of that cannot be read, the answer is unknown and says so.
+`scud why` reads what needs a package from the package manager itself: `pacman -Qi`, the `Depends` and `Pre-Depends` of what dpkg has installed, or what RPM's database says that each package requires, with everything that a package provides. In Fedora a package can also require a file, whose owner RPM names, or state a condition, as in `(a if b)`, which counts only while `b` is installed. Versions in a condition are [not looked at](#limits). If any of that cannot be read, the answer is unknown and says so.
 
 The list lies beside the operations and belongs to whoever may write those: root for the host, the user for their environments. A profile or project is only a name here. Nothing defines one yet.
 
@@ -30,6 +30,7 @@ The list lies beside the operations and belongs to whoever may write those: root
 | An export that is made again gets its new files before the old ones go. If that fails, the old ones come back. | What worked before still works. |
 | The name says where the program is from, such as `jq-ubuntu-24.04`. A name that the user's shell finds already needs `--override`. | The host's own command stays what it was, unless the user decides otherwise. |
 | Only what the package installs in a directory for commands is offered, and a desktop entry only if it starts such a command. | A helper in `/usr/lib` is not meant to be started by people. |
+| A link that `alternatives` makes, such as Fedora's `/usr/bin/nc`, is no command of a package, although RPM names it for each one that can be behind it. | It can lead to another package tomorrow. |
 
 **Starting.** A command is a short script that passes its arguments to `scud launch <ID>`. Scud looks up the ID, the environment and its state, and asks the package manager whether the same package still has the same program. Only then the program is started, by its path and with its arguments as a list, without a shell. A root that needs repair is not started for the question. Whatever is missing, the exit code is 125 and the message says how to go on. **There is no search for a replacement**, although another root may have a program of the same name.
 
@@ -53,6 +54,7 @@ Scud writes an entry of its own instead of copying the package's one.
 - **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. A program starts in the directory of its caller if that is in a shared one, and in `/home` otherwise. Its arguments stay as they are, so a file has to be named relative to that directory: an editor that is opened with a complete path of the host finds nothing under it.
 - **Programs with windows cannot be exported.**
 - If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
+- **A condition of a Fedora package counts by names alone.** In `(a if b < 2)`, `b` counts with every version, so `scud why` can name a package that does not need `a` now. With `(a unless b >= 2)` it can leave out one that does. DNF checks the versions itself before a removal.
 - Only environments have exports. A package of the host needs none.
 - The record is per user. There are no exports for all users of a machine.
 - `scud launch` asks dpkg or RPM before each start, which costs a fraction of a second beside the start of an idle root.
