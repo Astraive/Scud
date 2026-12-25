@@ -93,8 +93,12 @@ fn unsafe_options(dump: &str) -> Vec<String> {
     dump.lines()
         .filter_map(|line| {
             let (option, value) = line.trim_end_matches(';').split_once(' ')?;
-            // Every file in this list is a package list that belongs to no repository.
-            if option.eq_ignore_ascii_case("APT::Sources::With::") {
+            // Every file in this list is a package list that belongs to no repository. APT also
+            // takes one that has a name or is the value of the list itself.
+            let name = option.to_ascii_lowercase();
+            if name.starts_with("apt::sources::with::")
+                || name == "apt::sources::with" && value != "\"\""
+            {
                 return Some(format!("APT's option {option} adds {value}"));
             }
             let option = UNSAFE_OPTIONS
@@ -281,8 +285,20 @@ mod tests {
             "Acquire::AllowInsecureRepositories \"true\";\nAcquire::check-valid-until \"no\";\n",
         );
         assert_eq!(found.len(), 2, "{found:?}");
-        let more = "APT::Sources::With \"\";\nAPT::Sources::With:: \"/tmp/Packages\";\n";
-        assert_eq!(unsafe_options(more).len(), 1);
+        // APT reads a package list from each of these, as APT 2.8 showed.
+        for option in [
+            "APT::Sources::With::",
+            "APT::Sources::With::extra",
+            "apt::sources::with::x",
+            "APT::Sources::With",
+        ] {
+            let more = format!("{option} \"/tmp/Packages\";\n");
+            assert_eq!(unsafe_options(&more).len(), 1, "{option}");
+        }
+        assert_eq!(
+            unsafe_options("APT::Sources::With \"\";\n"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
