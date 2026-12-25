@@ -279,17 +279,20 @@ def native_tests(root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scud", type=Path, required=True)
-    parser.add_argument("--native-tests", type=Path, required=True)
+    parser.add_argument("--native-tests", type=Path)
     parser.add_argument("--measure", action="store_true")
     parser.add_argument("--faults", action="store_true", help="only let changes fail, and repair them")
     args = parser.parse_args()
+    if not args.faults and not args.native_tests:
+        parser.error("--native-tests is needed")
     target = load()
     with tempfile.TemporaryDirectory(prefix="scud-arch-root-") as directory:
         work = Path(directory)
         root = prepare(target, work)
         (root / "opt").mkdir(exist_ok=True)
         shutil.copy2(args.scud, root / "opt/scud")
-        shutil.copy2(args.native_tests, root / "opt/native-tests")
+        if not args.faults:
+            shutil.copy2(args.native_tests, root / "opt/native-tests")
         heading("Target")
         print(json.dumps(target, indent=2))
         print(enter(root, "/opt/scud", "--version").stdout)
