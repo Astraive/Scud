@@ -38,7 +38,7 @@ Scope: Graphical run only
 Baseline owner: @<login>
 ```
 
-Then start the workflow **M0 display proof** on `main` with that comment's ID as `approval-comment`. The ID is the SHA-256 of `display.json`, so any change needs a new approval. The [rules for the comment](scud-lab-001-approval.md#what-the-owner-would-post) are those of the CLI run, and an approval of either run is none of the other. The CLI run, and with it the approval of the pair, comes first.
+Then start the workflow **M0 display proof** on `main` with that comment's ID as `approval-comment`. The ID is the SHA-256 of `display.json`, so any change needs a new approval. The [rules for the comment](scud-lab-001-approval.md#what-the-owner-would-post) are those of the CLI run, and an approval of either run is none of the other. The CLI run came first, with [its own approval](scud-lab-001-approval.md) of the pair for that run only. This text still has to be posted.
 
 ## Limits
 

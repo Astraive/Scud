@@ -1,6 +1,6 @@
 # SCUD-LAB-004: evidence identity of a run
 
-**Contract for the harness. The target pair is still [proposed](scud-lab-001-approval.md).** [Issue #12](https://github.com/Astraive/Scud/issues/12). Every run has a record, and every record has these fields:
+**Contract for the harness.** The [approved CLI run](../../tests/receipts/m0-cli-approved.json) and all rehearsals have this identity. [Issue #12](https://github.com/Astraive/Scud/issues/12). Every run has a record, and every record has these fields:
 
 | Field | Meaning | In the identity |
 | --- | --- | --- |

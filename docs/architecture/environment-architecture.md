@@ -543,6 +543,8 @@ exit
 
 If the export is supported by the installed Distrobox version and has no naming conflict, ensure `~/.local/bin` is on PATH and run the exported command. Inspect `command -v jq` to determine which binary/wrapper is selected. If a native command already exists, invoke the exported path explicitly or use Distrobox's documented alias option after checking help. Confirm `/etc/os-release` inside the environment versus host; inspect the environment package database and show the host pacman inventory unchanged by the APT install. Remove the test export and environment using documented Distrobox commands only after confirming no needed data resides there.
 
+**Status on 2026-12-25:** the command-line part was run once with the owner's approval, on a pinned Arch host and Ubuntu 24.04 guest in a disposable virtual machine. The [receipt](../../tests/receipts/scud-proof-001.md) has the result. That run exported a link named `ubuntu-jq` instead of `jq`, so no native name was hidden. The graphical part has only been [rehearsed](../../tests/receipts/scud-display-002.md), and the [M0 gate](../project/management/delivery/acceptance-gates.md#m0-separate-inventories-and-transparent-launch) is open.
+
 A parallel experiment uses an official Fedora base image, enters the environment, installs a simple utility with DNF, and exports it with a distinct name. The experiment proves independent package ownership and transparent execution, not complete compatibility or performance. Kali can use an official container image with its own APT repositories. Scud must make this workflow automatic, consistent and policy-aware.
 
 ## 17. Compatibility limits

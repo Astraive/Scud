@@ -1,6 +1,6 @@
 # SCUD-LAB-002: data-sharing boundary of the M0 proof
 
-**Boundary for the harness. The target pair is still [proposed](scud-lab-001-approval.md).** [Issue #11](https://github.com/Astraive/Scud/issues/11). The virtual machine is the boundary. Inside it, Distrobox shares the host session and home with the guest on purpose, so nothing between that host and that guest counts as isolation.
+**Boundary of the approved CLI run, and the planned one of the graphical run.** The [approval](scud-lab-001-approval.md) of 2026-12-24 covers the CLI run only. [Issue #11](https://github.com/Astraive/Scud/issues/11). The virtual machine is the boundary. Inside it, Distrobox shares the host session and home with the guest on purpose, so nothing between that host and that guest counts as isolation.
 
 The two allocation manifests are [allocation-cli.json](../../tests/proof/allocation-cli.json) and [allocation-gui.json](../../tests/proof/allocation-gui.json). The CLI one is used by the harness of the CLI run, and the graphical one by [that of the graphical run](scud-display-001.md), which has been rehearsed since 2026-12-24. The `status` line in the graphical manifest is older than that.
 
