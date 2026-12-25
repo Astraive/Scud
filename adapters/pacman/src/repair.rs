@@ -148,7 +148,7 @@ impl PacmanBackend {
             }
             let question = ["-Qqo", "--"].into_iter().chain(in_the_way);
             let reply = self.programs.pacman(question)?;
-            found.extend(reply.errors("No package owns ").into_iter().map(|path| {
+            found.extend(reply.errors("error: No package owns ").into_iter().map(|path| {
                 let message = format!(
                     "{path} belongs to no package, and {} would bring that file. Scud overwrites \
                      nothing: look at it, move it away, and ask for a new plan",
