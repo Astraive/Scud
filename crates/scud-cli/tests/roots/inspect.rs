@@ -175,6 +175,16 @@ fn a_record_shows_only_what_was_chosen() {
 #[test]
 fn names_and_paths_are_left_out_and_counted() {
     let (shell, id) = Shell::with_record();
+    // The root gets its packages from a mirror with a private address.
+    let registry = shell.path("user/registry.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    record["environments"][0]["generations"][0]["repositories"] = json!([{
+        "uri": format!("https://{MARKER}:{MARKER}@mirror.example/{MARKER}/"),
+        "suites": [MARKER],
+        "components": ["main"],
+        "signedBy": format!("/etc/{MARKER}.gpg"),
+    }]);
+    fs::write(&registry, record.to_string()).unwrap();
     let printed = shell.printed(&id, "");
     assert!(!printed.contains(MARKER), "{printed}");
     let home = shell.path("home").display().to_string();
@@ -203,7 +213,8 @@ fn names_and_paths_are_left_out_and_counted() {
         ("names", 2),
         ("users", 1),
         ("requests", 1),
-        ("paths", 1),
+        ("paths", 2),
+        ("addresses", 1),
         ("messages", 2),
     ] {
         assert!(

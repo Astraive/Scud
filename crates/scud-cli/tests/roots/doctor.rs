@@ -250,6 +250,14 @@ fn one_full_disk_is_one_finding() {
     shell.runtime.held().problems.clear();
     shell.host_has("examination", json!({ "places": ["/proc", "/proc/1"] }));
     assert_eq!(shell.found(), one("room-low", "sudo pacman -Sc"));
+    // Nobody can measure what is below a file.
+    let place = "/proc/version/packages";
+    shell.host_has("examination", json!({ "places": [place] }));
+    assert_eq!(
+        shell.found(),
+        one("room-unknown", &format!("df -h {place}"))
+    );
+    assert_eq!(code(&shell.examined()), "insufficient-evidence");
 }
 
 #[test]
