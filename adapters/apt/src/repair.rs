@@ -1,7 +1,9 @@
 //! Finishes what an operation left behind, with APT and dpkg.
 //!
 //! dpkg writes down how far it came with each package, so what is left is known. APT finishes the
-//! last steps of what is unpacked and installs again what is only half installed. If one of them
+//! last steps of what is unpacked and installs again what is only half installed. The same goes for
+//! a file that is not what its package says: the images of Debian and Ubuntu tell dpkg not to
+//! wait for the disk, so a power cut can leave an empty file in a complete package. If one of them
 //! needs a package that the operation did not come to, that one is installed too. APT is asked for
 //! each of these packages by name and never to fix what it likes, because it could remove some.
 
@@ -30,6 +32,12 @@ pub const FINISHED: &str = r#"dependencies=$1; shift
 dpkg --set-selections < /dev/null && "$@" &&
     dpkg --force-confdef --force-confold --configure --pending &&
     { test -z "$dependencies" || apt-mark auto $dependencies > /dev/null; }"#;
+
+/// Prints each file of some packages that has other contents than the packaged ones, with a mark
+/// for configuration files. A missing one says nothing, because the images leave out some.
+const CHANGED: &str = r#"for name; do
+    dpkg --verify "$name" | sed -n "s|^..5...... |$name |p"
+done"#;
 
 /// The package lists, and what keeps Scud from using them.
 pub struct Lists<'l> {
@@ -70,7 +78,13 @@ pub fn plan(
         .iter()
         .filter(|one| one.incomplete.is_some())
         .collect();
-    if incomplete.is_empty() {
+    let touched: BTreeSet<_> = open.iter().flat_map(Receipt::packages).collect();
+    let touched = installed
+        .iter()
+        .map(|one| one.name.as_str())
+        .filter(|name| touched.contains(name));
+    let damaged = damaged(&root.script(CHANGED, &touched.collect::<Vec<_>>(), progress)?);
+    if incomplete.is_empty() && damaged.is_empty() {
         proposal.nothing_to_do = true;
         return Ok(());
     }
@@ -86,6 +100,7 @@ pub fn plan(
         .iter()
         .filter(half)
         .map(|one| one.name.clone())
+        .chain(damaged.iter().cloned())
         .collect();
     let missing = planned.values().filter(|action| {
         let mut known = installed.iter().filter(|one| one.name == action.name);
@@ -110,7 +125,9 @@ pub fn plan(
     };
     let is_refused = simulation.refusal.is_some();
     let is_known = |name: &str| {
-        planned.contains_key(name) || incomplete.iter().any(|package| package.name == name)
+        planned.contains_key(name)
+            || damaged.contains(name)
+            || incomplete.iter().any(|package| package.name == name)
     };
     let cause = |name: &str| match is_known(name) {
         true => ActionCause::Repair,
@@ -158,4 +175,23 @@ pub fn plan(
         }
     }
     Ok(())
+}
+
+/// The packages in lines like `libjq1   /usr/lib/libjq.so` and `nano c /etc/nanorc`. Somebody may
+/// have changed a configuration file.
+fn damaged(changed: &str) -> BTreeSet<String> {
+    let lines = changed.lines().filter_map(|line| line.split_once(' '));
+    let lines = lines.filter(|(_, rest)| !rest.starts_with("c "));
+    lines.map(|(name, _)| name.to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_configuration_file_is_no_damage() {
+        let text = "libjq1   /usr/lib/libjq.so\nnano c /etc/nanorc\nlibjq1   /usr/lib/other\n";
+        assert_eq!(damaged(text), ["libjq1".to_owned()].into());
+    }
 }

@@ -869,21 +869,17 @@ const TELLING: [&str; 4] = [
 fn why(receipt: &Receipt) -> Option<String> {
     let messages = &receipt.completion.as_ref()?.messages;
     let is_telling = |text: &&String| TELLING.iter().any(|sign| text.contains(sign));
-    let telling: Vec<_> = messages
-        .iter()
-        .filter(is_telling)
-        .take(5)
-        .cloned()
-        .collect();
+    let telling: Vec<_> = messages.iter().filter(is_telling).cloned().collect();
     let is_error = |text: &&String| {
-        !["warning: ", "W: ", "Warning", "backend `"]
-            .iter()
-            .any(|one| text.starts_with(one))
+        let others = ["warning: ", "W: ", "Warning", "backend `"];
+        !others.iter().any(|start| text.starts_with(start))
     };
-    match telling.is_empty() {
-        false => Some(telling.join("; ")),
-        true => messages.iter().find(is_error).cloned(),
-    }
+    let all = match telling.is_empty() {
+        false => telling,
+        true => messages.iter().filter(is_error).cloned().collect(),
+    };
+    let first = all.get(..5).unwrap_or(&all);
+    (!first.is_empty()).then(|| first.join("; "))
 }
 
 /// The outcome of an operation that nobody looked at before its root was replaced or removed.
