@@ -29,8 +29,9 @@ from run_display import (HOME, PRESERVED_ENTRY, Machine, Stop, display_session, 
 import run_proof  # noqa: E402
 from run_vm import copy  # noqa: E402
 
-# Scud's own files in the home. Everything else has to be as before.
-RECORDS = f"{HOME}/.local/share/scud"
+# Scud's own files in the home, and the one directory that it has to make for them. Everything else has to be as before.
+STATE = f"{HOME}/.local/state"
+RECORDS = (f"{HOME}/.local/share/scud", f"{STATE}/scud")
 OPENER = "/usr/local/bin/scud-lab-open"
 
 
@@ -205,7 +206,8 @@ def exported_entry(machine, pins, prepared, reboot):
     require(graphics.launcher_problems(installed_launchers, machine.launchers(), {entry}),
             "in a fresh session the launchers are the ones from before the export")
     after = machine.resources()
-    records = {name for name in after.keys() | installed.keys() if f"{name}/".startswith(f"{RECORDS}/")}
+    records = {STATE} | {name for name in after.keys() | installed.keys()
+                         if f"{name}/".startswith(tuple(f"{directory}/" for directory in RECORDS))}
     review = evidence.cleanup_review(installed, after, records)
     print("Changed since before the export:", json.dumps(review, indent=2))
     require(review["unownedChanges"], "every other file of the account is too, except Scud's own records")
@@ -213,7 +215,7 @@ def exported_entry(machine, pins, prepared, reboot):
     lab.scud("remove work --yes")
     require(lab.held(), "no container or volume of Scud is left")
     images = {name for name in machine.resources().keys() - before.keys() if name.startswith("image:")}
-    machine.user(f"rm -r {RECORDS} && podman rmi {' '.join(name.removeprefix('image:') for name in images)}")
+    machine.user(f"rm -r {' '.join(RECORDS)} && rmdir {STATE} && podman rmi {' '.join(name.removeprefix('image:') for name in images)}")
     final = evidence.cleanup_review(before, machine.resources(), records | images)
     print("After the environment, its image and Scud's records went:", json.dumps(final))
     require([] if final["verdict"] == "complete" else [json.dumps(final)], "the account is as before the first command")
