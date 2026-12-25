@@ -1,0 +1,12 @@
+{
+  "packages": [
+    "xterm"
+  ],
+  "preparedInventorySha256": "",
+  "application": {
+    "package": "micro",
+    "executable": "/usr/bin/micro",
+    "desktopFile": "micro.desktop",
+    "windowClass": "XTerm"
+  }
+}
