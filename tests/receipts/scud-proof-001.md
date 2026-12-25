@@ -25,7 +25,7 @@ The restored host had the pinned inventory: 209 packages, SHA-256 `3cefea282931b
 | --- | --- | --- |
 | Release and package records, read in one shell in one container by its ID | Both come from the same Distrobox guest. | `ubuntu 24.04` and 348 packages in container `25a1be38c6b8…` before the installation. dpkg gives `/usr/bin/jq` to `jq`. |
 | Install `jq` with APT in the guest, then compare every row of both sides, before any cleanup | Only guest records gain jq and its solver-selected dependencies. | Guest: `jq 1.7.1-3ubuntu0.24.04.3`, `libjq1 1.7.1-3ubuntu0.24.04.3` and `libonig5 6.9.9-1build1` were added, as APT had planned, and nothing else changed. Host: the same inventory hash. |
-| That guest change paired with an unrelated change of the native `zlib` (**offline fixture**, on the inventory that this run measured) | An unrelated native change invalidates this comparison. | Refused: `native inventory changed, attribution stopped: zlib (x86_64)`, with both versions. No package of the host was changed for this. |
+| That guest change paired with an unrelated change of the native `zlib` (**offline fixture**: the host inventory and the three new guest rows are those of this run, the other guest rows are synthetic) | An unrelated native change invalidates this comparison. | Refused: `native inventory changed, attribution stopped: zlib (x86_64)`, with both versions. No package of the host was changed for this. |
 
 ## SCUD-PROOF-002: which program ran
 
@@ -75,5 +75,6 @@ Nothing is omitted. Repeat the offline checks of this record with `python3 -B -m
 - The guest reaches the test home and session. That is shared access, not isolation.
 - Distrobox installed its own packages in the guest before the guest baseline was taken. They are not part of the comparison.
 - Podman's storage directory, `/run` and `/dev/shm` were not compared file by file.
+- Only files of the test account and its mapped IDs were compared by content. On the host, files of root and of other accounts that changed without pacman would not have been noticed. pacman's inventory and transaction log were compared.
 - GitHub shows which account posted the approval, not who typed it.
 - **Not run:** the graphical run, a display session, the [M0 gate](https://github.com/Astraive/Scud/issues/9), other distributions and any Scud command. The approval covers none of them.

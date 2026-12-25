@@ -50,10 +50,10 @@
 | Volume | Kept by the removal, then deleted by the test with `podman volume rm` |
 | Streams and terminal | As above |
 | Processes afterwards | Only the unrelated job, then none |
-| Launcher binding | **Not applicable.** Scud makes no launchers yet (SCUD-EXP-002). A launcher will call `scud exec`, which is what was tested. |
+| Launcher binding | **Not applicable.** Scud made no launchers when this ran. [SCUD-EXP-001](scud-exp-001.md) has the later runs with them. |
 
 ## Not run
 
-- **A launcher:** see above. Retest STREAM-001 to STREAM-003 through one with SCUD-EXP-002.
+- **A launcher:** not in these runs, see above.
 - **A Podman that stops answering in the middle of a real job:** only with the stand-in.
 - **A terminal that is closed (`SIGHUP`):** Scud treats it like the other two signals, but no test sends it.
