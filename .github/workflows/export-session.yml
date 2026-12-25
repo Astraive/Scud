@@ -1,0 +1,63 @@
+name: Export session
+# Scud's own test. It is not the graphical M0 proof, which has its own workflow and needs an approval.
+'on':
+  pull_request:
+    paths:
+      - adapters/apt/**
+      - crates/**
+      - runtimes/**
+      - tests/display/**
+      - tests/export-session/**
+      - tests/foreign-root/exports.py
+      - tests/foreign-root/lifecycle.py
+      - tests/proof/run_proof.py
+      - tests/proof/target.json
+      - Cargo.lock
+      - .github/workflows/export-session.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: export-session-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  arch:
+    name: A desktop entry in a session of an Arch VM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit itself, not GitHub's temporary merge, so that the log names a real revision.
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+      - name: Offline checks
+        run: python3 -B -m unittest discover -s tests/export-session -v
+      - name: Build Scud
+        run: rustup toolchain install && cargo build --locked --bin scud
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cloud-image-utils qemu-system-x86 qemu-utils
+          # The runner user may not open /dev/kvm by default. This machine is thrown away after the job.
+          sudo chmod 666 /dev/kvm
+          mkdir -p "$RUNNER_TEMP/lab/image"
+      # Shared with the M0 proof. The image is compared with its pin again every time.
+      - name: Restore the host image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lab/image
+          key: m0-host-image-${{ hashFiles('tests/proof/target.json') }}
+      - name: Open and close the entry
+        run: |
+          image="$RUNNER_TEMP/lab/image/host.qcow2"
+          [[ -s $image ]] || curl -fsSL --proto =https --retry 3 -o "$image" "$(jq -r .host.image tests/proof/target.json)"
+          python3 -B tests/export-session/run_export.py --work-dir "$RUNNER_TEMP/lab" --host-image "$image" \
+            --scud target/debug/scud

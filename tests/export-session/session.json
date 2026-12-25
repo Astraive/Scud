@@ -1,0 +1,13 @@
+{
+  "packages": [
+    "xterm",
+    "xorg-xsetroot"
+  ],
+  "preparedInventorySha256": "4d3f717f47381735a392b12d3f338753959e5aeec9f39b2eec613b36e084c267",
+  "application": {
+    "package": "micro",
+    "executable": "/usr/bin/micro",
+    "desktopFile": "micro.desktop",
+    "windowClass": "XTerm"
+  }
+}
