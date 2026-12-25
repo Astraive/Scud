@@ -513,12 +513,10 @@ pub fn run(
     } else {
         seen = router.observe(&entry.receipt.plan, progress).ok();
         let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
-            // Whoever ended the package manager may also have ended the report about it.
-            Ending::Missing => match router.ending(&entry.receipt.plan, &id) {
-                Ok(Ending::Started) => Ending::Started,
+            Ending::Missing => match logged(router, &entry.receipt.plan, &id) {
                 // It came to an end by itself after its first hooks and changed nothing.
-                Ok(Ending::Prepared) if applied.is_err() => Ending::Prepared,
-                _ => Ending::Missing,
+                Ending::Prepared if applied.is_ok() => Ending::Missing,
+                ending => ending,
             },
             ending => ending,
         };
@@ -603,8 +601,9 @@ pub fn reconcile(
                 continue;
             }
             let packages = router.observe(&entry.receipt.plan, progress)?;
-            let ending = match &entry.receipt.completion {
-                Some(completion) => reported(completion),
+            let ending = match entry.receipt.completion.as_ref().map(reported) {
+                Some(Ending::Missing) => logged(router, &entry.receipt.plan, &id),
+                Some(ending) => ending,
                 None => router.ending(&entry.receipt.plan, &id)?,
             };
             let outcome = outcome(&entry, &packages, &ending, now);
@@ -855,6 +854,15 @@ fn reported(completion: &Completion) -> Ending {
         }
     } else {
         Ending::Missing
+    }
+}
+
+/// What the native log has after a report of a failure. Whoever ended the package manager may also
+/// have ended that report. The log of an end that nobody reported proves none.
+fn logged(router: &Router, plan: &Plan, operation_id: &str) -> Ending {
+    match router.ending(plan, operation_id) {
+        Ok(ending @ (Ending::Started | Ending::Prepared)) => ending,
+        _ => Ending::Missing,
     }
 }
 

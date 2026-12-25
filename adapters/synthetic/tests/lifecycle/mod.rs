@@ -607,6 +607,19 @@ fn a_beginning_without_an_end_is_not_called_untouched() {
     });
     let outcome = &shell.install()["payload"]["receipt"]["outcome"];
     assert_eq!(outcome["state"], "needs-repair", "{outcome:#}");
+
+    // And when it saw that, but the packages could be read only later, for example because of a
+    // lock that was left behind.
+    let shell = self::shell(|e| {
+        e["apply"] = json!("pacman-interrupted");
+        e["failureAfter"] = json!("busy");
+    });
+    assert_eq!(code(&shell.install()), "operation-unresolved");
+    let shell = shell.with(|e| e["ending"] = json!({ "kind": "started" }));
+    let inspected = shell.json("reconcile");
+    let outcome = &inspected["payload"]["operations"][0]["outcome"];
+    assert_eq!(outcome["changes"], json!([]));
+    assert_eq!(outcome["state"], "needs-repair", "{outcome:#}");
 }
 
 #[test]
