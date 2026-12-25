@@ -6,6 +6,7 @@ import time
 
 sys.path.insert(0, "tests/foreign-root")
 from distributions import FEDORA, Guest  # noqa: E402
+from fedora import identity, replacement  # noqa: E402
 from lifecycle import Lab  # noqa: E402
 
 WRAPPER = r"""set -e
@@ -30,22 +31,31 @@ def shell(script):
 
 work = Guest(Lab(shell, shell), FEDORA)
 work.scud("sources refresh")
+replacement(work)
+identity(work)
 work.inside(WRAPPER)
 key = work.environment["generations"][0]["guest"]["keyrings"][0]["path"]
-began, seen, turns = time.monotonic(), {}, 0
+SWAP = (f"cp --dereference {key} /root/key; cp --remove-destination $(ls /usr/share/pki/rpm-gpg/"
+        f"RPM-GPG-KEY-fedora-3[0-9]-primary | tail -1) {key}")
+began, turns, bad = time.monotonic(), 0, 0
+
+
+def quiet(script):
+    return shell(f"podman start {work.root} > /dev/null; podman exec {work.root} sh -c '{script}'; "
+                 f"podman stop --time 0 {work.root} > /dev/null").stdout
+
+
 while time.monotonic() - began < 1500:
-    if turns % 3 == 0:
-        shell(f"podman start {work.root}; podman exec {work.root} sh -c 'cp --dereference {key} /root/key; "
-              f"cp --remove-destination /root/key {key}'; podman stop --time 0 {work.root}")
-    result = work.scud("install jq --dry-run")
     turns += 1
-    plan = (result["payload"] or {}).get("plan")
-    if not plan:
-        print("no plan", result["codes"], result["progress"], json.dumps(result["diagnostics"]), flush=True)
-        continue
-    plan["impact"] = None
-    seen.setdefault(plan["id"], [plan, []])[1].append((turns, round(time.monotonic() - began)))
-print(turns, {id: (len(when), when[:3], when[-2:]) for id, (_, when) in seen.items()})
-for plan, _ in seen.values():
-    print(json.dumps(plan, indent=1))
-print(work.inside("cd /root/dumps; wc -l *; for one in *; do for two in *; do test $one = $two || diff $one $two; done; done", check=False))
+    quiet(SWAP)
+    plan = work.scud("install jq --dry-run")["payload"]["plan"]
+    done = work.scud(f"install jq --plan {plan['id']}")
+    quiet(f"cp /root/key {key}")
+    if done["codes"] != ["verification-failed"]:
+        bad += 1
+        print(turns, round(time.monotonic() - began), json.dumps(done["diagnostics"]), done["progress"], flush=True)
+        now = (done["payload"] or {}).get("plan")
+        for one in (plan, now):
+            print(json.dumps({**one, "impact": None} if one else None), flush=True)
+print("turns", turns, "bad", bad)
+print(quiet("cd /root/dumps; wc -l *; tail -qn 1 *; for one in *; do for two in *; do test $one = $two || diff $one $two; done; done"))
