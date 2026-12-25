@@ -5,6 +5,7 @@
 //! approved, the machine has to be able to hold a root, the root is recorded, built, looked at
 //! from inside, and only then becomes the one that its name stands for.
 
+mod entries;
 mod environments;
 mod exec;
 mod guest;

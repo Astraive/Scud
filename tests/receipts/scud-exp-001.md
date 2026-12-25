@@ -68,6 +68,25 @@ The branch then got the change with Debian, Fedora, Kali and shared directories,
 | LAUNCH-004, COEXIST-001 | Several users of an idle root all get it. | On `65eba097` one of three equal exports had failed once in twenty rounds, because Podman refuses to start a root that somebody else has just started. Now twenty rounds of five programs at once: all ran, and the root was stopped again after each. The twenty rounds of three equal exports each had one `created` and two `unchanged`. Fixture: ten rounds of five, which fail without the lock. |
 | ROUTE-004 | Parts of the host are refused by one list. | `linux-image-generic` and `grub-pc`: `host-only` before the root was started. Fedora's `kmod` and `kmod-devel` were planned. |
 
+## Fedora beside Ubuntu and the host
+
+The DNF adapter then learned to tell the programs of a package and what needs it. These observations are of 2026-12-25 from revision `a3271a983ddf79db6c3db8498c0c6f5bd9b18f1d`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392298) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392366), a **KVM guest**. `check_fedora_exports` in [exports.py](../foreign-root/exports.py) had one root of Fedora 45 and one of Ubuntu 24.04, both with their own `jq`, on a host with a third one: 1.8.2 in the VM and 1.7 on the runner. What RPM and DNF say was asked for without Scud.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| LAUNCH-001, EXP-002 | Names with their source do not change what the host's name means. | `jq-fedora-45` and `jq-ubuntu-24.04` each read the marker of their own root, and the first one read `ID=fedora` and `VERSION_ID=45`. `command -v jq` and `jq --version` were the same before and after. |
+| LAUNCH-001 | A name that is taken needs another choice. | `--as jq-ubuntu-24.04` for Fedora's `jq`: `export-name-taken`, and that command still led to Ubuntu. |
+| EXP-001, REGISTRY-001 | The record is of RPM's package. | `fedora:jq`, `x86_64`, 1.8.2-5.fc45, `/usr/bin/jq`, with the environment and generation 1. `rpm --query` had the same version. |
+| REGISTRY-002 | Only what the package brings is offered. | `oniguruma`: `no-entry-point`, also after somebody had put a program `/usr/bin/oniguruma` there. `findutils`: `entry-point-ambiguous` with `find` and `xargs`, which are all that `rpm --query --list` has in `/usr/bin`. `--entry xargs` made `xargs-fedora-45`, which worked. |
+| LAUNCH-002, EXP-003 | Arguments, streams and interruptions are as with Ubuntu. | The same checks with the same results, exit code 7 and `SIGINT` included. |
+| EXP-004, XDG-001, XDG-002 | A menu entry of Fedora's `htop`. | The name says `fedora 45`, the icon is the PNG of the package, and `desktop-file-validate` accepted it in the VM. There, GLib's `gio launch` started `scud launch` with exactly this export. A script took the place of the terminal. `scud unexport` left none of its files. |
+| INTENT-003 | What needs a package is what the package manager says. | `scud why` had the same direct dependents as `dnf5 repoquery --installed --whatrequires`: 1 for `oniguruma`, 22 for `bash`, 130 for `glibc`, 14 for `filesystem`. DNF refused to remove `oniguruma` for the same reason. |
+| REGISTRY-003, RETAIN-003, RETAIN-004 | A rebuild and a removal mean the same as with Ubuntu. | The new root had no `jq`: exit code 125, `export-disabled`, although Ubuntu's root and the host had one. After an installation the same command led to generation 2. The removal of the package took the command along, a copy of its file started nothing, the other two still worked, and the file in `/home` was there. |
+
+In the VM, `jq-fedora-45` was `exp-b2528a624ba4d7d4ee6e1f479b5b630a` for UID 1100, in `env-0aed5fb75071fd9a0b2f33d11d5b4dd2`, with the file SHA-256 `fd5066e9aa7c071bd1fc876561df33d60018e3de39a077e28e6498633926e068`. It was called directly, without a terminal, through `scud launch`.
+
+Fixture, in [entries.rs](../../adapters/dnf/src/entries.rs): conditions as in `(a if b)`, files that are required by their path, and a file without an owner, each with prepared answers of RPM. The script that lists the files of a package is one for both package managers now, and only the command in it differs.
+
 ## Review record
 
 The command `jq-ubuntu-24.04` in the VM:
@@ -90,5 +109,4 @@ The test removed its environments and with them all exports, and found none of t
 
 - A desktop session in which somebody sees and closes a program. No runner has one.
 - A physical computer.
-- Fedora beside Ubuntu, which LAUNCH-001 names. The DNF adapter does not tell the commands of a package, so an export from Fedora is refused with `missing-capability`. The two roots were both Ubuntu, and the third `jq` was the host's.
 - Starting in the caller's directory (LAUNCH-003). It is a change of its own.
