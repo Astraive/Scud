@@ -139,7 +139,8 @@ def observe(machine, host, export, pins, record):
     wait_for(lambda: not machine.windows(), 30)
     wait_for(lambda: not machine.process_facts(seen["program"]), 30)
     closed = steady(machine)
-    codes = exit_codes(machine, container["Id"], seen["started"], {seen["execution"]})
+    # Podman's client and its cleanup can both record the end of one command. They have to agree.
+    codes = sorted(set(exit_codes(machine, container["Id"], seen["started"], {seen["execution"]})))
     left = graphics.changed_pixels(empty, closed, (0, 0, 0, 0))["outside"]
     record["close"] = {"exitCodes": codes, "pixelsLeft": left}
     require(graphics.close_problems(machine.windows(), bool(machine.process_facts(seen["program"])), codes, left),
