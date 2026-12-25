@@ -23,5 +23,10 @@
 - `scud export` and `scud why` work for Fedora environments too, with what RPM says about the files and the requirements of each package.
 - Fedora's image comes from Fedora's own registry now, with the same digest. The copy on `quay.io` is deleted after a day, so no new Fedora environment could be made.
 - An approved plan for a Fedora environment is no longer refused as out of date only because DNF listed its repositories in another order.
+- Added `scud update --all`, which updates all environments of the user and then the host. Each has its own plan, approval and record, and the command only succeeds if every one of them did. An interruption lets the change that has begun come to its end.
+- Plans have the dates of the package lists that they were made from.
+- An operation without a known outcome blocks changes in its own environment only, and nothing any more once that has a new root.
+- Added `scud doctor`, which names what needs attention and the command that leads on, and says so if it could not look at something. It changes and starts nothing.
+- Added `scud inspect`, which shows one operation without names, paths, addresses and other private data, for somebody else to read.
 
 No software releases have shipped.

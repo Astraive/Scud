@@ -750,7 +750,7 @@ An online archive may contain only manifests/locks and resolve/download missing 
 | `scud remove <package>` | Solver-checked removal preview |
 | `scud update --all` | Coordinated per-root upgrades |
 | `scud update --env <id>` | Upgrade one environment |
-| `scud history` / `scud inspect <transaction-id>` | Durable transaction receipts |
+| `scud history` / `scud inspect <transaction-id>` | Durable transaction receipts, and one of them without private data |
 | `scud rollback <transaction-id>` | Supported recovery plan |
 | `scud sources list` / `scud sources refresh` | Repository administration |
 | `scud env create` / `scud env list` / `scud env enter` | Environment lifecycle |
