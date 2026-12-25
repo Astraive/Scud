@@ -9,6 +9,8 @@ from lifecycle import CREATE, clean, expect, heading
 PATH = 'export PATH="$HOME/.local/bin:$PATH"; '
 MARKER = "/etc/scud-marker"
 JQ = "jq-ubuntu-24.04"
+FEDORA = "create {} --distro fedora --release 45"
+FEDORA_JQ = "jq-fedora-45"
 
 
 class Host:
@@ -92,14 +94,19 @@ def check_exports(lab, native):
     expect(lab.host() == before, "the host's packages, repositories and keyrings are unchanged")
     for name in ("work", "play"):
         lab.scud(f"remove {name} --yes")
+    gone(host)
+    print(f"{time.monotonic() - started:.0f} seconds")
+
+
+def gone(host):
+    lab = host.lab
     expect(host.exports() == [], "an environment takes its exports along")
     # Relative, because the home directory may have `scud` in its own name.
     left = lab.text("cd ~/.local && find bin share/applications share/icons -type f 2> /dev/null; true")
     print("     left: " + " ".join(left.split()))
-    expect("scud" not in left and JQ not in left, "and none of their files is left")
+    expect(not any(name in left for name in ("scud", JQ, FEDORA_JQ)), "and none of their files is left")
     lab.text("rm -r ~/.local/share/scud/exports ~/.local/share/scud/intents.json")
     clean(lab)
-    print(f"{time.monotonic() - started:.0f} seconds")
 
 
 def commands(host):
@@ -124,21 +131,21 @@ def commands(host):
     expect(host.run("command -v jq && jq --version") == own, "and `jq` is still the host's own")
 
 
-def streams(host):
+def streams(host, jq=JQ):
     heading("Arguments, streams, exit codes and interruptions")
     words = ["", "a  b", "$(touch evil) `x`", "it's \"x\"", "--json", "two\nlines", "*"]
     line = " ".join(shlex.quote(word) for word in words)
-    code, output, _ = host.run(f"{JQ} -n -c '$ARGS.positional' --args -- {line} < /dev/null")
+    code, output, _ = host.run(f"{jq} -n -c '$ARGS.positional' --args -- {line} < /dev/null")
     print("     " + output.strip())
     expect(code == 0 and json.loads(output) == words, "every argument arrives as it is")
     script = "head -c 3000000 /dev/urandom | base64 -w 0 > /tmp/scud-in"
     host.lab.text(script)
-    _, output, _ = host.run(f"{JQ} -R -j . < /tmp/scud-in | cmp - /tmp/scud-in && echo same; rm /tmp/scud-in")
+    _, output, _ = host.run(f"{jq} -R -j . < /tmp/scud-in | cmp - /tmp/scud-in && echo same; rm /tmp/scud-in")
     expect(output == "same\n", "4 million bytes go in and come out")
-    code, output, errors = host.run(f"""{JQ} -n '"wrong\\n" | halt_error(7)' < /dev/null""")
+    code, output, errors = host.run(f"""{jq} -n '"wrong\\n" | halt_error(7)' < /dev/null""")
     expect((code, output, errors) == (7, "", "wrong\n"), "the exit code and the errors are the program's own")
     began = time.monotonic()
-    code, _, _ = host.run(f"sleep 6 | timeout --preserve-status --signal INT 3 {JQ} .")
+    code, _, _ = host.run(f"sleep 6 | timeout --preserve-status --signal INT 3 {jq} .")
     took = time.monotonic() - began
     states = {one["state"] for one in host.lab.scud("list")["payload"]["observed"]}
     expect(code != 0 and took < 12 and states == {"stopped"}, f"SIGINT ends it with {code}, and its root is stopped again")
@@ -275,15 +282,21 @@ def taken_ids(host):
         host.lab.operator(f"sudo rm {own}")
 
 
-def opened(host, export):
+def through_glib(host, export, file=""):
     """GLib, which most desktops use, reads the entry. The terminal is a script that writes down what it gets."""
     host.lab.text("""printf '#!/bin/sh\\nprintf "%%s\\\\n" "$@" > /tmp/scud-opened\\n' > ~/.local/bin/xdg-terminal-exec
         chmod +x ~/.local/bin/xdg-terminal-exec; echo x > '/tmp/a  b.txt'""")
-    entry = export["files"][0]["path"]
-    code, output, errors = host.run(f"gio launch {entry} '/tmp/a  b.txt'; sleep 1; cat /tmp/scud-opened")
+    code, output, errors = host.run(f"gio launch {export['files'][0]['path']} {file}; sleep 1; cat /tmp/scud-opened")
     print("     " + (output + errors).replace("\n", "\n     "))
-    expect(code == 0 and output.splitlines()[-4:] == ["launch", export["id"], "--", "/tmp/a  b.txt"],
-           "GLib starts exactly this export, with the file as one argument")
+    host.lab.text("rm ~/.local/bin/xdg-terminal-exec /tmp/scud-opened '/tmp/a  b.txt'")
+    expect(code == 0, "GLib starts the entry")
+    return output.splitlines()
+
+
+def opened(host, export):
+    words = through_glib(host, export, "'/tmp/a  b.txt'")
+    expect(words[-4:] == ["launch", export["id"], "--", "/tmp/a  b.txt"],
+           "it starts exactly this export, with the file as one argument")
     default = "gio mime text/plain | head -1"
     host.lab.text("mkdir -p ~/.config && printf '[Default Applications]\\ntext/plain=own.desktop\\n' "
                   "> ~/.config/mimeapps.list && printf '[Desktop Entry]\\nType=Application\\nName=Own\\nExec=true\\n' "
@@ -307,8 +320,7 @@ def opened(host, export):
     host.scud("unexport scud-second")
     expect(host.run(default)[1] == before, "and without both the user's own one")
     host.export("micro --desktop --env work")
-    host.lab.text("rm ~/.config/mimeapps.list ~/.local/share/applications/own.desktop ~/.local/bin/xdg-terminal-exec "
-                  "/tmp/scud-opened '/tmp/a  b.txt'")
+    host.lab.text("rm ~/.config/mimeapps.list ~/.local/share/applications/own.desktop")
 
 
 def retention(host, arguments):
@@ -421,3 +433,134 @@ def host_parts(host):
                f"{package} is refused, and no root was started for that")
     plan = host.scud("install jq --env work --dry-run")
     expect(plan["status"] == "success", "an ordinary program is planned")
+
+
+def check_fedora_exports(lab, native):
+    """The programs of a root whose packages RPM keeps, beside those of Ubuntu's root and the host."""
+    started = time.monotonic()
+    before = lab.host()
+    host = Host(lab, native, names=("work",))
+    host.create("fedora", FEDORA)
+    fedora_command(host)
+    streams(host, FEDORA_JQ)
+    fedora_entries(host)
+    fedora_desktop(host)
+    fedora_dependents(host)
+    fedora_changes(host)
+    expect(lab.host() == before, "the host's packages, repositories and keyrings are unchanged")
+    for name in ("work", "fedora"):
+        lab.scud(f"remove {name} --yes")
+    gone(host)
+    print(f"{time.monotonic() - started:.0f} seconds")
+
+
+def fedora_command(host):
+    heading("fedora: a command beside the ones of Ubuntu and the host")
+    own = host.run("command -v jq && jq --version")
+    expect(own[0] == 0, f"the host has a jq: {' '.join(own[1].split())}")
+    for name in ("work", "fedora"):
+        host.change(f"install jq --env {name}")
+    _, export = host.export("jq --env fedora")
+    print(json.dumps(export, indent=2))
+    provider = export["provider"]
+    version = host.inside("fedora", "rpm --query --queryformat '%{VERSION}-%{RELEASE}' jq")
+    expect((export["name"], provider["environmentId"], provider["sourceId"], provider["package"], provider["arch"],
+            provider["versionRaw"], provider["executable"])
+           == (FEDORA_JQ, host.ids["fedora"], "fedora", "jq", "x86_64", version, "/usr/bin/jq"),
+           f"the record has the root and the package {version} that RPM has")
+    host.export("jq --env work")
+    taken, _ = host.export(f"jq --env fedora --as {JQ}")
+    expect(taken["codes"] == ["export-name-taken"], "Ubuntu's name is not free for it")
+    expect((host.origin(FEDORA_JQ), host.origin(JQ)) == ("fedora", "work"), "each command starts the jq of its own root")
+    release = json.loads(host.run(f"{FEDORA_JQ} -R -s . /etc/os-release")[1])
+    print("     " + release.splitlines()[0])
+    expect("\nID=fedora\n" in release and "\nVERSION_ID=45\n" in release, "that root is Fedora 45")
+    expect(host.run("command -v jq && jq --version") == own, "and `jq` is still the host's own")
+
+
+def fedora_entries(host):
+    heading("fedora: what a package offers")
+    none, _ = host.export("oniguruma --env fedora")
+    expect(none["codes"] == ["no-entry-point"], "a library has no command")
+    host.decide("install findutils --env fedora")
+    several, _ = host.export("findutils --env fedora")
+    listed = host.inside("fedora", "rpm --query --list findutils | sed -n 's|^/usr/bin/||p'").split()
+    message = several["diagnostics"][0]["message"]
+    print(f"     {message}")
+    expect(several["codes"] == ["entry-point-ambiguous"] and len(listed) > 1 and all(name in message for name in listed),
+           f"several are a question: {' '.join(listed)}")
+    _, export = host.export("findutils --entry xargs --env fedora")
+    said = host.run(f"printf 'a b' | {export['name']} -n 1 echo")
+    expect(said == (0, "a\nb\n", ""), f"{export['name']} is the one that was named")
+    host.scud(f"unexport {export['name']}")
+    # A program that no package brought, in the place of one.
+    host.inside("fedora", "printf '#!/bin/sh\necho other\n' > /usr/bin/oniguruma && chmod +x /usr/bin/oniguruma")
+    none, _ = host.export("oniguruma --env fedora")
+    expect(none["codes"] == ["no-entry-point"], "a file that RPM does not list is no command of the package")
+    host.inside("fedora", "rm /usr/bin/oniguruma")
+
+
+def fedora_desktop(host):
+    heading("fedora: a desktop entry")
+    host.change("install htop --env fedora")
+    pictures = host.inside("fedora", "rpm --query --list htop | grep -E '^/usr/share/(applications|icons|pixmaps)/.*[.]'")
+    print("     " + pictures.replace("\n", "\n     "))
+    result, export = host.export("htop --desktop --env fedora")
+    if result["status"] != "success":
+        print(json.dumps(result, indent=2))
+    entry, *icons = (file["path"] for file in export["files"])
+    text = host.lab.text(f"cat {entry}")
+    print("     " + text.replace("\n", "\n     "))
+    expect("Terminal=true" in text and export["id"] in text and "fedora" in text, "it names its environment and its export")
+    icon = f"Icon={icons[0].rsplit('/', 1)[1].removesuffix('.png')}" if icons else "Icon=application-x-executable"
+    expect(bool(icons) == (".png" in pictures) and f"\n{icon}\n" in text, "with the PNG of the package if it has one")
+    if host.run("command -v desktop-file-validate")[0] == 0:
+        code, output, errors = host.run(f"desktop-file-validate {entry}")
+        expect(code == 0, f"desktop-file-validate accepts it {output}{errors}")
+    if host.native:
+        words = through_glib(host, export)
+        expect(export["id"] in words and words[words.index(export["id"]) - 1] == "launch", "and exactly this export")
+    host.scud(f"unexport {export['name']}")
+    expect(all(host.run(f"test -e {file}")[0] != 0 for file in (entry, *icons)), "taking it back leaves none of its files")
+
+
+def fedora_dependents(host):
+    heading("fedora: what needs a package")
+    # A package, a library with a file that others require by its path, and one with conditions on it.
+    for name in ("oniguruma", "bash", "glibc", "filesystem"):
+        found, requesters = retention(host, f"{name} --env fedora")
+        direct = {one["name"] for one in found["requiredBy"] if one["needs"] == name}
+        real = set(host.inside("fedora", "dnf5 --quiet --cacheonly repoquery --installed --queryformat '%{name}\n' "
+                                         f"--whatrequires {name}").split()) - {name}
+        print(f"     {name}: {len(direct)}; only Scud: {sorted(direct - real)}, only DNF: {sorted(real - direct)}")
+        expect(requesters == [] and direct == real != set(), f"what needs {name} is what DNF says")
+    found, requesters = retention(host, "jq --env fedora")
+    expect(requesters == ["manual"] and found["package"]["reason"] == "explicit" and found["requiredBy"] == [],
+           "jq was asked for, and nothing else needs it")
+    blocked = host.scud("remove oniguruma --env fedora --dry-run")
+    expect(blocked["codes"] == ["plan-blocked"], "DNF refuses the removal for the same reason")
+
+
+def fedora_changes(host):
+    heading("fedora: a rebuild and a removal")
+    host.inside("fedora", "echo mine > /home/keep")
+    host.create("fedora", "rebuild {}")
+    code, reason = host.origin(FEDORA_JQ)
+    print("     " + reason)
+    expect(code == 125 and "export-disabled" in reason and host.origin(JQ) == "work",
+           "the new root has no jq, and neither Ubuntu's nor the host's is started for it")
+    host.change("install jq --env fedora")
+    [export] = host.exports(FEDORA_JQ)
+    expect(export["provider"]["generation"] == 2 and export["findings"] == [] and host.origin(FEDORA_JQ) == "fedora",
+           "once it has one, the same command leads there")
+    shown = host.scud("remove jq --env fedora --dry-run")["payload"]
+    expect([one["name"] for one in shown["removal"]["exports"]] == [FEDORA_JQ], "the plan of a removal names the command")
+    host.lab.text(f"cp ~/.local/bin/{FEDORA_JQ} /tmp/scud-old")
+    host.change("remove jq --env fedora")
+    code, reason = host.origin("sh /tmp/scud-old")
+    print("     " + reason)
+    host.lab.text("rm /tmp/scud-old")
+    expect(host.run(f"command -v {FEDORA_JQ}")[0] != 0 and code == 125 and export["id"] in reason,
+           "it is gone, and a copy of its file starts nothing")
+    expect(host.origin(JQ) == "work" and host.run("jq --version")[0] == 0, "Ubuntu's and the host's still work")
+    expect(host.inside("fedora", "cat /home/keep") == "mine", "the user's file in /home is still there")
