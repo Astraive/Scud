@@ -350,6 +350,7 @@ mod tests {
             requires_root: false,
             impact: Impact::default(),
             leftovers: None,
+            indexes: Vec::new(),
             synchronizes: false,
             remarks: Vec::new(),
         };

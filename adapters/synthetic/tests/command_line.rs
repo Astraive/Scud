@@ -92,6 +92,7 @@ impl Shell {
             width: self.width,
             foreign: None,
             places: None,
+            interrupted: &|| false,
         };
         let arguments = ["scud"]
             .into_iter()

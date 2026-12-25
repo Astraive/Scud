@@ -172,7 +172,9 @@ impl Backend for World {
     }
 
     fn environments(&self) -> Result<Vec<EnvironmentRecord>> {
-        let views = self.registry.read().unwrap().views().into_iter();
+        let snapshot = self.registry.read();
+        let views = snapshot.map_err(|_| BackendFailure::Unavailable)?.views();
+        let views = views.into_iter();
         let usable = views.filter(|view| view.environment.current.is_some() && view.name.is_some());
         Ok(usable
             .map(|view| {
@@ -344,6 +346,7 @@ impl Backend for World {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: Vec::new(),
         };
         let mut add = |name: &str, cause: ActionCause| {
             let before = has(name).map(|package| package.version_raw.clone());

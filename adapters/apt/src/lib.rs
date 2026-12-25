@@ -240,6 +240,10 @@ impl Backend for AptBackend<'_> {
         self.logged_ending(&root, operation_id, &mut quiet)
     }
 
+    fn leave(&self) {
+        self.roots.leave();
+    }
+
     fn recovery(&self, target: &Target, progress: Progress) -> Result<Recovery> {
         self.roots.recovery(target.identity(), progress)
     }

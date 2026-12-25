@@ -165,6 +165,11 @@ impl<'a> Roots<'a> {
         open().map_err(|error| failure(&error, progress))
     }
 
+    /// Lets go of the root that was used last. It stops if nobody else uses it.
+    pub fn leave(&self) {
+        self.session.take();
+    }
+
     fn checkpoints(&self) -> Checkpoints<'_> {
         Checkpoints {
             registry: &self.registry,

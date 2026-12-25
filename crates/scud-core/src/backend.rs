@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AuthorizedPlan, BackendId, CheckpointId, Completion, Component, Ending, EntryPoints,
-    EnvironmentRecord, Evidence, PackageChange, PackageName, Plan, Proposal, RawRecord, Recovery,
-    RepositoryName, SourceId, Target, Timestamp, VersionConstraint,
+    EnvironmentRecord, Evidence, Examination, PackageChange, PackageName, Plan, Proposal,
+    RawRecord, Recovery, RepositoryName, SourceId, Target, Timestamp, VersionConstraint,
 };
 
 /// What Scud was asked to do, as it appears in results.
@@ -30,6 +30,10 @@ pub enum Operation {
     SourceEnable,
     SourceDisable,
     History,
+    /// Shows one recorded operation without what is about a person.
+    Inspect,
+    /// Says what needs attention.
+    Doctor,
     Reconcile,
     /// Goes back to a checkpoint.
     Rollback,
@@ -394,6 +398,15 @@ pub trait Backend {
     fn ending(&self, _target: &Target, _operation_id: &str) -> Result<Ending, BackendFailure> {
         Err(BackendFailure::Unsupported)
     }
+
+    /// What can be seen of an environment without starting it. It takes no lock.
+    fn examine(&self, _target: &Target) -> Result<Examination, BackendFailure> {
+        Ok(Examination::default())
+    }
+
+    /// Lets go of the environment that was used last, so that its root can stop. Every method
+    /// starts it again if it has to.
+    fn leave(&self) {}
 
     /// What [`checkpoint`](Self::checkpoint) would store, what it would leave out, and why it could
     /// not do it right now. It stores nothing.

@@ -9,8 +9,8 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Digest, InstallReason, PackageCandidate, PackageName, Receipt, SourceId, TargetIdentity,
-    Timestamp,
+    Digest, InstallReason, PackageCandidate, PackageIndex, PackageName, Receipt, SourceId,
+    TargetIdentity, Timestamp,
 };
 
 /// The revision of the rules by which Scud refuses or offers a plan. A plan that was approved
@@ -179,6 +179,27 @@ pub enum BlockerCode {
     LockLeftBehind,
 }
 
+impl fmt::Display for BlockerCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ProviderChoice => "provider-choice",
+            Self::UnsatisfiedDependency => "unsatisfied-dependency",
+            Self::Conflict => "conflict",
+            Self::RequiredBy => "required-by",
+            Self::Protected => "protected",
+            Self::PartialUpgrade => "partial-upgrade",
+            Self::PackageLists => "package-lists",
+            Self::UnsignedSource => "unsigned-source",
+            Self::UnapprovedSource => "unapproved-source",
+            Self::HostOnly => "host-only",
+            Self::Held => "held",
+            Self::StillRequested => "still-requested",
+            Self::Incomplete => "incomplete",
+            Self::LockLeftBehind => "lock-left-behind",
+        })
+    }
+}
+
 /// Something that has to be settled before the plan can be applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -235,6 +256,10 @@ pub struct Proposal {
     /// back. They are for people and not approved.
     #[serde(default)]
     pub remarks: Vec<String>,
+    /// When the package lists in `inputs` were published. Nobody approves a date: the digests say
+    /// which lists they are. Empty when the change uses none, and in older records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<PackageIndex>,
 }
 
 /// The policy that a plan was made under.
@@ -410,6 +435,7 @@ impl Plan {
             leftovers: _,
             synchronizes,
             remarks: _,
+            indexes: _,
         } = &self.proposal;
         let approved = (
             (self.change, &self.package, &self.target, &self.policy),
