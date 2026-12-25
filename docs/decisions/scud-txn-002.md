@@ -27,10 +27,11 @@ It is about every operation in one root that ended as `needs-repair` and that no
 | Root | How | Why this is enough |
 | --- | --- | --- |
 | Arch | `pacman -Su` with the names of all packages that the operations planned or changed | They are installed again, with every file, script and hook, and the rest of an update is made in the same transaction. So there is never a partial update. The lists are the ones that pacman has: the interrupted update brought them. |
-| Ubuntu, Debian, Kali | `apt-get install --reinstall` with what is `half-installed`, damaged or missing, and then `dpkg --configure --pending` for the rest | dpkg writes down how far it came with each package. What it calls complete is compared with its checksums, because the images tell dpkg not to wait for the disk, and a power cut can leave an empty file in a complete package. |
+| Ubuntu, Debian, Kali | `apt-get install --reinstall` with what is `half-installed` or damaged, and then `dpkg --configure --pending` for the rest | dpkg writes down how far it came with each package. What it calls complete is compared with its checksums, because the images tell dpkg not to wait for the disk, and a power cut can leave an empty file in a complete package. A package whose turn did not come stays as it is, unless another one needs it: these distributions allow that, and `scud update` makes the rest. |
 | Fedora | One transaction of DNF that installs the changed packages again, goes on with an update, and takes away the older one of two versions | RPM does not write down which package it was working on, so all of them count. |
 
 - **APT refuses to work on top of dpkg's own notes** of an interrupted run. `dpkg --set-selections` without any input puts them into dpkg's list and changes no package. For a preview, Scud does the same with a copy in memory.
+- **A damaged package that is only unpacked** goes to dpkg directly. APT announces that it installs such a package again, does not download it, and stops with an internal error. Scud has APT download it, compares its digest once more, and has dpkg unpack it before APT goes on.
 - **Never `--fix-broken`.** APT could then remove what it likes. Every package is named, and a repair that would need more than that shows it in its plan or is blocked.
 - **The reasons stay.** APT calls every package wanted that it was asked for by name, and Scud gives the dependencies their mark back.
 
