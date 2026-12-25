@@ -68,6 +68,13 @@ class Guest(Machine):
                         "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", file,
                         f"laboperator@127.0.0.1:{path}"], check=True)
 
+    def fetch(self, path, file):
+        """Copies a file that only root may read out of the guest."""
+        with file.open("wb") as handle:
+            subprocess.run(["ssh", "-i", self.work / "key", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "laboperator@127.0.0.1",
+                            f"sudo cat {path}"], check=True, stdout=handle)
+
     def cut_power(self):
         self.kill()
         for user in ("laboperator", "scudlab"):
@@ -235,7 +242,10 @@ def system_update(guest):
 
 
 def half_an_update(guest):
-    """Start the complete update and stop in the middle of it. The caller cuts the power."""
+    """Start the complete update and stop in the middle of it. The caller cuts the power.
+
+    Returns the plan, the packages before and at that moment, and what QEMU needs to start this guest again.
+    """
     def lab(version, depends=()):
         script = LAB.format(version=version, depends=" ".join(f"'depend = {name}'" for name in depends))
         guest.operator(f"echo {shlex.quote(script)} | sudo bash -eu")
@@ -254,6 +264,11 @@ def half_an_update(guest):
     plan = guest.scud("update")["payload"]["plan"]
     print(json.dumps({a["name"]: [a["beforeVersionRaw"], a["afterVersionRaw"]] for a in plan["actions"]}))
     print(f"an update of {len(plan['actions'])} packages, which waits after {', '.join(first)}")
+    # As a rescue system has it, for the case that the guest has no kernel of its own afterwards.
+    kernel, initrd = guest.work / "vmlinuz", guest.work / "initrd"
+    guest.fetch("/boot/vmlinuz-linux", kernel)
+    guest.fetch("/boot/initramfs-linux.img", initrd)
+    line = guest.operator("sed 's/BOOT_IMAGE=[^ ]* //' /proc/cmdline").strip()
     guest.operator(f"sudo systemd-run --quiet --unit scud-lab /usr/local/bin/scud update --plan {plan['id']}")
     deadline = time.monotonic() + 600
     while guest.operator("sudo test -e /root/waits && echo yes || true").strip() != "yes":
@@ -265,7 +280,13 @@ def half_an_update(guest):
     # pacman does not synchronize what it unpacks. Without this the disk could have any moment before this one, also one
     # in the middle of a package. `tests/arch-root/faults.py` shows what Scud says to that.
     guest.operator("sync")
-    return plan, before, now
+    # Before the first package, a hook of mkinitcpio deletes the kernel that the update replaces. The last one brings the
+    # new one. In between the machine has none, whoever started pacman.
+    options = ()
+    if guest.operator("test -e /boot/vmlinuz-linux && echo there || echo gone").strip() == "gone":
+        print("there is no kernel in /boot now, so the guest gets the one of before from outside")
+        options = ("-kernel", kernel, "-initrd", initrd, "-append", line)
+    return plan, before, now, options
 
 
 def after_half_an_update(guest, plan, before, now):
@@ -304,6 +325,7 @@ def after_half_an_update(guest, plan, before, now):
     altered = guest.operator(f"sudo pacman -Qkk {names} 2>&1 | grep -E 'SHA256|Size mismatch' | grep -v 'backup file' || true")
     print(altered)
     expect(not altered, "every file has the contents of its package")
+    guest.operator("test -e /boot/vmlinuz-linux")
     return after
 
 
@@ -343,9 +365,9 @@ def main():
         guest.copy(args.scud, "/tmp/scud")
         print(guest.operator(PREPARE.format(snapshot=target["packageSnapshot"])))
         if args.part == "repair":
-            moment = half_an_update(guest)
+            *moment, options = half_an_update(guest)
             guest.cut_power()
-            guest = Guest(work, overlay)
+            guest = Guest(work, overlay, options=options)
             packages = after_half_an_update(guest, *moment)
         else:
             baseline = guest.packages()
