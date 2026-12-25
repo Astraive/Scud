@@ -45,6 +45,8 @@ Decision: [checkpoints](../../docs/decisions/scud-txn-003.md) · Issues [#230](h
 
 One run each. Fedora's layer has the downloaded packages of the update, because its preview needs them.
 
+Together with [the commands for every root](scud-txn-006.md), at `dfe6c2d9`, the same checks passed again on [the runner](https://github.com/Astraive/Scud/actions/runs/51850201029/job/160301070434) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51850201029/job/160301070413).
+
 ## Not run
 
 - A physical computer, aarch64, another file system than those of the two machines, and a disk whose own cache is lost with the power. The end of QEMU stands in for the power cut.
