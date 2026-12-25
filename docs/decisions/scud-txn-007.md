@@ -12,6 +12,8 @@
 | `root-missing` | Podman does not have the current root of an environment. | `scud env rebuild <environment>` |
 | `runtime-not-ready` | Podman has a problem of its own. | `scud env doctor` |
 | `root-unknown` | Podman did not say how a root is. | `podman inspect <root>` |
+| `checkpoint-missing` | Podman does not have what the record calls a checkpoint. | `scud env checkpoint <environment> --remove <checkpoint>` |
+| `checkpoint-unknown` | Podman did not say whether it has one. | `podman image inspect <image>` |
 | `native-lock-held` | pacman's lock, and a process of pacman. | `ps` with that process |
 | `native-lock-left` | pacman's lock without such a process. | `sudo fuser --verbose <lock>` |
 | `native-unreadable` | pacman did not answer. | `scud list` |
@@ -19,6 +21,8 @@
 | `room-low`, `room-unknown` | The file system of packages, roots or records has little room, or cannot be measured. | What shows or frees the room |
 
 - **One cause is one finding.** A root that is gone also has an open operation and a state that is not ready, and a new root settles all of it. One full disk that holds packages, roots and records is named once.
+- **A lost checkpoint is found even if its environment is fine**, because nobody would notice before they need it. The next command makes Scud forget it. That also works if a root was made from it, once Podman has lost that root too. A checkpoint that is being made, or whose command was cut off, is no finding: any later command that changes something removes what is left of it.
+- **Where a root is gone or needs repair, the message names the way back**, if Podman still has a checkpoint. `scud env rebuild` stays the next command, because it works without one.
 - **It starts no root and takes no lock.** So it says nothing about the inside of a root, and that is a part of every answer. A running container would be a change, and a lock could make another Scud fail.
 - **Not known is not fine.** A finding says with `examined` whether Scud could look. If one could not be looked at, the command ends with `insufficient-evidence` and exit code 7. Only if everything was looked at can the answer be that nothing needs attention. With findings and nothing unseen the exit code is 0: the command did what was asked.
 - **A lock is never called stale.** Scud sees processes with the name of pacman, and another program can hold the lock. So the next command finds out whether somebody has the file open, and the message says what that means.
@@ -37,6 +41,7 @@ A record is taken apart completely, field by field, and only what was chosen goe
 | The plan with the names and versions of packages, and the codes of what blocks it | Request IDs |
 | The states with their times and what is between them | Shared directories, keyrings and configuration files |
 | The outcome with every changed package, and how many steps failed | Addresses of repositories |
+| The checkpoint with its size and whether it is still there, or why there is none | The directories that it leaves out |
 | What `scud doctor` finds for this root now | Everything that somebody wrote for people |
 
 A test puts a marker into every text of an operation and of its root, one after the other, and compares the places that are shown with a list.
