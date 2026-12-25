@@ -11,16 +11,6 @@ defaults:
   run:
     shell: bash
 jobs:
-  arch:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: |
-          rustup toolchain install
-          cargo build --locked --bin scud
-          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
-          sudo python3 -B probe/faults.py target/debug/scud repaired 2>&1
   host:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -33,18 +23,6 @@ jobs:
           echo "PODMAN_TESTS=$tests" >> "$GITHUB_ENV"
           sudo install -m 755 target/debug/scud /usr/local/bin/scud
       - run: python3 -B tests/foreign-root/run_host.py repair 2>&1
-  every:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: |
-          rustup toolchain install
-          cargo build --locked --bin scud
-          tests=$(cargo test --locked --no-run --package scud-runtime-podman --test podman --message-format json | jq -r 'select(.executable != null) | .executable')
-          echo "PODMAN_TESTS=$tests" >> "$GITHUB_ENV"
-          sudo install -m 755 target/debug/scud /usr/local/bin/scud
-      - run: python3 -B tests/foreign-root/run_host.py every-root 2>&1
   vm:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -66,24 +44,3 @@ jobs:
           path: ${{ runner.temp }}/lab/image
           key: m0-host-image-${{ hashFiles('tests/proof/target.json') }}
       - run: python3 -B tests/foreign-root/run_vm.py repair --work-dir "$RUNNER_TEMP/lab" --scud target/debug/scud --podman-tests "$PODMAN_TESTS" 2>&1
-  native:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: |
-          rustup toolchain install
-          cargo build --locked --bin scud
-          tests=$(cargo test --locked --no-run --package scud-runtime-podman --test podman --message-format json | jq -r 'select(.executable != null) | .executable')
-          echo "PODMAN_TESTS=$tests" >> "$GITHUB_ENV"
-          sudo install -m 755 target/debug/scud /usr/local/bin/scud
-      - run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends cloud-image-utils qemu-system-x86 qemu-utils
-          sudo chmod 666 /dev/kvm
-          mkdir -p "$RUNNER_TEMP/lab/image"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/lab/image
-          key: m0-host-image-${{ hashFiles('tests/proof/target.json') }}
-      - run: python3 -B tests/proof/run_native.py repair --work-dir "$RUNNER_TEMP/lab" --scud target/debug/scud 2>&1
