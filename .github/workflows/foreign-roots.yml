@@ -140,3 +140,27 @@ jobs:
         run: |
           python3 -B tests/foreign-root/run_vm.py recovery --work-dir "$RUNNER_TEMP/lab" \
             --scud target/debug/scud --podman-tests "$PODMAN_TESTS"
+
+  repair:
+    name: Failures and repair on the runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *build
+      - name: A full disk, a lost network, a stopped root and the way on
+        run: python3 -B tests/foreign-root/run_host.py repair
+
+  arch-repair:
+    name: Failures and repair in an Arch VM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *build
+      - *tools
+      - *image
+      - name: The same, and a power cut in the middle of a change
+        run: |
+          python3 -B tests/foreign-root/run_vm.py repair --work-dir "$RUNNER_TEMP/lab" \
+            --scud target/debug/scud --podman-tests "$PODMAN_TESTS"
