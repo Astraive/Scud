@@ -823,23 +823,50 @@ mod tests {
         found.into_iter().map(own).collect()
     }
 
-    /// Only the parser and the form of the package are checked. Nothing is run.
+    /// The sources that a command names, with the package if it takes one.
+    fn sources(command: Command) -> Vec<String> {
+        let of = |package: String| {
+            let parsed: Result<PackageSelector, _> = package.parse();
+            let selector = parsed.unwrap_or_else(|error| panic!("`{package}`: {error}"));
+            selector.source.map(|source| source.to_string())
+        };
+        match command {
+            Command::Search { package, filters } => {
+                filters.sources.into_iter().chain(of(package)).collect()
+            }
+            Command::Info { package } | Command::Install { package, .. } => {
+                of(package).into_iter().collect()
+            }
+            Command::Sources { command } => match command {
+                SourcesCommand::List => Vec::new(),
+                SourcesCommand::Refresh { sources } => sources,
+                SourcesCommand::Approve { source, .. }
+                | SourcesCommand::Disable { source, .. }
+                | SourcesCommand::Enable { source } => vec![source],
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// Only the parser, the form of the package and its source are checked. Nothing is run.
     #[test]
     fn the_commands_of_the_documentation_exist() {
         let start = include_str!("../../../README.md");
         let walk = include_str!("../../../docs/try-scud.md");
         let reference = include_str!("../../../docs/reference/command-line.md");
+        // The native source, and each one that a page configures.
+        let configured = [walk, reference].into_iter().flat_map(str::lines);
+        let configured = configured.filter_map(|line| line.strip_prefix("id = \""));
+        let known: Vec<_> = configured
+            .filter_map(|id| id.strip_suffix('"'))
+            .chain(["arch"])
+            .collect();
         for (page, at_least) in [(start, 9), (walk, 18), (reference, 40)] {
             let found = commands(page);
             assert!(found.len() >= at_least, "{found:#?}");
             for line in found {
-                let package = match Arguments::try_parse_from(line.split_whitespace()) {
-                    Ok(parsed) => match parsed.command {
-                        Command::Search { package, .. }
-                        | Command::Info { package }
-                        | Command::Install { package, .. } => package,
-                        _ => continue,
-                    },
+                let command = match Arguments::try_parse_from(line.split_whitespace()) {
+                    Ok(parsed) => parsed.command,
                     Err(error) if error.kind() == ErrorKind::DisplayVersion => continue,
                     // The reference also speaks of a command by its name alone.
                     Err(error)
@@ -854,8 +881,12 @@ mod tests {
                     }
                     Err(error) => panic!("`{line}`: {error}"),
                 };
-                let parsed: Result<PackageSelector, _> = package.parse();
-                assert!(parsed.is_ok(), "`{line}`: {parsed:?}");
+                for source in sources(command) {
+                    assert!(
+                        known.contains(&&*source),
+                        "`{line}`: there is no `{source}`"
+                    );
+                }
             }
         }
     }
