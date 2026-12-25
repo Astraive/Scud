@@ -60,12 +60,12 @@ fn blocker(code: BlockerCode, message: impl Into<String>) -> Blocker {
 }
 
 /// What to ask APT for, from a plan that it has answered.
-fn request(plan: &Plan) -> Result<Vec<String>> {
+fn request(plan: &Plan, installed: &[InstalledPackage]) -> Result<Vec<String>> {
     if plan.change == ChangeRequest::Update {
         return Ok(UPGRADE.map(str::to_owned).into());
     }
     if plan.change == ChangeRequest::Repair {
-        return Ok(repair::request(&plan.proposal.actions));
+        return Ok(repair::request(&plan.proposal.actions, installed));
     }
     let mut actions = plan.proposal.actions.iter();
     let requested = actions
@@ -243,11 +243,20 @@ impl AptBackend<'_> {
         plan: &Plan,
         progress: Progress,
     ) -> Result<Vec<Evidence>> {
-        let request = request(plan)?;
+        let is_repair = plan.change == ChangeRequest::Repair;
+        let before = match is_repair {
+            true => installed(root, progress)?,
+            false => Vec::new(),
+        };
+        let request = request(plan, &before)?;
         progress("Downloading the packages");
-        let first: &[&str] = match plan.change {
-            ChangeRequest::Repair => &["/usr/bin/sh", "-c", repair::FOLDED, "sh"],
-            _ => &[],
+        let stuck = plan.proposal.actions.iter();
+        let stuck = stuck.filter(|action| repair::is_stuck(action, &before));
+        let stuck: Vec<_> = stuck.filter_map(repair::versioned).collect();
+        let stuck = stuck.join(" ");
+        let first: &[&str] = match is_repair {
+            true => &["/usr/bin/sh", "-c", repair::FETCHED, "sh", &stuck],
+            false => &[],
         };
         let words = [
             "/usr/bin/apt-get",
@@ -313,8 +322,8 @@ impl AptBackend<'_> {
         progress: Progress,
     ) -> Result<Completion> {
         let plan = authorized.plan();
-        let request = request(plan)?;
         let run = |root: &scud_runtime::Root, before: &[InstalledPackage], progress: Progress| {
+            let request = request(plan, before)?;
             let guard = GUARD.replace("@PLAN@", Digest::of(expected(plan, before)?).as_str());
             let (mark, guard) = (
                 mark(operation_id),
@@ -343,9 +352,17 @@ impl AptBackend<'_> {
                 "-o",
                 "Dir::Log::History=history.log",
             ];
-            let marks = repair::dependencies(&plan.proposal.actions);
+            let actions = &plan.proposal.actions;
+            let marks = repair::dependencies(actions);
+            let stuck = actions.iter();
+            let stuck = stuck.filter(|action| repair::is_stuck(action, before));
+            let stuck: String = stuck
+                .filter_map(|action| action.artifact.as_ref())
+                .map(|file| format!("{}  {}\n", file.sha256, file.file_name))
+                .collect();
+            let script = repair::FINISHED;
             let first: &[&str] = match plan.change {
-                ChangeRequest::Repair => &["/usr/bin/sh", "-c", repair::FINISHED, "sh", &marks],
+                ChangeRequest::Repair => &["/usr/bin/sh", "-c", script, "sh", &stuck, &marks],
                 _ => &[],
             };
             let words = first.iter().copied().chain(own).chain(OPTIONS);
@@ -606,7 +623,7 @@ fn gone(package: &InstalledPackage, cause: ActionCause) -> Action {
 fn expected(plan: &Plan, installed: &[InstalledPackage]) -> Result<String> {
     let actions = plan.proposal.actions.iter();
     let mut lines = actions
-        .filter(|action| action.effect != Effect::Configure)
+        .filter(|action| action.effect != Effect::Configure && !repair::is_stuck(action, installed))
         .map(|action| {
             let mut before = installed.iter().filter(|one| one.name == action.name);
             let (old, old_arch) = before.next().map_or(("-", "-"), |old| {

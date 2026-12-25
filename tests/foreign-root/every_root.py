@@ -237,7 +237,6 @@ def check_diagnosis(lab, fine, broken, lost, receipts):
     print(text)
     expect(text.startswith("Nothing needs attention."), "which it says")
     expect(fine.version() != fine.old, "the root that was fine is what it was")
-    expect(broken.version() != broken.old, "and the other one has what its update was for")
 
 
 def check_report(lab, receipt):

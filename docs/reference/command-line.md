@@ -18,6 +18,7 @@ This is the contract of the commands on `main`. Nothing here has been released. 
 | `scud update` | What updating every package would do. It is done once you agree. |
 | `scud update --all` | The same for [all your environments and the host](#updating-every-root), one after the other. |
 | `scud rollback <operation>` | What [going back](#checkpoints-and-the-way-back) to the time before an update of an environment would mean. With `--yes` it is done. |
+| `scud repair` | What [finishing a change](#repairing-what-a-change-left-behind) that did not end as planned would do. It is done once you agree. |
 | `scud history [<operation>]` | The recorded operations. |
 | `scud inspect <operation>` | One operation [without private data](#a-report-for-somebody-else). |
 | `scud doctor` | [What needs attention](#what-needs-attention), and which command leads on. It changes and starts nothing. |
@@ -127,7 +128,7 @@ There is no option that accepts whatever plan comes up. `--wait <seconds>` says 
 
 With `--request <ID>`, repeating the command is safe, for example in a script that lost the connection: the second time shows what became of the first one and starts nothing. It does not matter what Scud would choose by now: the record has the command as it was typed, and the answer is the one of the first time, also when that needs repair or when nobody knows how it ended. The ID counts for exactly this command, and only as long as the environment has the same root. Naming another environment with `--env` asks for another operation there.
 
-- **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
+- **Blocked plans.** Nobody chose between several providers, a dependency is missing, packages conflict, an installed package needs the one to be removed, `HoldPkg` or `IgnorePkg` protects it, a repository does not require trusted signatures, the lock of a pacman that is gone was left behind, or the system is older than its package lists. The last one would be a partial upgrade: run `scud sources refresh` and `scud update` first.
 - **Unknown is not none.** pacman does not say whether a package starts a service or needs a restart, so the plan says `unknown`.
 - **Removal** takes only the named package. Dependencies that nothing else needs and changed configuration files, which pacman keeps as `.pacsave`, are listed but not part of the plan.
 - **Nothing to do** ends with exit code 3, and with a receipt of its own if the plan was to be applied. A package that is installed as a dependency stays one, and Scud says so.
@@ -168,7 +169,24 @@ Each change is recorded in `/var/lib/scud/operations` before pacman starts. Its 
 
 `scud history <operation>` also shows the states that it went through, with the time and who answers for each: `planned`, `verified`, `applied`, `reconciled`, and `finalized` or `repair-required`. [What they mean](../decisions/scud-txn-001.md) has its own page.
 
-pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started. Run them again, or install the packages once more with `pacman -S`, unless you know that pacman ended normally.
+pacman logs the end of a transaction before it runs its last hooks, which for example build the image that the system boots from. If Scud was interrupted, only that log is left, so `scud reconcile` answers `needs-repair` even when every package is as planned. It names the hooks that were started.
+
+### Repairing what a change left behind
+
+`scud repair` finishes what an operation with the outcome `needs-repair` has left, with the package manager of the same root. With `--env <environment>` it is about an environment, otherwise about the host. [How this works](../decisions/scud-txn-002.md) has its own page.
+
+```sh
+scud reconcile         # after an interruption: what became of it
+scud repair            # what a repair would do
+sudo scud repair       # the same, with the question whether to do it
+```
+
+- **It is a change like any other**, with a plan, an approval and a receipt. The preview and the receipt name the operations that it finishes.
+- **What it does.** On Arch and in Fedora it installs the packages of these operations again, with their scripts and hooks, and makes the rest of an interrupted update. In Ubuntu, Debian and Kali, dpkg knows how far it came, so only what is incomplete or damaged is done again, and `scud update` makes the rest.
+- **Nothing left to do** ends with exit code 3, so repeating it is safe. A repair that is interrupted is repaired in the same way.
+- **What it never does.** It removes no lock, overwrites no file, removes no package to make others fit, and repairs neither a damaged package database nor a boot loader. If something like that is in the way, nothing changes, and the answer names it and a way on.
+- **pacman's lock after a power failure.** Scud blocks the plan with `lock-left-behind` and leaves the file where it is. Make sure that no package manager runs, delete it, and repeat the command.
+- **Repeating an interrupted installation** is still up to you if its package had not had its turn: a repair completes what was begun.
 
 ### A report for somebody else
 
@@ -256,7 +274,7 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 - A plan is blocked if a repository is not one of the approved ones or the package manager is configured to look elsewhere, a package list is not the one that its release names, Kali's archive has moved on from the approved snapshot, a hold stands in the way, a package is only partly installed, or a removal would take others with it.
 - A removal keeps configuration files and dependencies, and says which.
 - `scud update` never removes a package. It says what it leaves alone.
-- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete and, in Fedora, DNF's last transaction has ended. Until then, either finish it with `podman start <root>` and `podman exec <root> dpkg --configure -a` (in Fedora repeat the change with `dnf5`, after `dnf5 remove --duplicates` if packages are there twice), or make a new root with `scud env rebuild`, which has no packages of the old one but the same `/home`. `scud env inspect` names the root.
+- After a change that did not end well the environment is `needs-repair` and starts nothing. `scud reconcile` looks again and makes it usable once every package is complete and, in Fedora, DNF's last transaction has ended. Until then there are three ways: [`scud repair --env <environment>`](#repairing-what-a-change-left-behind) finishes the change, `scud rollback` goes back to [the checkpoint](#checkpoints-and-the-way-back) of an update, and `scud env rebuild` makes a new root, which has no packages of the old one but the same `/home`.
 
 ### Checkpoints and the way back
 
@@ -401,7 +419,9 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `no-entry-point` | The package has no such command or desktop file. |
 | `entry-point-ambiguous` | The package has several. The message names them for `--entry`. |
 | `desktop-entry-unsupported` | The desktop file needs something that Scud cannot give, such as your screen. The message says what. |
-| `backend-unavailable` | The package authority could not be reached. Nothing was attempted. |
+| `backend-unavailable` | The package authority could not be reached, or a file could not be downloaded. Nothing was changed. |
+| `no-space-left` | There is no room for the change. Nothing was changed. |
+| `package-database-damaged` | The records of some packages in the package manager's own database are incomplete. The message names them. |
 | `backend-busy` | Another package manager or Scud holds the lock. Nothing was changed. |
 | `permission-denied` | The backend refused access, or the change needs root. |
 | `stale-plan` | The approved plan is not the current one. The message names what changed, and the payload has the current plan. |
@@ -412,11 +432,11 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `not-approved` | The answer was no, or nobody could be asked. With `--all`, the plan of this root was not named. |
 | `not-started` | Scud was interrupted before the turn of this root. Nothing changed there. |
 | `not-every-root` | Some roots are not as asked. The message names them with their reasons. |
-| `not-applied` | pacman reported a success, but nothing changed. |
+| `not-applied` | Nothing changed, although pacman reported a success or was started. |
 | `needs-repair` | The packages are not as planned, or it is not known whether every script and hook has finished. |
-| `operation-unresolved` | The outcome of an operation is not known. Run `scud reconcile`. |
+| `operation-unresolved` | The outcome of an operation is not known. Run `scud reconcile`. Together with `journal-unusable`: the change was made, and only its record could not be written. |
 | `unknown-operation` | There is no such operation. |
-| `journal-unusable` | The record of operations cannot be read or written, so nothing was started. |
+| `journal-unusable` | The record of operations cannot be read or written. Alone, it means that nothing was started. |
 | `verification-failed` | An artifact or signature did not verify. |
 | `partial-change` | Only part of a change was made. |
 | `configuration-pending` | Warning: the change is made, and somebody has to compare configuration files. |
