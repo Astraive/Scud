@@ -11,6 +11,7 @@
 | The network, after the download | Nothing: the change needs it no more. In Fedora the preview has downloaded the packages already. | |
 | No room for the packages, before the package manager begins | `no-space-left` | Every package as before |
 | No room for the packages, in the middle | `needs-repair` with the package manager's own message | What the receipt lists |
+| No room for Podman's storage, in the middle | `operation-unresolved`. Podman cannot even say how the root is. | What `scud reconcile` finds once there is room |
 | No room for Scud's record, before the change | `journal-unusable`. The package manager is not started. | Every package as before |
 | No room for Scud's record, in the middle | `operation-unresolved` and `journal-unusable`. The package manager comes to its end. | An open operation, whose outcome `scud reconcile` finds later |
 | The power, or Scud and the package manager together | An open operation | `scud reconcile` compares the packages with those of before |
