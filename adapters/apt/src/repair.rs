@@ -23,13 +23,25 @@ use crate::{
 type Result<T> = std::result::Result<T, BackendFailure>;
 
 /// Runs a command after dpkg has put the notes of an interrupted run into its list. Without that
-/// APT refuses to work. No package changes.
-pub const FOLDED: &str = r#"dpkg --set-selections < /dev/null && exec "$@""#;
+/// APT refuses to work. No package changes. Then APT also downloads the packages for which
+/// [`is_stuck`] says that the command did not.
+pub const FETCHED: &str = r#"stuck=$1; shift
+dpkg --set-selections < /dev/null && "$@" || exit
+test -n "$stuck" || exit 0
+eval "$(apt-config shell cache Dir::Cache::archives/d)"
+cd "$cache" && exec apt-get download $stuck"#;
 
-/// The same, and then lets dpkg do what APT does not count: waiting triggers. APT calls every
-/// package wanted that it was asked for by name, so those that were not get their mark back.
-pub const FINISHED: &str = r#"dependencies=$1; shift
-dpkg --set-selections < /dev/null && "$@" &&
+/// Unpacks some packages with dpkg, whose digests and files are in the first word, and lets APT do
+/// the rest. Then dpkg does what APT does not count: waiting triggers. APT calls every package
+/// wanted that it was asked for by name, so those that were not get their mark back.
+pub const FINISHED: &str = r#"stuck=$1; dependencies=$2; shift 2
+dpkg --set-selections < /dev/null || exit
+test -z "$stuck" || (
+    eval "$(apt-config shell cache Dir::Cache::archives/d)"
+    cd "$cache" && printf %s "$stuck" | sha256sum --check --quiet - &&
+        dpkg --force-confdef --force-confold --unpack $(printf %s "$stuck" | cut -c 67-)
+) || exit
+"$@" &&
     dpkg --force-confdef --force-confold --configure --pending &&
     { test -z "$dependencies" || apt-mark auto $dependencies > /dev/null; }"#;
 
@@ -45,15 +57,27 @@ pub struct Lists<'l> {
     pub problems: Vec<Blocker>,
 }
 
+/// Whether APT would only finish the last steps of this package, although it says in its
+/// simulation that it installs it again. Then it stops with `Internal Error, No file name for`.
+/// So dpkg gets the file from Scud.
+pub fn is_stuck(action: &Action, installed: &[InstalledPackage]) -> bool {
+    let mut own = installed.iter().filter(|one| one.name == action.name);
+    let state = own.next().and_then(|one| one.incomplete.as_deref());
+    action.effect == Effect::Reinstall && matches!(state, Some("unpacked" | "half-configured"))
+}
+
 /// What to ask APT for, from a plan that it has answered.
-pub fn request(actions: &[Action]) -> Vec<String> {
-    let files = actions.iter().filter(|action| action.artifact.is_some());
-    let names = files.filter_map(|action| {
-        let version = action.after_version_raw.as_ref()?;
-        Some(format!("{}={version}", action.name))
-    });
+pub fn request(actions: &[Action], installed: &[InstalledPackage]) -> Vec<String> {
+    let own = actions.iter().filter(|action| !is_stuck(action, installed));
     let fixed = ["install", "--reinstall"].map(str::to_owned);
-    fixed.into_iter().chain(names).collect()
+    fixed.into_iter().chain(own.filter_map(versioned)).collect()
+}
+
+/// `jq=1.7.1`, if the plan has a file for it.
+pub fn versioned(action: &Action) -> Option<String> {
+    let version = action.after_version_raw.as_ref()?;
+    action.artifact.as_ref()?;
+    Some(format!("{}={version}", action.name))
 }
 
 /// The planned packages that nobody asked for, as words of a script.
@@ -187,11 +211,47 @@ fn damaged(changed: &str) -> BTreeSet<String> {
 
 #[cfg(test)]
 mod tests {
+    use scud_core::{Artifact, Digest};
+
     use super::*;
 
     #[test]
     fn a_changed_configuration_file_is_no_damage() {
         let text = "libjq1   /usr/lib/libjq.so\nnano c /etc/nanorc\nlibjq1   /usr/lib/other\n";
         assert_eq!(damaged(text), ["libjq1".to_owned()].into());
+    }
+
+    #[test]
+    fn dpkg_gets_what_apt_would_only_configure() {
+        let action = |name: &str| Action {
+            effect: Effect::Reinstall,
+            cause: ActionCause::Repair,
+            name: name.to_owned(),
+            arch: "amd64".to_owned(),
+            before_version_raw: Some("1".to_owned()),
+            after_version_raw: Some("1".to_owned()),
+            reason: InstallReason::Explicit,
+            artifact: Some(Artifact {
+                source_id: "ubuntu-24.04".parse().unwrap(),
+                repository: "noble".to_owned(),
+                file_name: format!("{name}_1_amd64.deb"),
+                sha256: Digest::of(name),
+            }),
+        };
+        let package = |(name, state): (&str, Option<&str>)| InstalledPackage {
+            name: name.to_owned(),
+            arch: "amd64".to_owned(),
+            version_raw: "1".to_owned(),
+            reason: InstallReason::Explicit,
+            incomplete: state.map(str::to_owned),
+        };
+        let installed = [
+            ("nano", Some("half-configured")),
+            ("jq", Some("half-installed")),
+            ("hello", None),
+        ];
+        let actions = installed.map(|(name, _)| action(name));
+        let request = request(&actions, &installed.map(package));
+        assert_eq!(request, ["install", "--reinstall", "jq=1", "hello=1"]);
     }
 }
