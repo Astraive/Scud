@@ -55,4 +55,5 @@ In an environment there are two other ways: [`scud rollback`](scud-txn-003.md) t
 - Who asked for the package of an interrupted installation is recorded when the installation is repeated, not by the repair.
 - A changed configuration file is not damage, and no repair touches it.
 - pacman does not wait for the disk. After a power cut an unpacked file can be empty although its package counts as installed. A repair installs all packages of the operation again, but it cannot know about packages that another program has changed shortly before.
-- Scud repairs neither the boot loader nor a kernel that does not start. On Arch, `scud repair` needs a system that runs.
+- **After a power failure during an update of the kernel, an Arch machine may not start.** A hook of mkinitcpio deletes the old kernel from `/boot` before the first package, and the last hook brings the new one. That is so with pacman alone too. Scud cannot run on a machine that does not start: it needs a rescue system first, with the old kernel or with `arch-chroot`. The repair then runs the hook that brings the kernel of the plan.
+- Scud repairs neither the boot loader nor its configuration.
