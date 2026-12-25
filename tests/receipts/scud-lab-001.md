@@ -2,6 +2,8 @@
 
 [Target sheet](../../docs/decisions/scud-lab-001.md) · [Issue #10](https://github.com/Astraive/Scud/issues/10) · [Source baseline](https://github.com/Astraive/Scud/tree/0a659a872a055dfb8fb2dac3a3b6d55bcd40286e)
 
+The pair was approved on 2026-12-24. The [approved run](#2026-12-25-utc-the-approved-pair) is at the end; the sections before it are kept as they were written.
+
 **2026-12-16 UTC.** Document and artifact checks only. Self-check by Astra 6.3 xhigh, independent reviewer pending. No host or guest was prepared for an experiment. The available Debian machine is not the proposed Arch pacman host.
 
 | Check | Expected | Observed |
@@ -36,3 +38,28 @@
 ## 2026-12-22 UTC: offline media window lapsed
 
 The proposed outer cutoff of `2026-12-22T00:00:00Z` for the Ubuntu APT candidate passed with no run. The media has no current window. Review a new cutoff, and a refreshed snapshot if one is needed, before any use. Nothing else was measured on this date.
+
+## 2026-12-25 UTC: the approved pair
+
+[Approved run cli-51797511505-1](https://github.com/Astraive/Scud/actions/runs/51797511505) at `d9dc314563159df699d9582ad1e65aa83b54ecc6`, in a disposable Arch VM under KVM. [Record](m0-cli-approved.json), [receipt](scud-proof-001.md).
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| Review the approved sheet beside one with an unpinned guest tag | The approved sheet resolves host and guest independently. | [target.json](../proof/target.json) has a digest for each. In the run, the host image had the pinned SHA-256 and a good signature under primary key `1B9A16984A4E8CB448712D2AE0B78BF4326C6F8F`, and the guest was pulled by its manifest digest and said Ubuntu 24.04. |
+| Guest given as `docker.io/library/ubuntu:24.04`, `ubuntu` or nothing (offline fixture, run in the same job) | A mutable tag alone leaves both experiments blocked. | Refused each time with `the guest image is not pinned by digest`, and nothing was said about the host entry, which stayed as it was. Both harnesses make this check before they start a machine. |
+| The approval, read by the harness | It names this target, the CLI run and a baseline owner, and was not edited. | `PASS an organization member's comment approves this target`. The comment is [8023564681](https://github.com/Astraive/Scud/issues/10#issuecomment-8023564681). |
+| Tools and inventory of the prepared host | The pinned ones. | pacman `7.1.0.r9.g54d9411-4`, Podman `6.2.1-1`, Distrobox `1.8.2.6-1`; 209 packages, SHA-256 `3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be` |
+
+The run removed what it had created and its machine was thrown away. The graphical run, and a second use of this approval, are **Not run**.
+
+## Review record
+
+The values of the [approved run](https://github.com/Astraive/Scud/actions/runs/51797511505). Those of the rehearsals follow where they differ.
+
+| Field | Value |
+| --- | --- |
+| Approved image digest | Guest `sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a`, host image SHA-256 `3de1de012f79d1a1f7b06be245563f37074f02502361016419e3dcb35e64cb29`. Both are in the target that [the owner approved](../../docs/decisions/scud-lab-001-approval.md) on 2026-12-24, for the CLI run only. |
+| Tool-preparation cutoff | `2026-12-25T14:13:18Z`. There was no approved cutoff before. |
+| Baseline owner | `@NeerajCodz`, named in the approval. The rehearsals had none. |
+| Reset reference | Sealed prepared disk, SHA-256 `69a794f25b80c9bdc8445e1ec61cf180df86d0dac5377347eeeb16720a567015`. The disk of 2026-12-17 was not used. |
+| Reviewer | Self-check by the author. Independent review happens on the pull request. |

@@ -1,6 +1,6 @@
 # M0 CLI proof: rehearsal receipt
 
-**Rehearsal, not the proof.** The target pair is [proposed, not approved](../../docs/decisions/scud-lab-001-approval.md), so [SCUD-FEAS-002](https://github.com/Astraive/Scud/issues/7), [SCUD-PROOF-001](https://github.com/Astraive/Scud/issues/16), [SCUD-PROOF-002](https://github.com/Astraive/Scud/issues/18) and [SCUD-PROOF-003](https://github.com/Astraive/Scud/issues/20) stay open and the approved run is **Not run**. This shows that the harness can make every observation those issues ask for.
+**Rehearsal, not the proof.** The proof is the [approved run](scud-proof-001.md) of 2026-12-25. These rehearsals were made before the pair was approved. They showed that the harness can make every observation that [SCUD-FEAS-002](https://github.com/Astraive/Scud/issues/7), [SCUD-PROOF-001](https://github.com/Astraive/Scud/issues/16), [SCUD-PROOF-002](https://github.com/Astraive/Scud/issues/18) and [SCUD-PROOF-003](https://github.com/Astraive/Scud/issues/20) ask for, and are no result of them.
 
 **2026-12-22 UTC**, in disposable Arch VMs under KVM on GitHub-hosted Ubuntu 24.04 runners. A is [cli-51063157788-1](https://github.com/Astraive/Scud/actions/runs/51063157788) at `dd0f0d9cef440416ce48c609283852a78926c3fb`; B is [cli-51064655851-1](https://github.com/Astraive/Scud/actions/runs/51064655851) at `37fd6657bf50ee7d73e5c6d094a769a4d07c02d2`. Both gave these results. The full [records](m0-cli-rehearsals.json) hold the container IDs, times and paths.
 
@@ -16,5 +16,3 @@
 | Native inventory | Equal at every point. | SHA-256 `3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be` before the guest, after the install, before cleanup and after it. |
 
 **Limits:** no display, desktop, other architecture, physical machine or Scud command was tested. Distrobox shares the test home and session with the guest; this is not isolation. Each run also installed Distrobox's own guest packages from the pinned Ubuntu snapshot before the guest baseline was taken; that baseline was the same in both runs, 348 packages.
-
-**To finish the four issues:** the owner approves the pair, then one dispatch of the workflow **M0 CLI proof** with that approval. Its record says `approved` and names the approver and baseline owner.
