@@ -38,11 +38,12 @@ scud sources refresh --env play
 
 ## Add Ubuntu as a source
 
-This needs `curl`, `gpg` and `gpgv`. The keyring comes from the environment. If you already have a `settings.toml`, add the source to it instead.
+This needs `curl`, `gpg` and `gpgv`. The keyring comes from the environment. If you already have a `settings.toml`, the shell does not replace it: add the part from `[[sources]]` on to it yourself.
 
 ```sh
 scud exec play -- cat /usr/share/keyrings/ubuntu-archive-keyring.gpg > ~/ubuntu.gpg
 mkdir -p ~/.config/scud
+set -o noclobber
 cat > ~/.config/scud/settings.toml << END
 schema = 1
 
@@ -58,6 +59,7 @@ repositories = ["main", "universe"]
 mirrors = ["http://archive.ubuntu.com/ubuntu"]
 keyring = "$HOME/ubuntu.gpg"
 END
+set +o noclobber
 scud sources approve ubuntu-updates
 scud sources refresh --source ubuntu-updates
 scud search jq
@@ -80,9 +82,10 @@ The plan says that `jq` goes into `play`, with the libraries that it needs there
 ```sh
 scud remove jq --env play
 scud env remove play --yes
-rm ~/.config/scud/settings.toml ~/ubuntu.gpg
 ```
 
 The first command also takes `ubuntu-jq` away; `scud unexport ubuntu-jq` would do only that. The second one names the volume with `/home` that it keeps, which `podman volume rm` deletes. Scud's own records stay in `~/.local/share/scud` and `~/.local/state/scud`.
+
+The source and its key are left. If `~/.config/scud/settings.toml` was there before, take only the `ubuntu-updates` part out of it. If you made it for this page, delete it. Then `~/ubuntu.gpg` can go too.
 
 If something was interrupted, `scud history` shows what was started and `scud reconcile` finds out how it ended.
