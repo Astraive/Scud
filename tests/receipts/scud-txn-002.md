@@ -1,0 +1,67 @@
+# SCUD-TXN-002 and SCUD-TXN-005: receipt for failures and repair
+
+Decision: [failures and repair](../../docs/decisions/scud-txn-002.md) · Issues [#229](https://github.com/Astraive/Scud/issues/229), [#232](https://github.com/Astraive/Scud/issues/232) · **2026-12-25 UTC**
+
+## Inputs
+
+| Field | Value |
+| --- | --- |
+| Scud | Revision `@SHA@` |
+| Arch root | [Failures and repair against pacman](@ARCH@): the pinned Arch root of [target.json](../arch-root/target.json) with its own pacman 7, as a **chroot** on GitHub's `ubuntu-24.04` machine. The packages that change are made by the test and signed by a key of the test. |
+| Arch VM | [Power cut and repair in an Arch virtual machine](@NATIVE@): a **KVM guest** with its own kernel and systemd, from the image and package snapshot of [target.json](../proof/target.json), updated to the snapshot of [update.json](../proof/update.json). Six of the seven packages are Arch's own, `linux` among them. |
+| Runner | [Failures and repair on the runner](@HOST@): **containers** in the runner's own Podman 4.9, Ubuntu 24.04 and Fedora 45 from the approved images, with the packages of their own archives |
+| Roots in the VM | [Power cut and repair in an Arch VM](@VM@): the same two distributions with Podman 6.2.1 in a **KVM guest** |
+| Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
+
+[faults.py](../arch-root/faults.py), [run_native.py](../proof/run_native.py) and [repair.py](../foreign-root/repair.py) run the real `scud` and the real package managers. What Scud says is compared with `pacman -Q`, `dpkg-query`, `apt-mark` and `rpm`, and with their own logs.
+
+## SCUD-TXN-002: what really happened
+
+| Criterion | Where | Observed |
+| --- | --- | --- |
+| 1. No room for the packages | Arch root | On a file system of 24 MB, pacman refused a package of 40 MB itself: `not-applied` with `not enough free disk space`, and pacman's log had no transaction. When the disk was filled while the packages changed, the outcome was `needs-repair` with `No space left on device`, and the receipt had the two packages that pacman had, and not the third one. A repair on the full disk was `not-applied`. With room it installed both again, and the cut file had all of its contents. |
+| 1. No room in a root | Runner | Podman's storage of a second user was on a small disk, and was filled while Ubuntu and then Fedora updated. Each was `needs-repair`, the message had `No space left on device`, and the receipt had the differences that dpkg has. With room, one repair made it `ready`. |
+| 1. No room for the record | Arch root and runner | Before the change: `journal-unusable`. The log of pacman, and in Ubuntu the one of APT, had no new line, and no package changed. During the change: `operation-unresolved` with `journal-unusable`, and no outcome was claimed. Another change did not start. With room, `scud reconcile` found that the 20 packages in Ubuntu were complete, which is `succeeded`. On Arch it was `needs-repair`, because nobody saw pacman's last hook end. |
+| 2. The network goes away | Arch root and runner | While lists were fetched: `backend-unavailable`, and every file of the old lists had the same digest. While packages were downloaded: `backend-unavailable` with the names of the files. No transaction, no operation, the same packages, and the environment stayed `ready`. After the last file: the same approved plan ended as `succeeded`. In the roots their network device was taken down, and on Arch the test's own mirror stopped answering, once in the middle of a file. |
+| 3. Power cut in a native update | Arch VM | The disk was synchronized while pacman waited in the script of the fourth of seven packages, and then QEMU was killed. After the start the operation was there without an outcome, `scud repair` was refused with `operation-unresolved`, and `scud reconcile` with `backend-busy` because of the lock. After the test had removed the lock, the outcome was `needs-repair` with exactly the four packages that `pacman -Q` had changed. |
+| 3. Power cut in a root | Roots in the VM | QEMU was killed while dpkg and then RPM worked, without synchronizing anything. The operation was there without an outcome, and `scud install` was refused. `scud reconcile` answered `needs-repair`, for Ubuntu with exactly the differences that dpkg and `apt-mark` had, and for Fedora with 10. `pacman -Q` of the guest was the same as before. |
+
+## SCUD-TXN-005: the way on
+
+| Criterion | Where | Observed |
+| --- | --- | --- |
+| 1. Killed between two packages, in a script, and in the last hook | Arch root | Each time one approved repair ended as `succeeded` and named the operation. `pacman -Qu` was empty and `pacman -Qk` missed no file of these packages. The interrupted script ran once more, and the interrupted hook ran to its end. The log had one run of pacman for the repair. |
+| Positive scenario | Arch VM | After the power cut above, the plan of the repair had the seven packages of the first plan: four to install again and three to update, `linux` among them. It was `succeeded` with the versions of the first plan. `pacman -Qu`, `pacman -Qk` and `pacman -Qkk` had nothing to report. After a restart the guest ran the planned kernel 7.3.9-arch1-1, and `scud update` and `scud repair` were `unchanged`. |
+| 2. Ubuntu | Runner, and the VM after a power cut | The root was killed while dpkg installed `build-essential` with 118 others. One repair configured what was left, `dpkg --audit` was empty, `apt-get check` passed, the environment was `ready`, no package was removed, and each had its reason. The host had the same packages. |
+| 2. Fedora | Runner, and the VM after a power cut | The root was killed when RPM had five packages in two versions. The plan of one repair showed the older ones as removals and the rest of the 84 packages. After it, `dnf5 check` passed, no package was there twice, `rpm --verify` found no changed file in 83 packages, and `scud update` had nothing left to do. |
+| 3. The lock was left behind | Arch root | `plan-blocked` with `lock-left-behind`, for a new plan and for one that was approved before. The lock was the same file with the same time, and pacman's database had the same digest. While a real pacman had the lock, the answer was `backend-busy`. |
+| 3. A file that no package owns | Arch root | `plan-blocked` with `conflict` and the path. When the package was not downloaded yet, the preview could not know it: the approved repair downloaded it, ended as `stale-plan` with the path, and did not start pacman. The file had its contents. |
+| 3. A file that is missing | Arch root and runner | `backend-unavailable` with its name, for Ubuntu without a network. No package changed. |
+| 4. Repeating and interrupting | All | Each repair was followed by a second one, which was `unchanged`. On Arch, in Ubuntu and in Fedora a repair was itself interrupted or failed: `needs-repair`, and the next one named both operations and finished them. |
+
+## Fixtures
+
+With a stand-in for the package managers, but Scud's real records:
+
+| Statement | Test |
+| --- | --- |
+| An operation is `not-applied` only if the package manager's log has no beginning, also if somebody looks later | `a_beginning_without_an_end_is_not_called_untouched` |
+| A repair names its operations, needs an approval, and leaves the records of the others as they are | [repair/mod.rs](../../crates/scud-cli/tests/repair/mod.rs) |
+| `scud doctor` names `scud repair`, and the finding goes away with it | `a_root_that_needs_repair_is_finished_with_its_own_package_manager`, `a_change_of_the_host_stays_open_until_it_is_repaired`. With real packages in `every_root.py`. |
+
+## What the runs found
+
+- **A failure that is looked at later could be called `not-applied`.** pacman was killed and left its lock, so Scud could not read the packages at once. `scud reconcile` then believed the report of the failure and did not ask pacman's log. [This job](https://github.com/Astraive/Scud/actions/runs/51851040815/job/160303733288) failed because of it. It is corrected.
+- **APT cannot install a package again that is only unpacked.** It announces that it does, downloads nothing and stops with `Internal Error, No file name for`. [This job](https://github.com/Astraive/Scud/actions/runs/51851040815/job/160303733384) failed because of it. dpkg now gets such a file from Scud, after its digest was compared.
+- **After the power cut in the update of the kernel, the VM did not start by itself.** [GRUB said](https://github.com/Astraive/Scud/actions/runs/51854474613/job/160314753726) `file /boot/vmlinuz-linux not found`. A hook of mkinitcpio deletes the kernel before the first package, whoever starts pacman. So the test gives the guest the old kernel from outside for this one start, as a rescue system would. The start after the repair is the guest's own.
+
+## Cleanup
+
+The Arch root was a copy that was discarded, and the sealed one had the same digest at the end. The users, roots and small disks of the runner were thrown away with it. The changes of the VMs were in overlays that were deleted, and their image was the same afterwards.
+
+## Not run
+
+- **A real loss of power on a physical machine.** Killing QEMU loses what the guest has not written yet, but its disk is a file on a machine that goes on. In the native case the disk was synchronized first, so that every run has the same moment. What pacman had not written then is only in `faults.py`, as an empty record of a package.
+- **A guest that is repaired from a rescue medium with `arch-chroot`.** The repairs in the Arch root ran in a chroot, but not after a power cut.
+- **Debian and Kali.** They have the adapter of Ubuntu.
+- **aarch64.**
