@@ -2,29 +2,21 @@ name: Probe the Fedora image
 'on':
   push:
     branches: [claude/gate-evidence-probe]
-permissions: {}
+permissions:
+  contents: read
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        one: [1, 2, 3, 4, 5, 6]
     steps:
-      - name: Ask the same question many times
-        run: |
-          image=registry.fedoraproject.org/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0
-          podman pull -q $image
-          cat > ask.sh <<'END'
-          for turn in $(seq 700); do
-            for what in --dump-main-config '--dump-repo-config=*'; do
-              text=$(dnf5 "$what") || echo "code $?"
-              digest=$(printf '%s\n' "$text" | sha256sum | cut -c 1-12)
-              echo "$what $digest"
-              test -e "/out/$digest" || printf '%s\n' "$text" > "/out/$digest"
-            done
-          done
-          END
-          mkdir out
-          for one in 1 2 3 4; do podman run --rm -v "$PWD:/w:ro" -v "$PWD/out:/out" $image sh /w/ask.sh > said-$one & done; wait
-          cat said-* | sort | uniq -c
-          for one in out/*; do echo "== $one"; grep '^========' $one; done
-          first=$(grep -l 'repository configuration' out/* | head -1)
-          for one in $(grep -l 'repository configuration' out/*); do echo "== $first $one"; diff $first $one | head -20; done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          cargo build --locked --bin scud
+          sudo install -m 755 target/debug/scud /usr/local/bin/scud
+      - run: python3 -B probe.py
