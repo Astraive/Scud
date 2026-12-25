@@ -186,11 +186,9 @@ fn lines(envelope: &Envelope, width: Option<usize>) -> Vec<String> {
             if plan.is_applicable() {
                 let package = plan.package.as_ref();
                 let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
-                let without = match recovery {
-                    Some(Recovery::None {
-                        reason: NoRecovery::Declined,
-                    }) => " --no-checkpoint",
-                    _ => "",
+                let without = match is_declined(recovery.as_ref()) {
+                    true => " --no-checkpoint",
+                    false => "",
                 };
                 lines.push(format!(
                     "To apply exactly this plan: scud {}{package}{}{}{without} --plan {}",
@@ -225,6 +223,7 @@ fn roots_lines(results: &RootResults, width: Option<usize>) -> Vec<String> {
     let mut all = Vec::new();
     let mut ends = BTreeMap::<&str, usize>::new();
     let mut next = Vec::new();
+    let mut without = "";
     for root in &results.roots {
         let end = match (&root.payload, root.status) {
             (Some(Payload::Plan { .. }), Status::Success) => "only planned",
@@ -245,11 +244,14 @@ fn roots_lines(results: &RootResults, width: Option<usize>) -> Vec<String> {
         ));
         all.extend(lines(root, width));
         all.extend(root.diagnostics.iter().map(diagnostic));
-        if let Some(Payload::Plan { plan, .. }) = &root.payload
+        if let Some(Payload::Plan { plan, recovery, .. }) = &root.payload
             && plan.is_applicable()
             && (!plan.proposal.requires_root || results.owner_uid == 0)
         {
             next.push(format!(" --plan {}", plan.id));
+            if is_declined(recovery.as_ref()) {
+                without = " --no-checkpoint";
+            }
         }
     }
     let ends: Vec<_> = ends
@@ -264,7 +266,7 @@ fn roots_lines(results: &RootResults, width: Option<usize>) -> Vec<String> {
     ));
     if !next.is_empty() {
         all.push(format!(
-            "To apply exactly these plans: scud update --all{}",
+            "To apply exactly these plans: scud update --all{without}{}",
             next.concat()
         ));
     }
@@ -558,6 +560,12 @@ pub fn question(plan: &Plan, removal: Option<&Removal>, recovery: &Recovery) -> 
         .map(|line| plain(&line) + "\n")
         .collect();
     lines + "Apply this plan? [y/N] "
+}
+
+/// Whether a later command has to say again that it wants no checkpoint.
+fn is_declined(recovery: Option<&Recovery>) -> bool {
+    let reason = NoRecovery::Declined;
+    recovery == Some(&Recovery::None { reason })
 }
 
 /// The way back, before a change or after the operation with this ID.

@@ -363,6 +363,74 @@ fn on_a_terminal_each_root_is_a_question_of_its_own() {
 }
 
 #[test]
+fn each_root_shows_its_way_back_and_loses_it_only_on_demand() {
+    let shell = Shell::with_updates();
+    let recoveries = |result: &Value| {
+        let roots = result["payload"]["roots"].as_array().unwrap().iter();
+        let shown = roots.map(|root| {
+            let payload = &root["payload"];
+            let found = match payload.get("receipt") {
+                Some(receipt) => &receipt["recovery"],
+                None => &payload["recovery"],
+            };
+            let text = found["reason"].as_str().or(found["kind"].as_str());
+            text.unwrap_or_else(|| panic!("{root:#}")).to_owned()
+        });
+        shown.collect::<Vec<_>>()
+    };
+    let kept = ["checkpoint", "checkpoint", "native-host"];
+    let declined = ["declined", "declined", "native-host"];
+    assert_eq!(recoveries(&shell.ask("update --all --dry-run")), kept);
+    let options = "update --all --no-checkpoint --dry-run";
+    assert_eq!(recoveries(&shell.ask(options)), declined);
+    let text = shell.text(options);
+    let plans = shell.plans();
+    let again = format!(
+        "scud update --all --no-checkpoint --plan {} --plan {}\n",
+        plans[0].1, plans[1].1
+    );
+    assert!(text.ends_with(&again), "{text}");
+    // Also where nobody has approved anything yet.
+    let text = shell.text("update --all");
+    assert_eq!(text.matches("error[not-approved]").count(), 2, "{text}");
+    assert_eq!(text.matches("  way back: first a").count(), 2, "{text}");
+    assert_eq!(text.matches("  no way back: ").count(), 1, "{text}");
+
+    // A program runs, so there is no checkpoint, and nothing is changed without one.
+    shell.runtime.held().programs = vec!["bash".to_owned()];
+    let refused = shell.ask(&shell.all(""));
+    let codes: Vec<_> = ends(&refused).into_iter().map(|(.., code)| code).collect();
+    assert_eq!(
+        codes,
+        [
+            "checkpoint-failed",
+            "checkpoint-failed",
+            "permission-denied"
+        ]
+    );
+    assert_eq!(shell.updated(), 0);
+    let done = shell.ask(&shell.all("--no-checkpoint"));
+    assert_eq!(recoveries(&done), declined);
+    assert_eq!((shell.updated(), shell.runtime.held().images.len()), (2, 0));
+
+    // Otherwise each root has a checkpoint of its own, and its operation leads back to it.
+    let shell = Shell::with_updates();
+    let done = shell.ask(&shell.all(""));
+    assert_eq!(recoveries(&done), kept);
+    assert_eq!((shell.updated(), shell.runtime.held().images.len()), (2, 2));
+    for (root, environment) in shell.turns().iter().enumerate() {
+        let receipt = &done["payload"]["roots"][root]["payload"]["receipt"];
+        let operation = receipt["operationId"].as_str().unwrap();
+        let back = shell.ask(&format!("rollback {operation}"));
+        assert_eq!(back["target"]["environmentId"], *environment);
+        assert_eq!(
+            back["payload"]["checkpoint"], receipt["recovery"]["id"],
+            "{back:#}"
+        );
+    }
+}
+
+#[test]
 fn what_nobody_knows_about_one_root_does_not_stop_another() {
     let shell = Shell::with_updates();
     let [first, second] = shell.turns();

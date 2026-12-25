@@ -277,13 +277,22 @@ pub fn run(
     if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
         return Ok(refused(plan, requester, &failed(cause)));
     }
+    // Whoever has yet to approve it sees the way back too.
+    let undecided = |plan: Plan, cause: Cause, progress: Progress| {
+        let way_back = router.recovery(&plan, without, progress).ok();
+        let mut envelope = refused(plan, requester, &failed(cause));
+        if let Some(Payload::Plan { recovery, .. }) = &mut envelope.payload {
+            *recovery = way_back;
+        }
+        envelope
+    };
     let is_named = options.plan.contains(&plan.id);
     if let [approved] = &options.plan[..]
         && !options.is_one_of_several
         && !is_named
     {
-        let stale = failed(Cause::StalePlan(approved.stale(&plan.id)));
-        return Ok(refused(plan, requester, &stale));
+        let stale = Cause::StalePlan(approved.stale(&plan.id));
+        return Ok(undecided(plan, stale, progress));
     }
     if !plan.is_applicable() {
         let blocked = failed(Cause::PlanBlocked(plan.proposal.blockers.clone()));
@@ -306,21 +315,20 @@ pub fn run(
         ));
     }
     if plan.proposal.requires_root && !is_root {
-        return Ok(refused(plan, requester, &failed(Cause::RootRequired)));
+        return Ok(undecided(plan, Cause::RootRequired, progress));
     }
     // Whoever names plans is not asked about the others.
     let method = match context.ask.filter(|_| options.plan.is_empty()) {
         _ if is_named => ApprovalMethod::PlanId,
-        None => return Ok(refused(plan, requester, &failed(Cause::NotApproved))),
+        None => return Ok(undecided(plan, Cause::NotApproved, progress)),
         Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
             let recovery = router.recovery(&plan, without, progress)?;
             if !ask(&human::question(&plan, removal.as_deref(), &recovery)) {
-                let no = failed(Cause::NotApproved);
                 // Among several results, the plan says what the answer was about.
                 return match options.is_one_of_several {
-                    true => Ok(refused(plan, requester, &no)),
-                    false => Err(no),
+                    true => Ok(undecided(plan, Cause::NotApproved, progress)),
+                    false => Err(failed(Cause::NotApproved)),
                 };
             }
             // Reading the plan does not count as waiting.
