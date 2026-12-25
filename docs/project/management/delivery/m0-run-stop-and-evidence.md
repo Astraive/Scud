@@ -1,6 +1,32 @@
 # M0 run stops and evidence
 
-This is the planned stop-and-retain procedure for [SCUD-FEAS-001](https://github.com/Astraive/Scud/issues/6), not a target approval or run receipt. Both runs are **Not run** here. The [M0 gate](acceptance-gates.md#m0-separate-inventories-and-transparent-launch) and reviewed target and permissions govern execution.
+This is the evidence protocol for [SCUD-FEAS-001](https://github.com/Astraive/Scud/issues/6), not a target approval or run receipt. The [M0 gate](acceptance-gates.md#m0-separate-inventories-and-transparent-launch) and reviewed target and permissions govern execution.
+
+| Input or permission on 2026-12-25 | State |
+| --- | --- |
+| Target pair | [Approved](../../../decisions/scud-lab-001-approval.md) on 2026-12-24 for one CLI run |
+| CLI run | [Made](../../../../tests/receipts/scud-proof-001.md) on 2026-12-25. Another one needs a new approval. |
+| Graphical run | **Not run.** The owner's [approval of the display session](../../../decisions/scud-display-001.md#what-the-owner-would-post) is missing. There are only rehearsals. |
+| [M0 gate](https://github.com/Astraive/Scud/issues/9) | Open. It needs the graphical run and its own independent reviewer. |
+
+## What is compared
+
+This is the CLI run. The graphical run compares the host, the guest and the cleanup in the same way, and has [its own rules](../../../decisions/scud-display-001.md#what-counts) for the session, the window and the desktop entry.
+
+The baseline is taken after the tools are installed, on a disk that was sealed and started again, and before the first guest operation.
+
+| Comparison | Taken from | Moments | Rule |
+| --- | --- | --- | --- |
+| Host inventory | `pacman -Qi`: name, architecture, version and install reason of every package | Baseline, right after the guest installation, before cleanup, after cleanup | Every row is equal every time. A row that differs names its package and stops attribution, whichever package it is. |
+| Guest package records | `dpkg-query` in the guest's container, addressed by ID, with the guest's release from the same shell | Before and after the guest installation | The new rows are exactly the packages that APT planned, and no other row changed. |
+| Launcher resolution | A fresh login shell: path, real path, the pacman package that owns it, the guest that the wrapper names, and the root that the program itself reads | Native command: before the guest, after the export, and its path and owner after cleanup. Alias: before the guest, after the export, and whether it still resolves in the middle of cleanup and after it | The alias comes from the guest and the native command from pacman. The native one is the same every time. Correct output alone proves nothing. |
+| Cleanup | Files of the test account with their content, containers, images, volumes, both commands, and pacman's transaction log | Baseline, before cleanup, in the middle of it, after it | An owned resource that is left makes cleanup `incomplete`. Any other difference asks for `review`, and nothing unowned is removed. |
+
+**A native change and a guest change cannot be confused,** because they are read from two databases by two programs. The expected change appears in the guest's dpkg records only. Any change in pacman's records or its transaction log is a host change, also one that was undone before the end.
+
+The host session and home are shared with the guest. They are [declared access](../../../decisions/scud-lab-002.md), not an isolation boundary.
+
+## When to stop and what to keep
 
 | Planned run | Stop the run and record why | Retain for review |
 | --- | --- | --- |

@@ -5,6 +5,7 @@ These specifications describe the proposed Scud design. Commands and capabilitie
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
 - [Command line reference](reference/command-line.md) for the commands on `main`
+- [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run is not approved.
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
 - [Change decision](decisions/scud-nat-005.md): how Scud plans and applies a change with pacman
