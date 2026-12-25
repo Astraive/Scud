@@ -171,6 +171,10 @@ impl Outcome {
                         format!(": {}", hooks.join(", "))
                     }
                 )),
+                Ending::Missing if changes.is_empty() => Some(
+                    "every package is as it was, because the package manager did not begin"
+                        .to_owned(),
+                ),
                 Ending::Started | Ending::Prepared | Ending::Missing => Some(
                     "every package is as planned, but the transaction did not end properly, so \
                      scripts and hooks may not have run"
