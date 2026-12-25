@@ -199,6 +199,9 @@ impl<'a> Roots<'a> {
             | EnvironmentError::StaleGeneration { .. }
             | EnvironmentError::NotReady { .. }
             | EnvironmentError::RootMissing(_) => failure(&error, progress),
+            EnvironmentError::CheckpointRefused { reason, .. } => {
+                BackendFailure::NoCheckpoint(reason)
+            }
             error => BackendFailure::NoCheckpoint(error.to_string()),
         })?;
         for leftover in taken.leftovers {

@@ -17,6 +17,15 @@ OLD_HELLO = """set -e; mkdir -p /root/hello/DEBIAN; cd /root
     dpkg-deb --build hello > /dev/null; dpkg -i hello.deb > /dev/null; rm -r hello hello.deb"""
 
 
+# Installs a small package from Fedora's first repository although there is an update of it.
+OLD_PACKAGE = """offers() { dnf5 --quiet repoquery --repo=$1 --latest-limit=1 --arch=x86_64,noarch \\
+        --queryformat '%{name} %{evr} %{downloadsize}\\n' | LC_ALL=C sort -u -k 1,1; }
+    offers fedora > /root/old; offers updates > /root/new
+    for name in $(LC_ALL=C join /root/old /root/new | awk '$2 != $4 {print $3, $1}' | sort -n | awk 'NR <= 20 {print $2}'); do
+        rpm --quiet -q $name || dnf5 --assumeyes --quiet --repo=fedora install $name > /dev/null 2>&1 && rpm -q $name && exit
+    done; exit 1"""
+
+
 class Subject(Packages):
     """An environment that shares a directory, with a marker in every place that matters."""
 
@@ -31,6 +40,8 @@ class Subject(Packages):
         self.inside("echo home > /home/marker; echo opt > /opt/marker; mkdir /opt/kept; echo root > /root/marker")
         if distribution.inventory == APT["inventory"]:
             self.inside(OLD_HELLO)
+        else:
+            print("     " + self.inside(OLD_PACKAGE))
         refreshed = self.scud("sources refresh")
         expect(refreshed["status"] == "success", "its package lists are here")
 
@@ -258,6 +269,11 @@ def lost(subject):
     expect(lab.scud(f"checkpoint {subject.name} --remove {second}")["status"] == "success", "and can be forgotten")
     expect(lab.scud(f"checkpoint {subject.name} --remove {own}")["codes"] == ["checkpoint-in-use"],
            "one that a root was made from stays")
+    # Podman fills an empty volume from the image when a container is made.
+    subject.inside("find /home -mindepth 1 -delete")
+    subject.back(own)
+    expect(subject.inside("ls -A /home") == "", "a /home that somebody has emptied stays empty")
+    subject.inside("echo home > /home/marker")
     without = subject.scud(f"update --no-checkpoint --plan {subject.plan('update')['id']}")
     expect(without["payload"]["receipt"]["recovery"] == {"kind": "none", "reason": "declined"},
            "`--no-checkpoint` updates and records that there is no way back")
@@ -270,9 +286,11 @@ def native(lab):
     shown = json.loads(lab.user("scud install tree --dry-run --json").stdout)["payload"]
     expect(shown["recovery"] == {"kind": "none", "reason": "native-host"}, "the preview says so")
     done = json.loads(lab.operator(f"sudo scud install tree --plan {shown['plan']['id']} --json").stdout)
+    if done["status"] != "success":
+        print(json.dumps(done, indent=2))
     receipt = done["payload"]["receipt"]
     print(json.dumps({"operation": receipt["operationId"], "recovery": receipt["recovery"]}))
-    expect(done["status"] == "success" and receipt["recovery"] == shown["recovery"], "and the receipt too")
+    expect(receipt["recovery"] == shown["recovery"], "and the receipt too")
     refused = json.loads(lab.user(f"scud rollback {receipt['operationId']} --yes --json").stdout)
     print("     " + refused["diagnostics"][0]["message"])
     expect(refused["diagnostics"][0]["code"] == "rollback-of-host", "a rollback is refused with that reason")

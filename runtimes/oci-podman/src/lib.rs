@@ -312,17 +312,19 @@ impl Runtime for Podman {
             }
         };
         let label = format!("{OWNER_LABEL}={}", container.owner);
+        let mut options = "";
         if let Some(home) = container.home {
             match self.volume_owner(home)? {
                 None => {
                     self.podman(["volume", "create", "--label", &label, home])?
                         .success()?;
                 }
-                Some(owner) if owner.as_deref() == Some(container.owner) => {}
+                // Podman would put the image's own files into it if it is empty by now.
+                Some(owner) if owner.as_deref() == Some(container.owner) => options = ":nocopy",
                 Some(_) => return Err(not_ours(home)),
             }
         }
-        let volume = container.home.map(|home| format!("{home}:/home"));
+        let volume = container.home.map(|home| format!("{home}:/home{options}"));
         let mut arguments = vec![
             "create",
             "--pull=never",
