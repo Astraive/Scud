@@ -109,8 +109,8 @@ def launch_problems(seen, process, container, application, release, changed):
 def observe(machine, host, export, pins, record):
     """Open, look, close. Then the same entry with nothing behind it."""
     application, root = pins["application"], host.roots["work"]
-    # The desktop is black, as the terminal is by itself. The whole window has to differ on the screen.
-    machine.in_session("printf 'XTerm*background: white\\nXTerm*foreground: black\\n' | xrdb -nocpp -merge -")
+    # The program is black, as the desktop is by itself. The whole window has to differ on the screen.
+    machine.in_session("xsetroot -solid gray50")
     owner = host.inside("work", f"dpkg-query -S {application['executable']}")
     release = host.lab.environment("work")["generations"][-1]["release"]
     empty = steady(machine)
