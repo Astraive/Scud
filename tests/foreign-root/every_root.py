@@ -1,5 +1,5 @@
-"""Every root of a user, and the host if it has pacman: one command, one outcome each, and what `scud doctor` and
-`scud inspect` say about them."""
+"""Every root of a user, and the host if it has pacman: one command, one outcome and one way back each, and what
+`scud doctor` and `scud inspect` say about them."""
 import json
 import re
 import shlex
@@ -14,6 +14,11 @@ MARKER = "marker0042"
 SCRIPT_SAYS = "a script may print anything"
 UBUNTU = ("ubuntu", "24.04")
 FEDORA = ("fedora", "45")
+# How the package manager of a root lists what is installed.
+LISTED = {
+    FEDORA: "rpm -qa --queryformat '%{NAME} %|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\\n' | grep -v ^gpg-pubkey | LC_ALL=C sort",
+    UBUNTU: "dpkg-query -W -f '${Package} ${Version} ${db:Status-Status}\\n' | LC_ALL=C sort",
+}
 
 
 class Root(Packages):
@@ -47,16 +52,17 @@ class Root(Packages):
 
     def native(self):
         """The installed packages as the root's own package manager lists them."""
-        if self.system == FEDORA:
-            text = self.inside("rpm -qa --queryformat '%{NAME} %|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\\n' "
-                               "| grep -v ^gpg-pubkey | LC_ALL=C sort")
-        else:
-            text = self.inside("dpkg-query -W -f '${Package} ${Version} ${db:Status-Status}\\n' | LC_ALL=C sort")
-        return text
+        return self.inside(LISTED[self.system])
 
     def version(self):
         [version] = [line.split()[1] for line in self.native().splitlines() if line.split()[0] == self.package]
         return version
+
+    def checkpoints(self):
+        """What Scud has recorded and Podman has, by ID."""
+        recorded = self.lab.environment(self.name)["checkpoints"]
+        return {one["id"]: one["image"] for one in recorded
+                if self.lab.user(f"podman image exists {one['image']}").returncode == 0}
 
 
 def update(lab, options="", run=None):
@@ -82,6 +88,16 @@ def entry(result, name):
     return next(one for one in result["payload"]["roots"] if one["target"]["name"] == name)
 
 
+def recoveries(result):
+    """The way back of each root, by its name: what the preview says, or what was recorded."""
+    found = {}
+    for one in result["payload"]["roots"]:
+        payload = one["payload"] or {}
+        shown = payload.get("receipt", payload).get("recovery")
+        found[one["target"]["name"]] = shown and shown.get("reason", shown["kind"])
+    return found
+
+
 def plans(lab, *names):
     """The plans of these roots from a preview of all of them, as options."""
     preview = update(lab, "--dry-run")
@@ -105,6 +121,7 @@ def check_ends(lab, project):
     for name, root in roots.items():
         dates = {one["repository"]: one["publishedAt"] for one in entry(preview, name)["payload"]["plan"]["indexes"]}
         expect(dates == root.published, f"the lists of {name} have their dates: {dates}")
+    expect(recoveries(preview) == {name: "checkpoint" for name in roots}, "and would have a checkpoint first")
     options = plans(lab, *roots)
     before = {name: root.native() for name, root in roots.items()}
     # The update may bring another ldconfig, which then goes beside this one.
@@ -130,13 +147,18 @@ def check_ends(lab, project):
         expect(all(listed[name] == version.removeprefix("0:") for name, version in told.items()) and differs <= set(told),
                f"the package manager of {root.name} lists exactly the {len(told)} changes of its entry")
     expect(fine.version() != fine.old, f"{fine.package} is {fine.version()} now")
+    for root in (fine, broken):
+        recovery = entry(result, root.name)["payload"]["receipt"]["recovery"]
+        expect(set(root.checkpoints()) == {recovery["id"]}, f"the entry of {root.name} names the checkpoint that Podman has")
+    expect(lost.checkpoints() == {}, "the one that could not be started has none")
     expect(lab.text("podman ps --quiet") == "", "no root was left running")
-    return fine, broken, lost, entry(result, broken.name)["payload"]["receipt"]
+    return fine, broken, lost, {root.name: entry(result, root.name)["payload"]["receipt"] for root in (fine, broken)}
 
 
 def snapshot(lab):
     """What a look must not change."""
     return lab.text("podman ps --all --format '{{.Names}} {{.State}} {{.StartedAt}}' | LC_ALL=C sort; "
+                    "podman images --all --quiet --no-trunc | LC_ALL=C sort; "
                     "find ~/.local/share/scud ~/.local/state/scud -type f -exec sha256sum {} + 2> /dev/null | LC_ALL=C sort")
 
 
@@ -156,13 +178,27 @@ def doctor(lab, run=None):
     return {(finding["code"], finding["environmentId"]): finding["next"] for finding in findings}
 
 
-def check_diagnosis(lab, fine, broken, lost):
+def inspected(lab, receipt):
+    return json.loads(lab.text(f"scud inspect {receipt['operationId']} --json"))["payload"]
+
+
+def check_diagnosis(lab, fine, broken, lost, receipts):
     heading("What needs attention, and the command that leads on")
     expect(doctor(lab) == {("needs-repair", broken.id): f"scud env rebuild {broken.id}"},
            "the root whose update failed is the only finding")
     lab.text(f"podman rm {lost.root}")
     findings = doctor(lab)
     expect(set(findings) == {("needs-repair", broken.id), ("root-missing", lost.id)}, "so is one that Podman has lost")
+    [(checkpoint, image)] = fine.checkpoints().items()
+    lab.text(f"podman image rm {image}")
+    findings = doctor(lab)
+    forget = f"scud env checkpoint {fine.id} --remove {checkpoint}"
+    expect(len(findings) == 3 and findings["checkpoint-missing", fine.id] == forget,
+           "and a checkpoint that Podman has lost, of a root that is fine")
+    report = inspected(lab, receipts["fine"])
+    print(f"     {report['recovery']}, {report['findings']}")
+    expect(report["recovery"]["now"] == "missing" and report["findings"] == ["checkpoint-missing"],
+           "the report about its operation says so too")
 
     # Records on a disk without room. There is no environment there, so this is all that can be found.
     small = "/tmp/scud-small"
@@ -190,6 +226,7 @@ def check_diagnosis(lab, fine, broken, lost):
         done = lab.user(command)
         expect(done.returncode == 0, f"{code}: `{command}` works")
     expect(doctor(lab) == {}, "and then nothing needs attention")
+    expect(inspected(lab, receipts["fine"])["recovery"]["now"] == "removed", "the report says that the checkpoint was removed")
     text = lab.text("scud doctor")
     print(text)
     expect(text.startswith("Nothing needs attention."), "which it says")
@@ -207,6 +244,10 @@ def check_report(lab, receipt):
         expect(MARKER not in shown and SCRIPT_SAYS not in shown, "nothing of that is in the report")
         expect(operation in shown and "libjq1" in shown and "needs-repair" in shown,
                "it still has the operation, the packages and the reason")
+        expect(receipt["recovery"]["id"] in shown, "and the checkpoint")
+    shown = inspected(lab, receipt)["recovery"]
+    expect(shown == {"kind": "checkpoint", "id": receipt["recovery"]["id"], "bytes": receipt["recovery"]["bytes"],
+                     "now": "kept"}, f"which is still there: {shown}")
     messages = lab.text(f"scud inspect {operation} --messages")
     print("\n".join(line for line in messages.splitlines() if SCRIPT_SAYS in line or line.startswith("Messages")))
     expect(SCRIPT_SAYS in messages and "Scripts can print anything" in messages, "on demand it has the text, with a warning")
@@ -265,17 +306,33 @@ def check_interruptions(lab, *roots):
            f"the change that had begun came to its end, and the next one did not begin: {ends(result)}")
     expect((result["status"], code) == ("partial", 6) and second.version() == second.old, "which is partial")
 
+    heading("A program that runs, and an update without a checkpoint")
+    lab.user(f"scud exec {second.name} -- sleep 1234 > /dev/null 2>&1 &")
+    lab.text(f"until podman top {second.root} comm 2> /dev/null | grep -q sleep; do sleep 0.2; done; sleep 1")
+    kept = second.checkpoints()
     result = update(lab, plans(lab, second.name))
-    expect(result["status"] == "success", "the rest is one more command")
+    print("     " + entry(result, second.name)["diagnostics"][0]["message"])
+    listed = lab.text(f"podman exec {second.root} sh -c " + shlex.quote(LISTED[second.system]))
+    expect(ends(result)[second.name] == ("rejected", "checkpoint-failed") and second.old in listed,
+           "the root in which a program runs is not updated")
+    preview = lab.user("scud update --all --no-checkpoint").stdout
+    print("     " + preview.splitlines()[-1])
+    expect(preview.splitlines()[-1].startswith("To apply exactly these plans: scud update --all --no-checkpoint --plan "),
+           "the command that a preview without checkpoints names has none either")
+    result = update(lab, "--no-checkpoint " + plans(lab, second.name))
+    expect(ends(result) == {first.name: ("unchanged", None), second.name: ("success", None)}
+           and recoveries(result)[second.name] == "declined", "with `--no-checkpoint` it is, and the entry says so")
+    lab.text("pkill -u $(id -u) -f 'sleep 123[4]'; sleep 1")
+    expect(second.version() != second.old and second.checkpoints() == kept, "it has the newer package and no new checkpoint")
     result = update(lab)
     expect((result["status"], result["exit"]) == ("unchanged", 3), "and then every root says that nothing is left")
 
 
 def check_every_root(lab):
     started = time.monotonic()
-    fine, broken, lost, receipt = check_ends(lab, f"/home/{MARKER}/secret-{MARKER}")
-    check_report(lab, receipt)
-    check_diagnosis(lab, fine, broken, lost)
+    fine, broken, lost, receipts = check_ends(lab, f"/home/{MARKER}/secret-{MARKER}")
+    check_report(lab, receipts[broken.name])
+    check_diagnosis(lab, fine, broken, lost, receipts)
     for root in (broken, lost):
         lab.scud(f"remove {root.name} --yes")
     other = Root(lab, "other", UBUNTU)
@@ -311,6 +368,8 @@ def check_with_host(lab):
     age_host(lab)
     host = "Native packages"
     before = pacman(lab)
+    ways = {"ubuntu": "checkpoint", "fedora": "checkpoint", host: "native-host"}
+    expect(recoveries(update(lab, "--dry-run")) == ways, f"the preview has the way back of each: {ways}")
     options = plans(lab, "ubuntu", "fedora", host)
     result = update(lab, options)
     expect(ends(result) == {"ubuntu": ("success", None), "fedora": ("success", None),
@@ -321,12 +380,15 @@ def check_with_host(lab):
            and all(index["publishedAt"] for index in own["indexes"]) and result["payload"]["roots"][-1] == entry(result, host),
            "the last entry is the host's, with its plan, the dates of its lists and that it needs root")
     expect((result["status"], result["exit"]) == ("partial", 6), "so the whole is partial")
+    expect(recoveries(result) == ways and all(len(one.checkpoints()) == 1 for one in (ubuntu, fedora)),
+           "and Podman has one checkpoint for each environment")
     expect(pacman(lab) == before, "pacman's packages, lists and lock are unchanged")
     expect(ubuntu.version() != ubuntu.old and fedora.version() != fedora.old, "the two roots have the newer packages")
 
     root = update(lab, f"--plan {own['id']}", run=lambda script: lab.operator(f"sudo {script}"))
     expect(ends(root) == {host: ("success", None)} and root["payload"]["ownerUid"] == 0,
            "root updates the host, and the result does not speak of anybody's environments")
+    expect(recoveries(root) == {host: "native-host"}, "its receipt says that Scud has no checkpoint of the host")
     expect(lab.operator("pacman -Q jq").stdout.strip() != "jq 1.0-1", "pacman has the newer jq")
     result = update(lab)
     expect((result["status"], result["exit"]) == ("unchanged", 3) and len(ends(result)) == 3,
@@ -376,4 +438,9 @@ def check_with_host(lab):
     found = doctor(lab)
     print(f"     after `scud reconcile`: {found}")
     expect(("operation-unresolved", ubuntu.id) not in found, "`scud reconcile` led on")
+    report = lab.text(f"scud inspect {operation}")
+    print("     " + next(line for line in report.splitlines() if "way back" in line))
+    expect("which is still there" in report, "the report says that its checkpoint is still there")
+    lab.text(f"scud rollback {operation} --yes")
+    expect(doctor(lab) == {}, "and the way back to it leaves nothing that needs attention")
     print(f"{time.monotonic() - started:.0f} seconds")
