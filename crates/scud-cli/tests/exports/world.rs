@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs, iter,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
@@ -14,11 +14,11 @@ use std::{
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, Backend, BackendFailure, BackendId, Blocker,
-    BlockerCode, Capability, CheckpointId, Completion, Component, Digest, Effect, Ending,
-    EntryPoints, EnvironmentRecord, EnvironmentState, Evidence, Impact, Inputs, InstallReason,
-    InstalledPackage, Leftovers, Lookup, Owner, PackageCandidate, PackageChange, PackageDetail,
-    PackageIndex, PackageRequest, Plan, Proposal, Recovery, SignatureVerdict, Target, Timestamp,
-    Userland, UserlandRepository,
+    BlockerCode, Capability, ChangeRequest, CheckpointId, Completion, Component, Digest, Effect,
+    Ending, EntryPoints, EnvironmentRecord, EnvironmentState, Evidence, Impact, Inputs,
+    InstallReason, InstalledPackage, Leftovers, Lookup, Owner, PackageCandidate, PackageChange,
+    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Recovery, SignatureVerdict,
+    Target, Timestamp, Userland, UserlandRepository,
 };
 use scud_runtime::{PackageManager, Roots};
 use scud_store::EnvironmentRegistry;
@@ -31,8 +31,10 @@ type Progress<'p> = &'p mut dyn FnMut(&str);
 /// What goes wrong in a change that has begun.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Accident {
-    /// Scud is killed.
+    /// Scud is killed before a package changes.
     Killed,
+    /// The machine stops after the first package.
+    Halfway,
     /// The package manager ends with an error when the packages are there.
     Failed,
     /// Scud is killed while it brings its own records up to date afterwards.
@@ -66,6 +68,8 @@ pub struct World {
     pub fails: AtomicBool,
     /// The next change begins and ends like this, and leaves its environment unfinished.
     pub accident: RwLock<Option<Accident>>,
+    /// The operations in this directory cannot be written any more after the next change.
+    pub full: RwLock<Option<PathBuf>>,
     /// The step, `verify` or `apply`, that is refused before anything is changed.
     pub refuses: RwLock<Option<&'static str>>,
     /// It does not say who needs whom.
@@ -104,6 +108,7 @@ impl World {
             applied: AtomicUsize::new(0),
             fails: AtomicBool::new(false),
             accident: RwLock::default(),
+            full: RwLock::default(),
             refuses: RwLock::default(),
             is_silent: AtomicBool::new(false),
             keys: RwLock::default(),
@@ -377,6 +382,24 @@ impl Backend for World {
                     add(&package.name, ActionCause::Update);
                 }
             }
+            PackageChange::Repair(open) => {
+                let planned = open.iter().flat_map(|one| &one.plan.proposal.actions);
+                proposal.actions = planned
+                    .map(|action| Action {
+                        effect: match has(&action.name) {
+                            Some(package) if package.version_raw == version => Effect::Reinstall,
+                            Some(_) => Effect::Upgrade,
+                            None => Effect::Install,
+                        },
+                        cause: ActionCause::Repair,
+                        before_version_raw: has(&action.name).map(|one| one.version_raw.clone()),
+                        ..action.clone()
+                    })
+                    .map(|action| (action.name.clone(), action))
+                    .collect::<BTreeMap<_, _>>()
+                    .into_values()
+                    .collect();
+            }
             PackageChange::Remove(name) => {
                 let found = has(name.as_str()).ok_or(BackendFailure::Unsupported)?;
                 let graph = self.dependents(target, &mut |_| {})?;
@@ -407,7 +430,7 @@ impl Backend for World {
     }
 
     fn ending(&self, _: &Target, _: &str) -> Result<Ending> {
-        Ok(Ending::Missing)
+        Ok(Ending::Started)
     }
 
     fn settle(&self, progress: Progress) -> Result<()> {
@@ -457,7 +480,7 @@ impl Backend for World {
         &self,
         target: &Target,
         plan: &AuthorizedPlan,
-        _: &str,
+        operation: &str,
         _: Progress,
     ) -> Result<Completion> {
         if *self.refuses.read().unwrap() == Some("apply") {
@@ -471,20 +494,21 @@ impl Backend for World {
             Some(Accident::KilledLater) => None,
             now => now,
         };
-        if accident.is_some() {
+        let is_repair = plan.plan().change == ChangeRequest::Repair;
+        if accident.is_some() || is_repair {
             *self.accident.write().unwrap() = None;
             let snapshot = self.registry.read().unwrap();
             let id = &target.identity().environment_id;
             let mut views = snapshot.views().into_iter();
             let view = views.find(|view| view.environment.environment_id == *id);
             let lock = self.registry.claim(&view.unwrap().identity()).unwrap();
-            let states = [EnvironmentState::Updating, EnvironmentState::NeedsRepair];
-            for state in &states[..if accident == Some(Accident::Failed) {
-                2
-            } else {
-                1
-            }] {
-                self.registry.advance(&lock, *state).unwrap();
+            let end = match accident {
+                Some(Accident::Killed | Accident::Halfway) => None,
+                Some(_) => Some(EnvironmentState::NeedsRepair),
+                None => Some(EnvironmentState::Ready),
+            };
+            for state in iter::once(EnvironmentState::Updating).chain(end) {
+                self.registry.advance(&lock, state).unwrap();
             }
         }
         if accident == Some(Accident::Killed) {
@@ -500,6 +524,11 @@ impl Backend for World {
                 drop(all);
                 self.write(target, &action.name);
             }
+            assert!(accident != Some(Accident::Halfway), "the power failed");
+        }
+        if let Some(records) = self.full.write().unwrap().take() {
+            // Nobody can make this file any more.
+            fs::create_dir(records.join(format!("{operation}.json.new"))).unwrap();
         }
         if accident == Some(Accident::Failed) {
             return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));
