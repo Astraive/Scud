@@ -338,10 +338,10 @@ def interrupted(root):
     hook.unlink()
     result = lab.scud("reconcile")
     [receipt] = result["payload"]["operations"]
-    expect((receipt["outcome"]["state"], lab.installed()) == ("not-applied", installed)
-           and "lists may be the new ones already" in receipt["outcome"]["problems"][-1]
-           and lab.lists() == lab.lists(fetched(root)),
-           f"no package changed, and the record says more: {receipt['outcome']['problems'][-1]}")
+    problems = " ".join(receipt["outcome"]["problems"])
+    expect((receipt["outcome"]["state"], receipt["outcome"]["changes"], lab.installed()) == ("needs-repair", [], installed)
+           and "lists may be the new ones already" in problems and lab.lists() == lab.lists(fetched(root)),
+           f"no package changed, but a hook had begun, and the record says so: {problems}")
     blocked = lab.scud("install", "scud-other")
     expect(blocked["payload"]["plan"]["blockers"][0]["code"] == "partial-upgrade",
            "with the new lists nothing can be installed before the update")

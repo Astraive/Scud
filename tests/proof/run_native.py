@@ -1,4 +1,9 @@
-"""Install, remove and update packages with Scud in a disposable Arch VM: python3 tests/proof/run_native.py --work-dir DIR --scud FILE
+"""Install, remove and update packages with Scud in a disposable Arch VM:
+
+    python3 tests/proof/run_native.py [lifecycle|repair] --work-dir DIR --scud FILE
+
+`lifecycle` is about changes that end, and a power cut before the first package. `repair` is about a power cut in the
+middle of the complete update, and the way on from there.
 
 The guest is the pinned host image of target.json. It is started from an overlay that is thrown away, so every run
 begins with the same packages. This is no M0 proof: it uses that image and nothing else of it.
@@ -29,6 +34,24 @@ Target = jq
 [Action]
 When = PreTransaction
 Exec = /usr/bin/sleep 600
+"""
+# A repository in the guest, signed by a key of this run. Its one package takes part in the complete update, after a few
+# others, and waits there for the power cut. Arch's own packages have no moment that is the same in every run.
+LAB = """export LC_ALL=C.UTF-8 GNUPGHOME=/root/gnupg; mkdir -p /srv/lab /root/build
+[ -e $GNUPGHOME ] || {{ mkdir -m 700 $GNUPGHOME
+    gpg -q --batch --passphrase '' --quick-gen-key 'Scud tests <tests@invalid>' ed25519 sign never
+    gpg --batch --export > /root/key
+    pacman-key --add /root/key
+    pacman-key --lsign-key $(gpg --batch --list-keys --with-colons | awk -F: '/^fpr/ {{print $10; exit}}')
+    printf '\\n[lab]\\nServer = file:///srv/lab\\n' >> /etc/pacman.conf; }} > /dev/null 2>&1
+cd /root/build
+printf '%s\\n' 'pkgname = scud-wait' 'pkgbase = scud-wait' 'pkgver = {version}' 'pkgdesc = Scud test package' 'arch = any' \\
+    'size = 1' 'builddate = 1' 'packager = Scud tests' {depends} > .PKGINFO
+printf '%s\\n' 'post_upgrade() {{' 'touch /root/waits' 'while [ ! -e /root/go ]; do sleep 1; done' '}}' > .INSTALL
+mkdir -p usr/share/scud-wait; echo {version} > usr/share/scud-wait/version
+file=/srv/lab/scud-wait-{version}-any.pkg.tar.zst
+bsdtar --zstd -cf $file .PKGINFO .INSTALL usr; gpg -q --batch --yes --detach-sign $file
+cd /srv/lab; repo-add -q lab.db.tar.gz *.pkg.tar.zst
 """
 
 
@@ -147,9 +170,13 @@ def after_power_cut(guest, plan, baseline):
     fresh = guest.scud("install jq")["payload"]["plan"]["id"]
     expect(guest.scud(f"install jq --plan {fresh}")["code"] == "operation-unresolved",
            "a new change waits for the open one, with or without pacman's lock")
+    # Nor does it synchronize its log, which has the start of the hook if that line reached the disk.
+    begun = "running 'slow.hook'" in guest.operator("cat /var/log/pacman.log")
     [found] = guest.scud("reconcile")["payload"]["operations"]
-    expect(found["outcome"]["state"] == "not-applied" and guest.packages() == baseline,
-           "a look at the packages shows that nothing had changed")
+    expect(found["outcome"]["changes"] == [] and guest.packages() == baseline
+           and found["outcome"]["state"] == ("needs-repair" if begun else "not-applied"),
+           f"no package had changed: {found['outcome']['state']}, because the log of pacman "
+           f"{'shows' if begun else 'does not show'} that a hook was started")
     done = guest.scud(f"install jq --plan {fresh}")
     # A mirror that does not answer and a file that the power cut damaged look the same without this.
     print(json.dumps(done["diagnostics"], indent=2))
@@ -206,17 +233,91 @@ def system_update(guest):
     return after
 
 
+def half_an_update(guest):
+    """Start the complete update and stop in the middle of it. The caller cuts the power."""
+    def lab(version, depends=()):
+        script = LAB.format(version=version, depends=" ".join(f"'depend = {name}'" for name in depends))
+        guest.operator(f"echo {shlex.quote(script)} | sudo bash -eu")
+
+    lab("1-1")
+    guest.operator("sudo cp -p /srv/lab/lab.db.tar.gz /var/lib/pacman/sync/lab.db; sudo pacman -S --noconfirm scud-wait")
+    cohort = json.loads((HERE / "update.json").read_text())
+    mirror = f"Server = {cohort['packageSnapshot']}/$repo/os/$arch"
+    guest.operator(f"echo {shlex.quote(mirror)} | sudo tee /etc/pacman.d/mirrorlist")
+    guest.scud("sources refresh")
+    first = [a["name"] for a in guest.scud("update")["payload"]["plan"]["actions"] if not a["name"].startswith("linux")][:3]
+    lab("2-1", first)
+    guest.scud("sources refresh")
+    before = guest.packages()
+    plan = guest.scud("update")["payload"]["plan"]
+    print(f"an update of {len(plan['actions'])} packages, which waits after {', '.join(first)}")
+    guest.operator(f"sudo systemd-run --quiet --unit scud-lab /usr/local/bin/scud update --plan {plan['id']}")
+    deadline = time.monotonic() + 600
+    while guest.operator("sudo test -e /root/waits && echo yes || true").strip() != "yes":
+        if time.monotonic() > deadline:
+            raise Stop("pacman did not reach the package that waits")
+        time.sleep(1)
+    now = guest.packages()
+    expect(now["linux"] == before["linux"] and now["scud-wait"][0] == "2-1", "some packages are new, and the kernel is not")
+    # pacman does not synchronize what it unpacks. Without this the disk could have any moment before this one, also one
+    # in the middle of a package. `tests/arch-root/faults.py` shows what Scud says to that.
+    guest.operator("sync")
+    return plan, before, now
+
+
+def after_half_an_update(guest, plan, before, now):
+    expect(guest.packages() == now, "after the power cut pacman has the packages of that moment")
+    left = guest.scud("history")["payload"]["operations"][-1]
+    expect((left["plan"]["id"], left["outcome"]) == (plan["id"], None), "the operation is in the record, without an outcome")
+    expect(guest.scud("repair")["code"] == "operation-unresolved", "a repair needs to know what happened first")
+    expect(guest.scud("reconcile")["code"] == "backend-busy", "pacman's lock was left behind, and Scud does not remove it")
+    guest.operator("sudo rm /var/lib/pacman/db.lck")
+    [found] = guest.scud("reconcile")["payload"]["operations"]
+    outcome = found["outcome"]
+    changed = {(c["after"] or c["before"])["name"] for c in outcome["changes"]}
+    expect(outcome["state"] == "needs-repair" and changed == {n for n in {*before, *now} if before.get(n) != now.get(n)},
+           f"it needs repair, and the record has each changed package: {sorted(changed)}")
+
+    guest.operator("sudo touch /root/go")
+    shown = guest.scud("repair", user="scudlab")["payload"]
+    effects = {}
+    for action in shown["plan"]["actions"]:
+        effects.setdefault(action["effect"], []).append(action["name"])
+    print(json.dumps({effect: len(names) for effect, names in effects.items()}), sorted(effects["reinstall"]))
+    expect(shown["repairs"] == [found["operationId"]] and set(effects["reinstall"]) == changed & set(now),
+           "an ordinary user sees a plan that installs these again and goes on with the rest")
+    planned = {a["name"] for a in plan["actions"]}
+    expect(planned == {a["name"] for a in shown["plan"]["actions"]}, "together they are the packages of the update")
+    done = guest.scud(f"repair --plan {shown['plan']['id']}")
+    print(json.dumps(done["diagnostics"], indent=2))
+    receipt = done["payload"]["receipt"]
+    expect(done["exit"] == 0 and receipt["repairs"] == [found["operationId"]], "one approved repair ends as planned")
+    wanted = {a["name"]: a["afterVersionRaw"] for a in plan["actions"] if a["effect"] != "remove"}
+    after = guest.packages()
+    expect(all(after[name][0] == version for name, version in wanted.items()), "with the versions of the first plan")
+    names = " ".join(wanted)
+    expect(not guest.operator("pacman -Qu || true") and not guest.operator(f"sudo pacman -Qkq {names} || true"),
+           "`pacman -Qu` and `pacman -Qk` have nothing to say")
+    altered = guest.operator(f"sudo pacman -Qkk {names} 2>&1 | grep -E 'SHA256|Size mismatch' | grep -v 'backup file' || true")
+    print(altered)
+    expect(not altered, "every file has the contents of its package")
+    return after
+
+
 def after_restart(guest, packages):
     expect(guest.packages() == packages, "after a restart the system has the same packages")
     kernel = guest.operator("uname -r").strip()
     expect(kernel.replace("-arch", ".arch") == packages["linux"][0], f"it runs the updated kernel {kernel}")
     expect(guest.scud("update")["status"] == "unchanged", "there is nothing left to update")
     receipt = guest.scud("history")["payload"]["operations"][-1]
-    expect((receipt["plan"]["change"], receipt["outcome"]["state"]) == ("update", "succeeded"), "the record is still there")
+    expect(receipt["plan"]["change"] in ("update", "repair") and receipt["outcome"]["state"] == "succeeded",
+           "the record is still there")
+    expect(guest.scud("repair")["status"] == "unchanged", "and there is nothing to repair")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("part", nargs="?", choices=("lifecycle", "repair"), default="lifecycle")
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--scud", type=Path, required=True)
     args = parser.parse_args()
@@ -238,13 +339,19 @@ def main():
     try:
         guest.copy(args.scud, "/tmp/scud")
         print(guest.operator(PREPARE.format(snapshot=target["packageSnapshot"])))
-        baseline = guest.packages()
-        lifecycle(guest)
-        plan = power_cut(guest)
-        guest.cut_power()
-        guest = Guest(work, overlay)
-        after_power_cut(guest, plan, baseline)
-        packages = system_update(guest)
+        if args.part == "repair":
+            moment = half_an_update(guest)
+            guest.cut_power()
+            guest = Guest(work, overlay)
+            packages = after_half_an_update(guest, *moment)
+        else:
+            baseline = guest.packages()
+            lifecycle(guest)
+            plan = power_cut(guest)
+            guest.cut_power()
+            guest = Guest(work, overlay)
+            after_power_cut(guest, plan, baseline)
+            packages = system_update(guest)
         guest.shut_down()
         guest = Guest(work, overlay)
         after_restart(guest, packages)
