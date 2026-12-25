@@ -247,11 +247,7 @@ fn roots_lines(results: &RootResults, width: Option<usize>) -> Vec<String> {
         .iter()
         .map(|(end, count)| format!("{count} {end}"))
         .collect();
-    all.push(format!(
-        "Of {} roots: {}.",
-        results.roots.len(),
-        ends.join(", ")
-    ));
+    all.push(format!("Roots: {}.", ends.join(", ")));
     all.push(format!(
         "They are the environments of user {} and the host. Environments of other users are not \
          among them.",

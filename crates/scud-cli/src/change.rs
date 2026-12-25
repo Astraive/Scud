@@ -305,7 +305,12 @@ pub fn run(
         Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
             if !ask(&human::question(&plan, removal.as_deref())) {
-                return Err(failed(Cause::NotApproved));
+                let no = failed(Cause::NotApproved);
+                // Among several results, the plan says what the answer was about.
+                return match options.is_one_of_several {
+                    true => Ok(refused(plan, requester, &no)),
+                    false => Err(no),
+                };
             }
             // Reading the plan does not count as waiting.
             until = deadline();
