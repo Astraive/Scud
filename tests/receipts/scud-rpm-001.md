@@ -47,6 +47,19 @@ Beyond the tickets: Scud was killed with `SIGKILL` while RPM installed `vim-enha
 | Native verification | One key, `RPM-GPG-KEY-fedora-45-x86_64`, file SHA-256 `846912c73a91…` |
 | RPM | Absent → `jq` 1.8.2-5.fc45 (`bbc9eb8ae54e…`, `trusted`) and `oniguruma` 6.9.10-5.fc45 (`ceb747ff2976…`, `trusted`) → absent |
 
+## The data in `/home`
+
+Of 2026-12-25, from revision `a3271a983ddf79db6c3db8498c0c6f5bd9b18f1d`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392262) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170391952), a **KVM guest**. A file of two lines in `/home/kept`, with the mode 0640 and the name of the distribution in it, was written when the root was new. Its bytes, owner, mode and time were read again without Scud and were the same each time:
+
+- after `scud install jq`, after `jq` and its dependencies were removed, and after `scud env rebuild fedora`, in the new root. Before that, RPM and then the whole root had been killed in the middle of installations;
+- after `scud env remove fedora`, in the volume itself. That was all that Podman still had of the environment, and only the test deleted it.
+
+Ubuntu's root had a file of its own in the same run.
+
+## The image moved
+
+On 2026-12-25 no Fedora environment could be made: `quay.io` answered `manifest unknown` for the approved digest. It had deleted every image of the days before, and had only the newest one. Fedora's own registry had the same list and images under the same digests, and [every other one that was asked for](https://github.com/Astraive/Scud/actions/runs/51803399550), back to 2026-12-14. Scud gets the image there now. The digests, sizes and repositories did not change, and the [comparison with the registry](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392213) found them so.
+
 ## Cleanup
 
 The test removed its environments and volumes; no container or volume of Scud was left. The runner and the VM's disk are thrown away.
