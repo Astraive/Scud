@@ -65,6 +65,18 @@ class Broken(Subject):
         print("     " + " ".join(done.stderr.split()))
         return plan
 
+    def behind(self, arguments, moment):
+        """Starts a change and comes back once `moment` is true in its root, or when the change is over."""
+        looks = f"podman exec {self.root} sh -c {shlex.quote(moment)} 2> /dev/null"
+        self.lab.user(f"nohup scud {arguments} --env {self.name} --json > ~/behind 2> ~/behind.log & scud=$!; echo $scud > ~/behind.pid; "
+                      f"until {looks} || ! kill -0 $scud 2> /dev/null; do :; done")
+
+    def come_back(self):
+        """What that change has answered in the end."""
+        self.lab.text("while kill -0 $(cat ~/behind.pid) 2> /dev/null; do sleep 0.5; done")
+        result = json.loads(self.lab.text("cat ~/behind"))
+        return result | {"codes": [one["code"] for one in result["diagnostics"]], "progress": self.lab.text("cat ~/behind.log")}
+
     def settled(self):
         """The operation that `scud reconcile` has looked at. The package manager may still work."""
         for _ in range(150):
@@ -242,13 +254,10 @@ def lost_network(subject, package):
         plan = subject.plan(f"install {package}")
         offline = Offline(subject)
         subject.lab.user(f"podman start {subject.root} > /dev/null; podman exec --detach {subject.root} sleep 3600")
-        subject.lab.user(f"nohup scud install {package} --env {subject.name} --plan {plan['id']} --json > ~/cut 2> /dev/null &"
-                         f"until podman exec {subject.root} sh -c 'find /var/cache/apt/archives/partial -type f -size +100k | grep -q .'; "
-                         "do :; done")
+        subject.behind(f"install {package} --plan {plan['id']}",
+                       "find /var/cache/apt/archives/partial -type f -size +100k | grep -q .")
         print("     " + "\n     ".join(offline.link("down").splitlines()))
-        subject.lab.text(f"while pgrep -u $(id -u) -f 'scud install {package[:-1]}[{package[-1]}]' > /dev/null; do sleep 0.5; done")
-        result = json.loads(subject.lab.text("cat ~/cut"))
-        result["codes"] = [one["code"] for one in result["diagnostics"]]
+        result = subject.come_back()
         subject.lab.user(f"podman stop --time 0 {subject.root}")
     else:
         # DNF gets the packages to plan with them.
@@ -274,16 +283,12 @@ def full_disk(subject, disk, moment):
     heading(f"{subject.name}: the disk of the root fills up while its packages change")
     host, before = subject.lab.host(), subject.native()
     plan = subject.plan("update --no-checkpoint")
-    looks = f"podman exec {subject.root} sh -c {shlex.quote(moment)} 2> /dev/null"
-    line = f"scud update --no-checkpoint --env {subject.name} --plan {plan['id']} --json"
     fill = (f"sudo fallocate -l $(df --output=avail -B1 {disk} | tail -1) {disk}/filler; "
             f"sudo dd if=/dev/zero of={disk}/rest bs=4k 2> /dev/null; df -h {disk} | tail -1")
-    subject.lab.user(f"nohup {line} > ~/full 2> ~/full.log & until {looks} || ! pgrep -u $(id -u) -f 'scud updat[e]' > /dev/null; do :; done")
+    subject.behind(f"update --no-checkpoint --plan {plan['id']}", moment)
     print("     " + subject.lab.operator(fill).stdout.strip())
-    subject.lab.text("while pgrep -u $(id -u) -f 'scud updat[e]' > /dev/null; do sleep 0.5; done")
-    print("     " + "\n     ".join(subject.lab.text("tail -5 ~/full.log").splitlines()))
-    result = json.loads(subject.lab.text("cat ~/full"))
-    result["codes"] = [one["code"] for one in result["diagnostics"]]
+    result = subject.come_back()
+    print("     " + "\n     ".join(result["progress"].splitlines()[-5:]))
     subject.says(result)
     expect(result["codes"][0] in ("needs-repair", "operation-unresolved") and result["status"] != "success", "that is no success")
     during = subject.scud("repair --dry-run")
@@ -321,12 +326,9 @@ def full_records(subject, package):
     expect(subject.inside(count) == started and subject.native() == before, "so APT was not started, as its own log shows")
     lab.text(f"rm {place}/filler")
 
-    line = f"scud install {package} --env {subject.name} --plan {plan['id']} --json"
-    lab.user(f"nohup {line} > ~/full 2> /dev/null & until podman exec {subject.root} sh -c \"{UNPACKED}\" 2> /dev/null || "
-             "! pgrep -u $(id -u) -f 'scud instal[l]' > /dev/null; do :; done; "
-             f"head -c 10M /dev/zero > {place}/filler; while pgrep -u $(id -u) -f 'scud instal[l]' > /dev/null; do sleep 0.5; done")
-    result = json.loads(lab.text("cat ~/full"))
-    result["codes"] = [one["code"] for one in result["diagnostics"]]
+    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED)
+    lab.user(f"head -c 10M /dev/zero > {place}/filler")
+    result = subject.come_back()
     subject.says(result)
     expect(result["codes"] == ["operation-unresolved", "journal-unusable"], "the disk fills up during the change: nobody knows yet")
     expect(subject.scud(f"install nano --plan {plan['id']}")["status"] != "success", "nothing else starts")
