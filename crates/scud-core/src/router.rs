@@ -8,8 +8,8 @@ use crate::{
     ChangeRequest, CheckpointId, Completion, Component, Effect, EffectiveSettings, Ending,
     EntryPoints, EnvironmentId, EnvironmentRecord, Error, Evidence, HostComponent,
     InstalledPackage, Layer, Lookup, NoRecovery, Operation, PackageCandidate, PackageChange,
-    PackageDetail, PackageIndex, PackageRequest, PackageSelector, Plan, Policy, Recovery, SourceId,
-    StateCode, Target, TargetIdentity, Timestamp,
+    PackageDetail, PackageIndex, PackageRequest, PackageSelector, Plan, Policy, Receipt, Recovery,
+    SourceId, StateCode, Target, TargetIdentity, Timestamp,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -308,6 +308,11 @@ impl<'a> Router<'a> {
             (ChangeRequest::Update, Some(_)) => {
                 return Err(arguments("an update is always about every package"));
             }
+            (ChangeRequest::Repair, _) => {
+                return Err(arguments(
+                    "a repair is about operations and not about a package",
+                ));
+            }
             (_, None) => return Err(arguments("name a package")),
             (ChangeRequest::Remove, Some(selector)) => {
                 let (bound, request) = self.route(selector).map_err(refused)?;
@@ -346,11 +351,37 @@ impl<'a> Router<'a> {
                 (bound, request.sources, package)
             }
         };
+        let package_name = selector.map(PackageSelector::to_string);
+        Self::propose(&bound, change, package_name, sources, &package, progress)
+    }
+
+    /// Asks the native package manager how to finish these operations, which are all of the one
+    /// environment that the settings choose.
+    pub fn prepare_repair(&self, open: Vec<Receipt>, progress: Progress) -> Result<Plan, Error> {
+        let change = ChangeRequest::Repair;
+        let chosen = self.whole_environment();
+        let (bound, sources) = chosen.map_err(|cause| Error::new(cause, Some(change.into())))?;
+        let package = PackageChange::Repair(open);
+        Self::propose(&bound, change, None, sources, &package, progress)
+    }
+
+    fn propose(
+        bound: &Bound,
+        change: ChangeRequest,
+        package_name: Option<String>,
+        sources: BTreeSet<SourceId>,
+        package: &PackageChange,
+        progress: Progress,
+    ) -> Result<Plan, Error> {
+        let operation = change.into();
         let Answer { target, value } =
             bound.dispatch(operation, Capability::Prepare, |target| {
-                let mut proposal = bound.backend.prepare(target, &package, progress)?;
+                let mut proposal = bound.backend.prepare(target, package, progress)?;
                 if bound.is_guest() {
                     proposal.blockers.extend(host_only(&proposal.actions));
+                    if change == ChangeRequest::Repair && !proposal.blockers.is_empty() {
+                        proposal.remarks.push(OTHER_WAYS.to_owned());
+                    }
                 }
                 // No effect at all has to be something that the backend states.
                 let explained = if proposal.actions.is_empty() {
@@ -367,7 +398,7 @@ impl<'a> Router<'a> {
             })?;
         Ok(Plan::new(
             change,
-            selector.map(PackageSelector::to_string),
+            package_name,
             target,
             Policy::new(sources),
             value,
@@ -670,6 +701,7 @@ impl From<ChangeRequest> for Operation {
             ChangeRequest::Install => Self::Install,
             ChangeRequest::Remove => Self::Remove,
             ChangeRequest::Update => Self::Update,
+            ChangeRequest::Repair => Self::Repair,
         }
     }
 }
@@ -736,6 +768,10 @@ impl Bound<'_> {
         }
     }
 }
+
+/// What is left when the package manager of a root cannot finish its own work.
+const OTHER_WAYS: &str = "other ways are `scud rollback` with the ID of the operation, if it has a \
+    checkpoint, and `scud env rebuild`. Both keep /home";
 
 /// New packages that others need and that make no sense in an environment.
 fn host_only(actions: &[Action]) -> Vec<Blocker> {

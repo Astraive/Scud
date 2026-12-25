@@ -61,7 +61,7 @@ impl PacmanBackend {
         let transcript = dialogue::hold(&mut command, directory.path(), |_, _| Reply::Stop)?;
         if !transcript.succeeded() {
             return Err(match transcript.failure(progress) {
-                BackendFailure::VerificationFailed => BackendFailure::VerificationFailed,
+                known @ (BackendFailure::VerificationFailed | BackendFailure::NoSpace) => known,
                 // The lists that were there before are still in use.
                 _ => BackendFailure::Unavailable,
             });

@@ -4,9 +4,9 @@
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use scud_core::{
-    BackendFailure, CheckpointId, CheckpointRequester, Component, Digest, EnvironmentError,
-    EnvironmentRecord, EnvironmentState, EnvironmentView, InstalledPackage, Plan, Recovery,
-    RootGeneration, StateCode, TargetIdentity, Timestamp, Userland, UserlandRepository,
+    BackendFailure, ChangeRequest, CheckpointId, CheckpointRequester, Component, Digest,
+    EnvironmentError, EnvironmentRecord, EnvironmentState, EnvironmentView, InstalledPackage, Plan,
+    Recovery, RootGeneration, StateCode, TargetIdentity, Timestamp, Userland, UserlandRepository,
 };
 use scud_store::EnvironmentRegistry;
 
@@ -17,6 +17,10 @@ pub(crate) type Result<T> = std::result::Result<T, BackendFailure>;
 
 /// The exit code of Scud's own scripts for "somebody else is changing this".
 const BUSY: i32 = 75;
+
+/// How a root that a change left unfinished gets whole again.
+const REPAIR: &str =
+    "`scud repair --env <environment>` shows how its package manager would finish that.";
 
 pub fn unknown(code: &str) -> BackendFailure {
     BackendFailure::Unknown(StateCode::new(code))
@@ -255,7 +259,8 @@ impl<'a> Roots<'a> {
         // No other Scud changes, replaces or removes the root until this is dropped.
         let claimed = self.registry.claim(&self.of_runtime(target));
         let lock = claimed.map_err(|error| failure(&error, progress))?;
-        let root = self.open(target, false, progress)?;
+        // Only a repair may change what an earlier change left unfinished.
+        let root = self.open(target, plan.change == ChangeRequest::Repair, progress)?;
         let before = inventory(&root, progress)?;
         if Digest::of_inventory(&before) != plan.proposal.inputs.installed {
             return Err(BackendFailure::Stale(vec![Component::Installed]));
@@ -325,8 +330,7 @@ impl<'a> Roots<'a> {
             let next = if !has_ended(&root, progress)? {
                 progress(&format!(
                     "{name} had a change of its packages that stopped in the middle, and nothing \
-                     shows how far it came. Repeat it in {}, or rebuild the environment.",
-                    root.record.root
+                     shows how far it came. {REPAIR}"
                 ));
                 EnvironmentState::NeedsRepair
             } else if is_complete(&packages) {
@@ -334,9 +338,7 @@ impl<'a> Roots<'a> {
                 EnvironmentState::Ready
             } else {
                 progress(&format!(
-                    "{name} has packages that are only partly installed. Finish them in {}, or \
-                     rebuild the environment.",
-                    root.record.root
+                    "{name} has packages that are only partly installed. {REPAIR}"
                 ));
                 EnvironmentState::NeedsRepair
             };

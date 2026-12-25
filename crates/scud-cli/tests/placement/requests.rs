@@ -12,7 +12,7 @@ impl Shell {
         (line, done.unwrap_or_default())
     }
 
-    fn operations(&self) -> Vec<Value> {
+    pub fn operations(&self) -> Vec<Value> {
         let shown = self.ask("history");
         shown["payload"]["operations"].as_array().unwrap().clone()
     }
