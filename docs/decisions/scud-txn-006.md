@@ -29,6 +29,14 @@ An approval counts for one plan of one root. On a terminal each root is a questi
 
 A root whose plan is not named is not changed, with `not-approved` and its plan. A named plan that no root has is a warning, because nobody can say for which root it was meant.
 
+## The way back
+
+Each environment has [its own checkpoint](scud-txn-003.md) before its update, and each entry names it. There is none of all roots together, and `scud rollback` takes back one operation in one root. The entry of the host says that Scud has none there.
+
+- The way back is shown wherever somebody has yet to approve a plan: in a preview, in a question, and in the entry of a root that was not updated because nobody approved it.
+- `--no-checkpoint` counts for all environments of the command. For only one of them, there is `scud update --env <environment> --no-checkpoint`.
+- A root whose checkpoint cannot be made, for example because a program runs in it, is not updated and has `checkpoint-failed`. The others have their turn.
+
 ## The host and the user
 
 `scud update --all` as a user updates the environments and shows the plan of the host with `permission-denied`. `sudo scud update --all` updates the host. It has no environments of the user, because root has records of its own, and the result says whose environments it is about. Scud does not look up who called `sudo`: that would run rootless containers of a person with the rights of root. One command that does both would need a privileged service, which does not exist.
