@@ -15,8 +15,8 @@ UNPACKED = "grep -qs '^Status: .* unpacked' /var/lib/dpkg/status /var/lib/dpkg/u
 # APT finishes a package like libc6 before it goes on, so one alone can be complete a moment later.
 SEVERAL = "test $(cat /var/lib/dpkg/status /var/lib/dpkg/updates/* 2> /dev/null | grep -c '^Status: .* unpacked') -gt 9"
 TWICE = "rpm -qa --queryformat '%{NAME}\\n' | grep -v gpg-pubkey | sort | uniq -d | grep -q ."
-# DNF writes this before RPM starts. The number is how many transactions have no end.
-BEGUN = "test $(dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l) -eq {}"
+# How many transactions have no end. DNF writes down that one begins before RPM starts.
+BEGUN = "dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l"
 INCOMPLETE = "dpkg-query -W -f '${Package} ${db:Status-Status}\\n' | grep -v ' installed$\\| config-files$' | cut -d ' ' -f 1"
 # Only a file with other contents counts, and not one for configuration. The images leave out documentation.
 CHANGED = {"apt": "dpkg --verify {} | grep '^..5...... ' | grep -v '^..5...... c '; true",
@@ -357,11 +357,14 @@ def rpm(subject):
     expect(subject.scud("update --dry-run")["status"] == "unchanged", "the repair has made the rest of the update too")
 
     heading(f"{subject.name}: the root stops when an installation has begun")
-    subject.cut_off("install emacs-nw", BEGUN.format(1))
+    begins = f"test $({BEGUN}) -gt $(cat /root/begun)"
+    subject.inside(f"{BEGUN} > /root/begun")
+    subject.cut_off("install emacs-nw", begins)
     first = subject.settled()
     expect(first["outcome"]["state"] == "needs-repair" and subject.state() == "needs-repair", "it needs repair")
     # And the repair itself is stopped as well.
-    subject.cut_off("repair", BEGUN.format(2))
+    subject.inside(f"{BEGUN} > /root/begun")
+    subject.cut_off("repair", begins)
     second = subject.settled()
     expect(second["outcome"]["state"] == "needs-repair" and second["repairs"] == [first["operationId"]], "so does its repair")
     subject.repair([first["operationId"], second["operationId"]])
