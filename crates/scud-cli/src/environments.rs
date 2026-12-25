@@ -474,7 +474,7 @@ fn sharing(
             .home
             .clone()
             .into_iter()
-            .chain(listed_home(foreign.uid))
+            .chain(listed(foreign.uid).map(|(_, home)| home))
             .collect(),
         records: foreign.user_records.clone(),
         session: foreign.session.clone(),
@@ -482,17 +482,19 @@ fn sharing(
     })
 }
 
-/// The home that the machine has for a user, wherever it keeps its users. `HOME` can say
-/// something else.
-fn listed_home(uid: u32) -> Option<PathBuf> {
+/// The name and the home that the machine has for a user, wherever it keeps its users. `HOME` can
+/// say something else.
+pub fn listed(uid: u32) -> Option<(String, PathBuf)> {
     let listed = process::Command::new("/usr/bin/getent")
         .args(["passwd", &uid.to_string()])
         .stdin(process::Stdio::null())
         .output()
         .ok()?;
     let line = String::from_utf8(listed.stdout).ok()?;
-    let home = PathBuf::from(line.trim_end().split(':').nth(5)?);
-    home.is_absolute().then_some(home)
+    let mut fields = line.trim_end().split(':');
+    let name = fields.next()?.to_owned();
+    let home = PathBuf::from(fields.nth(4)?);
+    home.is_absolute().then_some((name, home))
 }
 
 fn foreign<'c>(arguments: &Arguments, context: &'c Context) -> Result<&'c Foreign<'c>> {

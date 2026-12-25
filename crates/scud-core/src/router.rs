@@ -6,9 +6,10 @@ use std::{
 use crate::{
     Action, AuthorizedPlan, Backend, BackendFailure, Blocker, BlockerCode, Capability, Cause,
     ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EntryPoints,
-    EnvironmentId, EnvironmentRecord, Error, Evidence, HostComponent, InstalledPackage, Layer,
-    Lookup, Operation, PackageCandidate, PackageChange, PackageDetail, PackageIndex,
-    PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
+    EnvironmentId, EnvironmentRecord, Error, Evidence, Examination, HostComponent,
+    InstalledPackage, Layer, Lookup, Operation, PackageCandidate, PackageChange, PackageDetail,
+    PackageIndex, PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target,
+    TargetIdentity,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -401,6 +402,21 @@ impl<'a> Router<'a> {
                 bound.backend.ending(target, operation_id)
             })
             .map(|answer| answer.value)
+    }
+
+    /// What can be seen of an environment without starting it.
+    pub fn examine(
+        &self,
+        target: &TargetIdentity,
+        operation: Operation,
+    ) -> Result<Examination, Error> {
+        let bound = self.bind_identity(target, operation)?;
+        let id = bound.backend.id();
+        let examined = bound.backend.examine(&Target::bind(id, &bound.record));
+        examined.map_err(|failure| {
+            let backend = id.clone();
+            Error::new(Cause::Backend { backend, failure }, Some(operation))
+        })
     }
 
     /// Makes environments usable again that a change left in the middle and that are complete.

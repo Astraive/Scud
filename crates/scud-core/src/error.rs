@@ -68,6 +68,9 @@ pub enum Cause {
     /// Nothing was found, and a source could not say whether it has the package.
     #[error("no match in what Scud has, but that is no proof that there is none: {}", .0.join("; "))]
     InsufficientEvidence(Vec<String>),
+    /// Something that `scud doctor` looks at could not be looked at.
+    #[error("Scud could not look at everything, so more may be wrong: {}", .0.join("; "))]
+    NotExamined(Vec<String>),
     /// Some source has the package, and none of the candidates may be used.
     #[error("`{package}` cannot be installed: {}", .reasons.join("; "))]
     NoEligibleCandidate {
@@ -147,6 +150,9 @@ pub enum Cause {
     Unverified(Vec<String>),
     #[error("nobody approved the plan")]
     NotApproved,
+    /// Somebody interrupted Scud before the turn of this root.
+    #[error("this was not started, because Scud was interrupted before; nothing changed here")]
+    NotStarted,
     #[error("this change needs root; run the same command as root")]
     RootRequired,
     #[error("the outcome of operation {0} is not known; run `scud reconcile` first")]
@@ -306,6 +312,7 @@ impl Cause {
             Self::InsufficientEvidence(_) => {
                 ("insufficient-evidence", Domain::Source, Failed, Retry::Safe)
             }
+            Self::NotExamined(_) => ("insufficient-evidence", Domain::Store, Failed, Retry::Safe),
             Self::NoEligibleCandidate { .. } => (
                 "no-eligible-candidate",
                 Domain::Policy,
@@ -377,6 +384,7 @@ impl Cause {
                 Retry::Never,
             ),
             Self::NotApproved => ("not-approved", Domain::Request, Rejected, Retry::Never),
+            Self::NotStarted => ("not-started", Domain::Request, Rejected, Retry::Safe),
             Self::RootRequired => (
                 "permission-denied",
                 Domain::Policy,

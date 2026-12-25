@@ -18,7 +18,7 @@ use scud_core::{
 };
 use scud_store::{Entry, Journal, Ledger, StoreError};
 
-use crate::{Context, VERSION, environments, exports, human, intents as requests};
+use crate::{Context, VERSION, environments, exports, human, intents as requests, roots};
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
@@ -34,16 +34,31 @@ pub struct ChangeOptions {
     /// Apply the plan with this ID without asking. If it is not the current plan any more,
     /// nothing changes.
     #[arg(long, value_name = "ID")]
-    plan: Option<PlanId>,
+    plan: Vec<PlanId>,
     /// How long to wait for another package manager to finish.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
     /// Repeating a command with the same ID shows what became of it and changes nothing again.
     #[arg(long, value_name = "ID")]
     request: Option<RequestId>,
+    /// Whether this is one of several roots. The plans can be those of others then.
+    #[arg(skip)]
+    is_one_of_several: bool,
 }
 
 impl ChangeOptions {
+    /// The same for one of several roots.
+    pub fn of_several(&self) -> Self {
+        Self {
+            is_one_of_several: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn plans(&self) -> &[PlanId] {
+        &self.plan
+    }
+
     /// The same request with at least this patience.
     pub fn waiting(&self, seconds: u16) -> Self {
         Self {
@@ -58,7 +73,7 @@ impl ChangeOptions {
 
     /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
     pub fn is_preview(&self, json: bool) -> bool {
-        self.dry_run || json && self.plan.is_none()
+        self.dry_run || json && self.plan.is_empty()
     }
 }
 
@@ -254,11 +269,13 @@ pub fn run(
     if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
         return Ok(refused(plan, requester, &failed(cause)));
     }
-    if let Some(approved) = &options.plan {
-        let stale = approved.stale(&plan.id);
-        if !stale.is_empty() {
-            return Ok(refused(plan, requester, &failed(Cause::StalePlan(stale))));
-        }
+    let is_named = options.plan.contains(&plan.id);
+    if let [approved] = &options.plan[..]
+        && !options.is_one_of_several
+        && !is_named
+    {
+        let stale = failed(Cause::StalePlan(approved.stale(&plan.id)));
+        return Ok(refused(plan, requester, &stale));
     }
     if !plan.is_applicable() {
         let blocked = failed(Cause::PlanBlocked(plan.proposal.blockers.clone()));
@@ -281,10 +298,11 @@ pub fn run(
     if plan.proposal.requires_root && !is_root {
         return Ok(refused(plan, requester, &failed(Cause::RootRequired)));
     }
-    let method = match (&options.plan, context.ask) {
-        (Some(_), _) => ApprovalMethod::PlanId,
-        (None, None) => return Ok(refused(plan, requester, &failed(Cause::NotApproved))),
-        (None, Some(ask)) => {
+    // Whoever names plans is not asked about the others.
+    let method = match context.ask.filter(|_| options.plan.is_empty()) {
+        _ if is_named => ApprovalMethod::PlanId,
+        None => return Ok(refused(plan, requester, &failed(Cause::NotApproved))),
+        Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
             if !ask(&human::question(&plan, removal.as_deref())) {
                 return Err(failed(Cause::NotApproved));
@@ -306,8 +324,13 @@ pub fn run(
     if let Some(receipt) = earlier(request, options, router, context).map_err(failed)? {
         return Ok(repeated(operation, receipt));
     }
-    if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
-        return Err(failed(Cause::Unresolved(open.0)));
+    // What nobody knows about one root does not stop the others.
+    let mut open = unresolved(&journal).map_err(unusable)?.into_iter();
+    let is_here = |target: &TargetIdentity| {
+        target.environment_id == plan_target.environment_id && !roots::is_former(target, context)
+    };
+    if let Some((open, _)) = open.find(|(_, entry)| is_here(&entry.receipt.plan.target)) {
+        return Err(failed(Cause::Unresolved(open)));
     }
     let evidence = if plan.proposal.actions.iter().any(|a| a.artifact.is_some()) {
         patiently(until, progress, |progress| router.verify(&plan, progress))?
@@ -470,6 +493,13 @@ pub fn reconcile(
     for Records { journal, .. } in &open {
         let writer = journal.lock(deadline).map_err(unusable)?;
         for (id, mut entry) in unresolved(journal).map_err(unusable)? {
+            if roots::is_former(&entry.receipt.plan.target, context) {
+                progress(&format!(
+                    "Operation {id} was in a root that its environment does not use any more, so \
+                     nobody can find out how it ended. Nothing depends on it."
+                ));
+                continue;
+            }
             let packages = router.observe(&entry.receipt.plan, progress)?;
             let ending = match &entry.receipt.completion {
                 Some(completion) => reported(completion),

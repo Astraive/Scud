@@ -161,6 +161,11 @@ impl<'a> Roots<'a> {
         open().map_err(|error| failure(&error, progress))
     }
 
+    /// Lets go of the root that was used last. It stops if nobody else uses it.
+    pub fn leave(&self) {
+        self.session.take();
+    }
+
     /// Lets `run` change the packages of a root, if they still are those of the plan. The record
     /// says that they change from before the start until the root itself was asked how it ended.
     ///

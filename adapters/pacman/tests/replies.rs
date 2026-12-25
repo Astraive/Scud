@@ -11,7 +11,8 @@ use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
     ActionCause, Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause,
     ChangeRequest, Completion, Component, EffectiveSettings, Ending, Error, Evidence,
-    InstallReason, InstalledPackage, LayerSettings, Plan, Retry, Router, SignatureVerdict,
+    InstallReason, InstalledPackage, LayerSettings, Operation, Plan, Retry, Router,
+    SignatureVerdict,
 };
 use tempfile::TempDir;
 
@@ -858,4 +859,43 @@ fn a_system_without_pacman_has_no_environment() {
     })
     .unwrap_err();
     assert_eq!(error.cause.code(), "target-not-configured");
+}
+
+#[test]
+fn looking_from_outside_finds_the_lock_and_the_places() {
+    let replies = Replies::new();
+    let look = || {
+        let examined = replies.ask(|router| {
+            let target = router.target(Operation::Doctor)?;
+            router.examine(&target, Operation::Doctor)
+        });
+        examined.unwrap()
+    };
+    let nothing = look();
+    assert_eq!(nothing.lock, None);
+    let database = nothing.places[1].clone();
+    assert_eq!(
+        nothing.places,
+        [
+            Path::new("/"),
+            &database,
+            Path::new("/var/cache/pacman/pkg/")
+        ]
+    );
+    fs::write(database.join("db.lck"), "").unwrap();
+    let lock = look().lock.unwrap();
+    assert_eq!(lock.path, database.join("db.lck"));
+    assert!(!lock.predates_boot);
+    // A lock from before the last start belongs to nobody any more, and it is still only named.
+    let old = fs::File::options().write(true).open(&lock.path).unwrap();
+    old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    assert!(look().lock.unwrap().predates_boot);
+    assert!(lock.path.exists());
+    // Without its database, pacman says nothing.
+    fs::remove_file(database.join("local/ALPM_DB_VERSION")).unwrap();
+    let refused = replies.ask(|router| {
+        let target = router.target(Operation::Doctor)?;
+        router.examine(&target, Operation::Doctor)
+    });
+    assert_eq!(state(&refused.unwrap_err()), "backend-unavailable");
 }
