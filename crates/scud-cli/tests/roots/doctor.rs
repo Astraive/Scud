@@ -97,6 +97,10 @@ fn one(code: &str, next: &str) -> Vec<(String, String)> {
 #[test]
 fn nothing_is_found_where_nothing_is_wrong() {
     let shell = Shell::with_updates();
+    for name in ["work", "native"] {
+        shell.installed(name);
+    }
+    assert!(shell.path("state/inventory/native.json").exists());
     assert_eq!(shell.found(), []);
     // Without any environment, nobody asks the runtime.
     let empty = Shell::new();

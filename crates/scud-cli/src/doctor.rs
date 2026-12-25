@@ -53,7 +53,7 @@ pub fn findings(settings: &EffectiveSettings, context: &Context) -> Vec<Concern>
     };
     let receipts = doctor.records(settings);
     doctor.environments(&receipts);
-    let native = doctor.native(&Router::new(context.backends, settings), &receipts);
+    let native = doctor.managers(&Router::new(context.backends, settings), &receipts);
     doctor.room(&native, "packages", "sudo pacman -Sc");
     let own = context.foreign.iter();
     let own = own.flat_map(|foreign| {
@@ -230,7 +230,6 @@ impl Doctor<'_> {
         let report = foreign.runtime.probe();
         self.runtime(&report);
         for view in &views {
-            self.inventory(&view.identity());
             let root = &view.environment.root().root;
             let is_whole = view.state.is_usable()
                 || [EnvironmentState::Updating, EnvironmentState::NeedsRepair]
@@ -329,8 +328,9 @@ impl Doctor<'_> {
         );
     }
 
-    /// Looks at the host's own packages and returns the places where they are.
-    fn native(&mut self, router: &Router, receipts: &[Receipt]) -> Vec<PathBuf> {
+    /// Asks every package manager, without starting a root, and returns the places where the
+    /// host's own packages are.
+    fn managers(&mut self, router: &Router, receipts: &[Receipt]) -> Vec<PathBuf> {
         let mut places = Vec::new();
         for backend in self.context.backends {
             let records = match backend.environments() {
@@ -343,7 +343,7 @@ impl Doctor<'_> {
                     continue;
                 }
             };
-            for record in records.into_iter().filter(|one| one.owner == Owner::System) {
+            for record in records {
                 let target = TargetIdentity {
                     environment_id: record.environment_id,
                     name: record.name,
@@ -351,8 +351,11 @@ impl Doctor<'_> {
                     owner: record.owner,
                     generation: record.generation,
                 };
-                self.repairs(&target, receipts);
                 self.inventory(&target);
+                if target.owner != Owner::System {
+                    continue;
+                }
+                self.repairs(&target, receipts);
                 match router.examine(&target, Operation::Doctor) {
                     Ok(examined) => {
                         places.extend(examined.places);
