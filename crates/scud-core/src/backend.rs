@@ -22,6 +22,8 @@ pub enum Operation {
     Install,
     Remove,
     Update,
+    /// Finishes operations that did not end as planned.
+    Repair,
     Refresh,
     Sources,
     SourceApprove,
@@ -206,6 +208,23 @@ pub enum BackendFailure {
     /// The package authority could not be reached, so nothing was attempted.
     #[error("is unavailable")]
     Unavailable,
+    /// These files of the plan could not be fetched. Nothing was changed.
+    #[error(
+        "could not get {}, so nothing was changed. Check the network and the mirror. If the mirror \
+         has other versions by now, `scud sources refresh` and a new plan help", .0.join(", ")
+    )]
+    NotFetched(Vec<String>),
+    /// It says so itself, before it began with any change.
+    #[error("has no space left on the disk, so nothing was changed. Make room and try again")]
+    NoSpace,
+    /// Its own records of these packages are cut off, as after an interruption in the middle of
+    /// one. Scud does not repair them.
+    #[error(
+        "has an incomplete record of {} in its own database, as after a power cut. Scud does not \
+         repair that database: an administrator has to install the package again with the package \
+         manager itself. `scud reconcile` looks again after that", .0.join(", ")
+    )]
+    Damaged(Vec<String>),
     /// Another program holds the native lock. Nothing was attempted.
     #[error("is busy with another change")]
     Busy,

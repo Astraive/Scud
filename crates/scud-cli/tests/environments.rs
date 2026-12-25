@@ -3,6 +3,7 @@
 
 mod exports;
 mod placement;
+mod repair;
 mod rollback;
 
 use std::{

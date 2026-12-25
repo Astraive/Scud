@@ -151,10 +151,17 @@ pub enum Cause {
     RootRequired,
     #[error("the outcome of operation {0} is not known; run `scud reconcile` first")]
     Unresolved(String),
-    #[error("operation {id} did not end as planned: {}", .problems.join("; "))]
+    #[error(
+        "operation {id} did not end as planned: {}{}", .problems.join("; "),
+        if *.needs_repair {
+            ". `scud repair`, with the same `--env` if there was one, shows what would finish it"
+        } else {
+            ""
+        }
+    )]
     NotAsPlanned {
         id: String,
-        changed: bool,
+        needs_repair: bool,
         problems: Vec<String>,
     },
     #[error("another Scud operation is running")]
@@ -411,15 +418,18 @@ impl Cause {
                 Failed,
                 Retry::AfterReconcile,
             ),
-            Self::NotAsPlanned { changed: true, .. } => (
+            Self::NotAsPlanned {
+                needs_repair: true, ..
+            } => (
                 "needs-repair",
                 Domain::Backend,
                 Partial,
                 Retry::AfterReconcile,
             ),
-            Self::NotAsPlanned { changed: false, .. } => {
-                ("not-applied", Domain::Backend, Failed, Retry::Safe)
-            }
+            Self::NotAsPlanned {
+                needs_repair: false,
+                ..
+            } => ("not-applied", Domain::Backend, Failed, Retry::Safe),
             Self::OperationRunning => ("backend-busy", Domain::Store, Failed, Retry::Safe),
             Self::RequestReused { .. } => (
                 "request-already-used",
@@ -453,9 +463,16 @@ impl Cause {
                 BackendFailure::NoCheckpoint(_) => {
                     ("checkpoint-failed", Domain::Backend, Failed, Retry::Safe)
                 }
-                BackendFailure::Unavailable => {
+                BackendFailure::Unavailable | BackendFailure::NotFetched(_) => {
                     ("backend-unavailable", Domain::Backend, Failed, Retry::Safe)
                 }
+                BackendFailure::NoSpace => ("no-space-left", Domain::Backend, Failed, Retry::Safe),
+                BackendFailure::Damaged(_) => (
+                    "package-database-damaged",
+                    Domain::Backend,
+                    Failed,
+                    Retry::AfterReconcile,
+                ),
                 BackendFailure::PermissionDenied => (
                     "permission-denied",
                     Domain::Backend,
