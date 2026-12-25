@@ -1,7 +1,7 @@
 name: Arch root
 'on':
   pull_request:
-    paths:
+    paths: &paths
       - adapters/pacman/**
       - crates/**
       - tests/arch-root/**
@@ -10,12 +10,17 @@ name: Arch root
       - tests/proof/update.json
       - Cargo.lock
       - .github/workflows/arch-root.yml
+  # The merged commit itself, because a decision names a run of `main`. A branch has only its pull request.
+  push:
+    branches: [main]
+    paths: *paths
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: arch-root-${{ github.ref }}
-  cancel-in-progress: true
+  # A commit of a pull request replaces the one before. On `main`, what has started comes to its end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pacman:
