@@ -385,7 +385,7 @@ fn what_nobody_knows_about_one_root_does_not_stop_another() {
 fn a_root_is_let_go_before_the_next_one_has_its_turn() {
     let shell = Shell::with_world();
     let registry = EnvironmentRegistry::new(shell.path("user"), Owner::User { uid: 1000 }, "test");
-    let apt = AptBackend::new(&shell.runtime, registry);
+    let apt = AptBackend::new(&*shell.runtime, registry);
     shell.calls();
     // Its scripts look at this machine and make no sense of it. Only the order counts here.
     for record in apt.environments().unwrap() {

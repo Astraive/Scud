@@ -16,8 +16,12 @@ impl Shell {
         let mut shell = Self::new();
         // Only what belongs to the user can be shared, and here that is whoever runs the tests.
         shell.uid = fs::metadata(shell.directory.path()).unwrap().uid();
-        let registry = shell.registry();
-        let world = World::new(shell.path("roots"), registry);
+        let world = World::new(
+            shell.path("roots"),
+            shell.path("user"),
+            shell.uid,
+            shell.runtime.clone(),
+        );
         world.offer("jq", Default::default());
         shell.world = Some(world);
 

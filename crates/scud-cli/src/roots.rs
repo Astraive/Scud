@@ -46,21 +46,6 @@ pub fn environments(context: &Context) -> Result<Vec<EnvironmentView>, Environme
     Ok(views)
 }
 
-/// Whether an operation was in a root that is not the one of its environment any more. Nobody can
-/// find out how it ended, and nothing depends on it. `false` as long as that is not certain.
-pub fn is_former(target: &TargetIdentity, context: &Context) -> bool {
-    let Owner::User { .. } = target.owner else {
-        return false;
-    };
-    let Some(Ok(snapshot)) = registry(context).map(|registry| registry.read()) else {
-        return false;
-    };
-    let environment = snapshot.environment(&target.environment_id);
-    environment.is_ok_and(|environment| {
-        environment.current != target.generation || environment.state() == EnvironmentState::Removed
-    })
-}
-
 /// First the environments by their ID, then the host.
 fn all(context: &Context) -> Vec<Root> {
     let mut unseen = Vec::new();
@@ -101,6 +86,7 @@ fn all(context: &Context) -> Vec<Root> {
 
 pub fn update(
     options: &change::ChangeOptions,
+    no_checkpoint: bool,
     json: bool,
     settings: &EffectiveSettings,
     context: &Context,
@@ -143,7 +129,15 @@ pub fn update(
                     target.name,
                     target.environment_id
                 ));
-                let result = one(target, &options, json, settings, context, progress);
+                let result = one(
+                    target,
+                    &options,
+                    no_checkpoint,
+                    json,
+                    settings,
+                    context,
+                    progress,
+                );
                 // Nobody uses this root any more while the others have their turn.
                 context.backends.iter().for_each(|backend| backend.leave());
                 result.unwrap_or_else(|error| {
@@ -173,6 +167,7 @@ pub fn update(
 fn one(
     target: &TargetIdentity,
     options: &change::ChangeOptions,
+    no_checkpoint: bool,
     json: bool,
     settings: &EffectiveSettings,
     context: &Context,
@@ -185,6 +180,7 @@ fn one(
         requester: None,
         asked: &change::asked(None, &settings),
         chosen: None,
+        no_checkpoint,
     };
     let router = Router::new(context.backends, &settings);
     change::answer_or_run(&request, options, json, &router, context, progress)

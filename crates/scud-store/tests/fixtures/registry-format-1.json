@@ -1,0 +1,152 @@
+{
+  "format": 1,
+  "writtenBy": "test",
+  "revision": 6,
+  "scope": "user",
+  "ownerUid": 1000,
+  "names": {
+    "play": "env-4197f990296fca73b334827f51b8b715",
+    "work": "env-cae49ef5b29d29bdbf75fc485121d160"
+  },
+  "environments": [
+    {
+      "environmentId": "env-cae49ef5b29d29bdbf75fc485121d160",
+      "scope": "user",
+      "ownerUid": 1000,
+      "current": 1,
+      "dataVolumes": [
+        "scud-cae49ef5b29d29bdbf75fc485121d160-home"
+      ],
+      "generations": [
+        {
+          "generation": 1,
+          "state": "ready",
+          "requestId": "create-0",
+          "createdAt": "1970-01-01T00:00:00Z",
+          "distribution": "ubuntu",
+          "release": "24.04",
+          "arch": "x86_64",
+          "image": {
+            "origin": "docker.io/library/ubuntu",
+            "tag": "24.04",
+            "indexDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "manifestDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "repositories": [],
+          "backend": "podman",
+          "backendVersion": "4.9.3",
+          "root": "scud-cae49ef5b29d29bdbf75fc485121d160-g1",
+          "guest": {
+            "distribution": "ubuntu",
+            "release": "24.04",
+            "packageArch": "amd64",
+            "tools": {
+              "apt": "2.8.3",
+              "dpkg": "1.22.6ubuntu6.5"
+            },
+            "repositories": [],
+            "keyrings": []
+          },
+          "startingInventory": [
+            {
+              "name": "apt",
+              "arch": "amd64",
+              "versionRaw": "1",
+              "reason": "explicit"
+            }
+          ],
+          "failure": null
+        }
+      ]
+    },
+    {
+      "environmentId": "env-4197f990296fca73b334827f51b8b715",
+      "scope": "user",
+      "ownerUid": 1000,
+      "current": 2,
+      "dataVolumes": [
+        "scud-4197f990296fca73b334827f51b8b715-home"
+      ],
+      "generations": [
+        {
+          "generation": 1,
+          "state": "superseded",
+          "requestId": "create-2",
+          "createdAt": "1970-01-01T00:00:00Z",
+          "distribution": "ubuntu",
+          "release": "24.04",
+          "arch": "x86_64",
+          "image": {
+            "origin": "docker.io/library/ubuntu",
+            "tag": "24.04",
+            "indexDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "manifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "repositories": [],
+          "backend": "podman",
+          "backendVersion": "4.9.3",
+          "root": "scud-4197f990296fca73b334827f51b8b715-g1",
+          "guest": {
+            "distribution": "ubuntu",
+            "release": "24.04",
+            "packageArch": "amd64",
+            "tools": {
+              "apt": "2.8.3",
+              "dpkg": "1.22.6ubuntu6.5"
+            },
+            "repositories": [],
+            "keyrings": []
+          },
+          "startingInventory": [
+            {
+              "name": "apt",
+              "arch": "amd64",
+              "versionRaw": "1",
+              "reason": "explicit"
+            }
+          ],
+          "failure": null
+        },
+        {
+          "generation": 2,
+          "state": "ready",
+          "requestId": "next",
+          "createdAt": "1970-01-01T00:00:00Z",
+          "distribution": "ubuntu",
+          "release": "24.04",
+          "arch": "x86_64",
+          "image": {
+            "origin": "docker.io/library/ubuntu",
+            "tag": "24.04",
+            "indexDigest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "manifestDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "repositories": [],
+          "backend": "podman",
+          "backendVersion": "4.9.3",
+          "root": "scud-4197f990296fca73b334827f51b8b715-g2",
+          "guest": {
+            "distribution": "ubuntu",
+            "release": "24.04",
+            "packageArch": "amd64",
+            "tools": {
+              "apt": "2.8.3",
+              "dpkg": "1.22.6ubuntu6.5"
+            },
+            "repositories": [],
+            "keyrings": []
+          },
+          "startingInventory": [
+            {
+              "name": "apt",
+              "arch": "amd64",
+              "versionRaw": "2",
+              "reason": "explicit"
+            }
+          ],
+          "failure": null
+        }
+      ]
+    }
+  ]
+}

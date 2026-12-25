@@ -30,9 +30,12 @@ impl Shell {
     /// Two environments of one distribution, and packages for both.
     pub fn with_world() -> Self {
         let mut shell = Self::new();
-        let owner = Owner::User { uid: 1000 };
-        let registry = EnvironmentRegistry::new(shell.path("user"), owner, "test");
-        let world = World::new(shell.path("roots"), registry);
+        let world = World::new(
+            shell.path("roots"),
+            shell.path("user"),
+            shell.uid,
+            shell.runtime.clone(),
+        );
         world.offer("jq", jq());
         world.offer("libjq1", Offer::default());
         shell.world = Some(world);
@@ -49,6 +52,7 @@ impl Shell {
     /// Runs any command with `--json`.
     pub fn ask(&self, line: &str) -> Value {
         let words: Vec<_> = line.split_whitespace().chain(["--json"]).collect();
+        self.seconds.fetch_add(1, Relaxed);
         let (end, stdout, _) = self.start(&words, false);
         let result = self.check(&stdout);
         if let End::Status(status) = end {
@@ -115,7 +119,7 @@ impl Shell {
     }
 }
 
-fn code(result: &Value) -> &str {
+pub fn code(result: &Value) -> &str {
     let reference = include_str!("../../../../docs/reference/command-line.md");
     let code = result["diagnostics"][0]["code"].as_str().unwrap_or("none");
     let known = code == "none" || reference.contains(&format!("| `{code}` |"));

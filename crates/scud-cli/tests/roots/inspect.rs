@@ -13,9 +13,12 @@ impl Shell {
         let mut shell = Self::with_world();
         shell.uid = fs::metadata(shell.directory.path()).unwrap().uid();
         fs::remove_dir_all(shell.path("user")).unwrap();
-        let registry =
-            EnvironmentRegistry::new(shell.path("user"), Owner::User { uid: shell.uid }, "test");
-        let world = World::new(shell.path("roots"), registry);
+        let world = World::new(
+            shell.path("roots"),
+            shell.path("user"),
+            shell.uid,
+            shell.runtime.clone(),
+        );
         world.offer("jq", Default::default());
         shell.world = Some(world);
         let project = shell.path(&format!("home/{MARKER}"));

@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CatalogDetail, CatalogEntry, Cause, Diagnosis, Domain, EffectiveSettings, EnvironmentPayload,
     Error, ExportChange, HandlerChange, InspectedExport, Inspection, Inventory, Operation,
-    OutcomeState, PackageIndex, PendingPlan, Plan, Receipt, Release, Removal, Requester, Retention,
-    Retry, Routing, SourceReport, SourceReview, SourceSwitch, Status, TargetIdentity,
+    OutcomeState, PackageIndex, PendingPlan, Plan, Receipt, Recovery, Release, Removal, Requester,
+    Retention, Retry, Routing, SourceReport, SourceReview, SourceSwitch, Status, TargetIdentity,
 };
 
 /// The version of `schemas/result-envelope.schema.json` that [`Envelope`] follows.
@@ -88,6 +88,8 @@ pub enum Payload {
         requester: Option<Requester>,
         /// What else ends with a removal, and what stays. `None` for any other change.
         removal: Option<Box<Removal>>,
+        /// The way back, or why there would be none. `None` for a refused change.
+        recovery: Option<Recovery>,
     },
     /// An installation that waits for an environment. Nothing was solved or created.
     PendingPlan {

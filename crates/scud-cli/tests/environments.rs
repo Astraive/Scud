@@ -3,6 +3,7 @@
 
 mod exports;
 mod placement;
+mod rollback;
 mod roots;
 
 use std::{
@@ -12,7 +13,10 @@ use std::{
     panic,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Mutex, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, UNIX_EPOCH},
 };
@@ -21,10 +25,13 @@ use exports::world::World;
 use scud_adapter_synthetic::SyntheticBackend;
 use scud_cli::{Context, End, Foreign, Places, run};
 use scud_core::{
-    Backend, BaseImage, Envelope, EnvironmentError, HostKind, HostReport, IdMapping, Owner,
-    RuntimeProblem, RuntimeReport, Share, Status, StorageReport,
+    Backend, BaseImage, Digest, Envelope, EnvironmentError, HostKind, HostReport, IdMapping,
+    ImageDigest, InstallReason, InstalledPackage, Owner, RuntimeProblem, RuntimeReport, Share,
+    Status, StorageReport,
 };
-use scud_runtime::{ApprovedImages, Container, Finished, Program, Runtime, Streams};
+use scud_runtime::{
+    ApprovedImages, Container, Cost, Finished, Program, RootImage, Runtime, Streams,
+};
 use scud_store::EnvironmentRegistry;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -65,10 +72,28 @@ struct Held {
     /// Where it says that it keeps them.
     storage: Option<PathBuf>,
     sources: Option<String>,
+    /// The packages of each root, which `world` changes.
+    packages: Packages,
+    /// Checkpoints with their owner, digest and packages.
+    images: BTreeMap<String, (String, ImageDigest, Vec<InstalledPackage>)>,
+    /// What there is too little of for a checkpoint.
+    no_room: Option<&'static str>,
 }
+
+type Packages = Arc<RwLock<BTreeMap<String, Vec<InstalledPackage>>>>;
 
 #[derive(Default)]
 struct StandIn(Mutex<Held>);
+
+impl Held {
+    fn image(&self, digest: &ImageDigest, owner: &str) -> Option<&Vec<InstalledPackage>> {
+        let found = self.images.values().find(|(_, own, _)| own == digest);
+        found.map(|(found, _, packages)| {
+            assert_eq!(found, owner);
+            packages
+        })
+    }
+}
 
 impl StandIn {
     fn held(&self) -> std::sync::MutexGuard<'_, Held> {
@@ -157,10 +182,58 @@ impl Runtime for StandIn {
                 held.containers.insert(container.name.to_owned(), created),
                 None
             );
+            if let RootImage::Checkpoint(digest) = container.image {
+                let packages = held.image(digest, container.owner).unwrap().clone();
+                let all = held.packages.clone();
+                all.write()
+                    .unwrap()
+                    .insert(container.name.to_owned(), packages);
+            }
         }
         // Even a creation that fails can leave something behind.
         self.call("create", container.name)?;
         Ok("c0ffee".to_owned())
+    }
+
+    fn measure(&self, name: &str) -> Result<Cost, EnvironmentError> {
+        self.call("measure", name)?;
+        let missing = self.held().no_room.into_iter();
+        Ok(Cost {
+            bytes: 3_000_000,
+            problems: missing.map(str::to_owned).collect(),
+        })
+    }
+
+    fn store(&self, name: &str, owner: &str, image: &str) -> Result<ImageDigest, EnvironmentError> {
+        let digest: ImageDigest = format!("sha256:{}", Digest::of(image)).parse().unwrap();
+        {
+            let mut held = self.held();
+            let (found, state) = &held.containers[name];
+            assert_eq!((found.as_str(), state.as_str()), (owner, "exited"));
+            let packages = held.packages.read().unwrap().get(name).cloned();
+            let stored = (
+                owner.to_owned(),
+                digest.clone(),
+                packages.unwrap_or_default(),
+            );
+            held.images.insert(image.to_owned(), stored);
+        }
+        // Podman can have the image already when Scud never hears about it.
+        self.call("store", name)?;
+        Ok(digest)
+    }
+
+    fn holds(&self, image: &ImageDigest, owner: &str) -> Result<bool, EnvironmentError> {
+        self.call("holds", image.as_str())?;
+        Ok(self.held().image(image, owner).is_some())
+    }
+
+    fn remove_image(&self, image: &str, owner: &str) -> Result<(), EnvironmentError> {
+        self.call("remove-image", image)?;
+        if let Some((found, ..)) = self.held().images.remove(image) {
+            assert_eq!(found, owner);
+        }
+        Ok(())
     }
 
     fn start(&self, name: &str, shares: &[Share]) -> Result<(), EnvironmentError> {
@@ -221,9 +294,25 @@ impl Runtime for StandIn {
             ["/usr/bin/find", ..] => format!("{sources}\n"),
             ["/usr/bin/sha256sum", path] => format!("{}  {path}\n", "a".repeat(64)),
             ["/usr/bin/dpkg-query", ..] => {
-                "dpkg\t1.22.6ubuntu6.5\tamd64\tinstalled\napt\t2.8.3\tamd64\tinstalled\n".to_owned()
+                let all = held.packages.read().unwrap();
+                let own = all.get(name).into_iter().flatten();
+                let own = own.map(|package| {
+                    let state = package.incomplete.as_deref().unwrap_or("installed");
+                    format!(
+                        "{}\t{}\t{}\t{state}\n",
+                        package.name, package.version_raw, package.arch
+                    )
+                });
+                let own: String = own.collect();
+                format!("dpkg\t1.22.6ubuntu6.5\tamd64\tinstalled\n{own}")
             }
-            ["/usr/bin/apt-mark", "showmanual"] => "apt\n".to_owned(),
+            ["/usr/bin/apt-mark", "showmanual"] => {
+                let all = held.packages.read().unwrap();
+                let own = all.get(name).into_iter().flatten();
+                let own = own.filter(|package| package.reason == InstallReason::Explicit);
+                let own: String = own.map(|package| package.name.clone() + "\n").collect();
+                format!("dpkg\n{own}")
+            }
             other => panic!("{other:?}"),
         })
     }
@@ -360,7 +449,7 @@ impl Runtime for StandIn {
 }
 
 struct Shell {
-    runtime: StandIn,
+    runtime: Arc<StandIn>,
     images: ApprovedImages,
     directory: TempDir,
     /// The package manager of the roots, for tests that need one.
@@ -369,6 +458,8 @@ struct Shell {
     answer: Option<bool>,
     asked: Mutex<String>,
     uid: u32,
+    /// Goes on by one with every command of a test that asks for JSON.
+    seconds: AtomicU64,
     directory_of_caller: Option<PathBuf>,
     /// The host's own package manager, as a fixture. Each command finds it as it is there.
     host: Mutex<Option<Value>>,
@@ -379,13 +470,14 @@ struct Shell {
 impl Shell {
     fn new() -> Self {
         Self {
-            runtime: StandIn::default(),
+            runtime: Arc::default(),
             images: ApprovedImages::from_json(IMAGES).unwrap(),
             directory: tempfile::tempdir().unwrap(),
             world: None,
             answer: None,
             asked: Mutex::default(),
             uid: 1000,
+            seconds: 1_798_000_000.into(),
             directory_of_caller: None,
             host: Mutex::default(),
             interrupted: Box::new(|| false),
@@ -422,7 +514,7 @@ impl Shell {
             state: Some(self.path("state")),
             data: Some(self.path("data")),
             programs: "/usr/bin".into(),
-            now: &|| UNIX_EPOCH + Duration::from_secs(1_798_000_000),
+            now: &|| UNIX_EPOCH + Duration::from_secs(self.seconds.load(Relaxed)),
             operations: self.path("operations"),
             actor_uid: self.uid,
             ask: self.answer.map(|_| &ask as &dyn Fn(&str) -> bool),
@@ -430,7 +522,7 @@ impl Shell {
             places: Some(self.places()),
             interrupted: &self.interrupted,
             foreign: Some(Foreign {
-                runtime: &self.runtime,
+                runtime: &*self.runtime,
                 images: &self.images,
                 uid: self.uid,
                 user_records: self.path("user"),
@@ -569,7 +661,7 @@ fn an_environment_lives_from_creation_to_removal() {
         root["guest"]["keyrings"][0]["path"],
         "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
     );
-    assert_eq!(root["startingInventory"].as_array().unwrap().len(), 2);
+    assert_eq!(root["startingInventory"].as_array().unwrap().len(), 1);
     let steps = created["payload"]["transitions"].as_array().unwrap();
     let step = |index: usize, field: &str| steps[index][field].clone();
     assert_eq!(
@@ -1206,7 +1298,7 @@ fn the_text_says_the_same_as_the_result() {
         "generation 1: ready",
         "digest: sha256:",
         "found inside: ubuntu 24.04 amd64, apt 2.8.3",
-        "started with 2 packages",
+        "started with 1 packages",
     ] {
         assert!(inspected.contains(part), "{inspected}");
     }
