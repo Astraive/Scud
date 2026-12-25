@@ -1,6 +1,7 @@
 use std::{
     ffi::OsStr,
     io::ErrorKind,
+    os::unix::process::CommandExt,
     process::{Command, Stdio},
 };
 
@@ -46,19 +47,29 @@ impl Podman {
         let is_neutral = arguments
             .first()
             .is_none_or(|first| first.as_ref() != "pull");
-        let output = self
-            .command(is_neutral)
-            .args(arguments)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| not_started(&error))?;
-        let messages = String::from_utf8_lossy(&output.stderr);
-        Ok(Reply {
-            text: String::from_utf8_lossy(&output.stdout).into_owned(),
-            code: output.status.code(),
-            messages: messages.into_owned(),
-        })
+        reply(self.command(is_neutral).args(arguments))
     }
+
+    /// The same in a process group of its own, which no key on the terminal interrupts.
+    pub(crate) fn podman_apart<S: AsRef<OsStr>>(
+        &self,
+        arguments: impl IntoIterator<Item = S>,
+    ) -> Result<Reply> {
+        reply(self.command(true).args(arguments).process_group(0))
+    }
+}
+
+fn reply(command: &mut Command) -> Result<Reply> {
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| not_started(&error))?;
+    let messages = String::from_utf8_lossy(&output.stderr);
+    Ok(Reply {
+        text: String::from_utf8_lossy(&output.stdout).into_owned(),
+        code: output.status.code(),
+        messages: messages.into_owned(),
+    })
 }
 
 pub fn not_started(error: &std::io::Error) -> EnvironmentError {

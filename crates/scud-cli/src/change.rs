@@ -34,16 +34,31 @@ pub struct ChangeOptions {
     /// Apply the plan with this ID without asking. If it is not the current plan any more,
     /// nothing changes.
     #[arg(long, value_name = "ID")]
-    plan: Option<PlanId>,
+    plan: Vec<PlanId>,
     /// How long to wait for another package manager to finish.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
     /// Repeating a command with the same ID shows what became of it and changes nothing again.
     #[arg(long, value_name = "ID")]
     request: Option<RequestId>,
+    /// Whether this is one of several roots. The plans can be those of others then.
+    #[arg(skip)]
+    is_one_of_several: bool,
 }
 
 impl ChangeOptions {
+    /// The same for one of several roots.
+    pub fn of_several(&self) -> Self {
+        Self {
+            is_one_of_several: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn plans(&self) -> &[PlanId] {
+        &self.plan
+    }
+
     /// The same request with at least this patience.
     pub fn waiting(&self, seconds: u16) -> Self {
         Self {
@@ -58,7 +73,7 @@ impl ChangeOptions {
 
     /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
     pub fn is_preview(&self, json: bool) -> bool {
-        self.dry_run || json && self.plan.is_none()
+        self.dry_run || json && self.plan.is_empty()
     }
 }
 
@@ -281,16 +296,22 @@ pub fn run(
     if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
         return Ok(refused(plan, requester, &repairs, &failed(cause)));
     }
-    if let Some(approved) = &options.plan {
-        let stale = approved.stale(&plan.id);
-        if !stale.is_empty() {
-            return Ok(refused(
-                plan,
-                requester,
-                &repairs,
-                &failed(Cause::StalePlan(stale)),
-            ));
+    // Whoever has yet to approve it sees the way back too.
+    let undecided = |plan: Plan, cause: Cause, progress: Progress| {
+        let way_back = router.recovery(&plan, without, progress).ok();
+        let mut envelope = refused(plan, requester, &repairs, &failed(cause));
+        if let Some(Payload::Plan { recovery, .. }) = &mut envelope.payload {
+            *recovery = way_back;
         }
+        envelope
+    };
+    let is_named = options.plan.contains(&plan.id);
+    if let [approved] = &options.plan[..]
+        && !options.is_one_of_several
+        && !is_named
+    {
+        let stale = Cause::StalePlan(approved.stale(&plan.id));
+        return Ok(undecided(plan, stale, progress));
     }
     if !plan.is_applicable() {
         let blocked = failed(Cause::PlanBlocked(plan.proposal.blockers.clone()));
@@ -314,24 +335,13 @@ pub fn run(
         ));
     }
     if plan.proposal.requires_root && !is_root {
-        return Ok(refused(
-            plan,
-            requester,
-            &repairs,
-            &failed(Cause::RootRequired),
-        ));
+        return Ok(undecided(plan, Cause::RootRequired, progress));
     }
-    let method = match (&options.plan, context.ask) {
-        (Some(_), _) => ApprovalMethod::PlanId,
-        (None, None) => {
-            return Ok(refused(
-                plan,
-                requester,
-                &repairs,
-                &failed(Cause::NotApproved),
-            ));
-        }
-        (None, Some(ask)) => {
+    // Whoever names plans is not asked about the others.
+    let method = match context.ask.filter(|_| options.plan.is_empty()) {
+        _ if is_named => ApprovalMethod::PlanId,
+        None => return Ok(undecided(plan, Cause::NotApproved, progress)),
+        Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
             let recovery = router.recovery(&plan, without, progress)?;
             if !ask(&human::question(
@@ -340,7 +350,11 @@ pub fn run(
                 removal.as_deref(),
                 &recovery,
             )) {
-                return Err(failed(Cause::NotApproved));
+                // Among several results, the plan says what the answer was about.
+                return match options.is_one_of_several {
+                    true => Ok(undecided(plan, Cause::NotApproved, progress)),
+                    false => Err(failed(Cause::NotApproved)),
+                };
             }
             // Reading the plan does not count as waiting.
             until = deadline();
@@ -359,8 +373,14 @@ pub fn run(
     if let Some(receipt) = earlier(request, options, router, context).map_err(failed)? {
         return Ok(repeated(operation, receipt));
     }
-    if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
-        return Err(failed(Cause::Unresolved(open.0)));
+    // What nobody knows about one root does not stop the others.
+    let mut open = unresolved(&journal).map_err(unusable)?.into_iter();
+    let is_here = |target: &TargetIdentity| {
+        target.environment_id == plan_target.environment_id
+            && !environments::has_moved_on(target, context)
+    };
+    if let Some((open, _)) = open.find(|(_, entry)| is_here(&entry.receipt.plan.target)) {
+        return Err(failed(Cause::Unresolved(open)));
     }
     if change == ChangeRequest::Repair && ids(&to_repair(router, context)?) != repairs {
         // Another one has finished some of it in the meantime.

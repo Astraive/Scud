@@ -8,7 +8,6 @@ import time
 
 from distributions import FEDORA, UBUNTU
 from lifecycle import LABEL, expect, heading
-from packages import FAILING
 from recovery import Subject
 
 # dpkg writes this while it works. RPM adds the new version of a package before it takes the old one away.
@@ -140,14 +139,14 @@ def stopped(subject):
     first = subject.settled()
     expect(first["outcome"]["state"] == "needs-repair", "the update needs repair")
     # A script that fails keeps the repair from its end.
-    subject.inside(f"cp -a /usr/sbin/ldconfig /root/ldconfig && printf \"{FAILING}\" > /usr/sbin/ldconfig")
-    # The trigger of libc-bin runs it. Without that one nothing would fail.
-    subject.inside("dpkg --unpack $(cd /root && apt-get download libc-bin > /dev/null 2>&1; ls /root/libc-bin*.deb) > /dev/null")
+    script = "/var/lib/dpkg/info/libc-bin.postinst"
+    subject.inside("dpkg --unpack $(cd /root && apt-get download libc-bin > /dev/null 2>&1; ls /root/libc-bin*.deb) > /dev/null; "
+                   f"sed -i '2i echo the test wants this to fail >\\&2; exit 1' {script}; rm /root/libc-bin*")
     failed = subject.scud(f"repair --plan {subject.plan('repair')['id']}")
     subject.says(failed)
     second = failed["payload"]["receipt"]
     expect(failed["codes"] == ["needs-repair"] and subject.state() == "needs-repair", "a repair that fails is no success")
-    subject.inside("cp -a /root/ldconfig /usr/sbin/ldconfig; rm /root/libc-bin*")
+    subject.inside(f"sed -i 2d {script}")
     subject.repair([first["operationId"], second["operationId"]])
 
     heading(f"{subject.name}: a removal is stopped, and a file is empty")
