@@ -109,7 +109,7 @@ def check_ends(lab, project):
         expect(dates == root.published, f"the lists of {name} have their dates: {dates}")
     options = plans(lab, *roots)
     before = {name: root.native() for name, root in roots.items()}
-    broken.inside("cp -a /usr/sbin/ldconfig /root/ldconfig && printf '%s\\n' '#!/bin/sh' "
+    broken.inside("printf '%s\\n' '#!/bin/sh' "
                   f"'echo \"W: {SCRIPT_SAYS}, also /home/{MARKER}/x and https://{MARKER}@mirror.invalid/{MARKER}\" >&2' "
                   "'exit 1' > /usr/sbin/ldconfig")
     lab.text(f"mv {project} {project}.away")
@@ -144,7 +144,10 @@ def doctor(lab, run=None):
     before = snapshot(lab)
     done = (run or lab.user)("scud doctor --json")
     result = json.loads(done.stdout)
-    expect(snapshot(lab) == before, "`scud doctor` changed no record and started no root")
+    after = snapshot(lab)
+    if after != before:
+        print("\n".join(sorted(set(before.splitlines()) ^ set(after.splitlines()))))
+    expect(after == before, "`scud doctor` changed no record and started no root")
     findings = result["payload"]["findings"]
     for finding in findings:
         print(f"     {finding['code']} in {finding['environmentId']}: {finding['message']}\n       next: {finding['next']}")
@@ -358,7 +361,8 @@ def check_with_host(lab):
     options = plans(lab, "ubuntu")
     running = f"podman top {ubuntu.root} args 2> /dev/null | grep -q 'dpkg .*--status-fd'"
     lab.user(f"scud update --all {options} > /dev/null 2>&1 & scud=$!; until {running} || ! kill -0 $scud; do :; done; "
-             f"kill -KILL $scud; podman kill {ubuntu.root}")
+             f"kill -KILL $scud; podman kill {ubuntu.root}; "
+             f"until podman inspect --format '{{{{.State.Status}}}}' {ubuntu.root} | grep -qx exited; do sleep 0.1; done")
     found = doctor(lab)
     expect(found == {("operation-unresolved", ubuntu.id): "scud reconcile"}, "the operation is one finding")
     operation = json.loads(lab.text("scud history --json"))["payload"]["operations"][-1]["operationId"]
