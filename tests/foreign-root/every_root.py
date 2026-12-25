@@ -38,12 +38,10 @@ class Root(Packages):
         """Has the package manager install an older version that its own repositories still have."""
         if self.system == FEDORA:
             offered = self.inside(f"dnf5 --quiet --cacheonly repoquery --queryformat '%{{evr}}\\n' {self.package}")
-            installed = self.inside(f"rpm -q --queryformat '%{{EPOCH}}:%{{VERSION}}-%{{RELEASE}}' {self.package}")
             self.old = min(offered.splitlines(), key=lambda version: [int(part) for part in re.findall("[0-9]+", version)])
         else:
-            installed = None
             self.old = self.inside(f"apt-cache madison {self.package} | grep ' noble/' | cut -d '|' -f 2")
-        if installed != self.old:
+        if self.package not in self.installed() or self.version() != self.old:
             self.change(f"install '{self.package}={self.old}'")
         expect(self.version() == self.old, f"{self.name} has the older {self.package} {self.old}")
 
