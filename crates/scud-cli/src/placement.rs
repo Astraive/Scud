@@ -183,6 +183,7 @@ pub fn provision(
         release,
         arch,
         shares: Vec::new(),
+        restore: None,
     };
     let built = environments.build(&order, progress)?;
     let id = built.environment.environment.environment_id;

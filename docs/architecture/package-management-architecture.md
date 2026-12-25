@@ -751,7 +751,7 @@ An online archive may contain only manifests/locks and resolve/download missing 
 | `scud update --all` | Coordinated per-root upgrades |
 | `scud update --env <id>` | Upgrade one environment |
 | `scud history` / `scud inspect <transaction-id>` | Durable transaction receipts |
-| `scud rollback <transaction-id>` | Supported recovery plan |
+| `scud rollback <transaction-id>` | Supported recovery plan; an environment goes back to [its checkpoint](../decisions/scud-txn-003.md) |
 | `scud sources list` / `scud sources refresh` | Repository administration |
 | `scud env create` / `scud env list` / `scud env enter` | Environment lifecycle |
 | `scud exec <env> -- <command>` | Explicit execution in target root |

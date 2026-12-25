@@ -5,18 +5,19 @@ use std::{env, path::PathBuf, process};
 use clap::Subcommand;
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
-    Access, Cause, Diagnostic, Domain, EffectiveSettings, Envelope, EnvironmentError,
-    EnvironmentId, EnvironmentName, EnvironmentPayload, EnvironmentState, EnvironmentView, Error,
-    Generation, HostKind, Layer, ObservedRoot, Operation, Owner, Payload, RequestId, Retirement,
-    Retry, RootGeneration, RuntimeReport, Scope, Severity, Share, ShareRequest, SourceId, Status,
-    TargetIdentity, Timestamp, Transition, access,
+    Access, Cause, Checkpoint, CheckpointRequester, Diagnostic, Domain, EffectiveSettings,
+    Envelope, EnvironmentError, EnvironmentId, EnvironmentName, EnvironmentPayload,
+    EnvironmentState, EnvironmentView, Error, Generation, HostKind, Layer, ObservedRoot, Operation,
+    Owner, Payload, RequestId, Retirement, Retry, RootGeneration, RuntimeReport, Scope, Severity,
+    Share, ShareRequest, SourceId, Status, TargetIdentity, Timestamp, Transition, access,
 };
 use scud_runtime::{
-    ApprovedImages, Ended, Environments, Job, Leftover, Order, Runtime, Sharing, Streams, prove,
+    ApprovedImages, Checkpoints, Ended, Environments, Job, Leftover, Order, Runtime, Sharing,
+    Streams, prove,
 };
 use scud_store::{EnvironmentRegistry, Place, Snapshot, resolve};
 
-use crate::{Arguments, Context, VERSION, exports};
+use crate::{Arguments, Context, VERSION, exports, human::mib, rollback};
 
 /// Where the environments of other distributions live and what may be in them.
 #[derive(Clone)]
@@ -54,6 +55,19 @@ pub fn named(name: &str, foreign: &Foreign) -> Option<EnvironmentId> {
     views
         .find(|view| view.name.as_ref() == Some(&name))
         .map(|view| view.environment.environment_id)
+}
+
+/// Whether an environment of the user certainly has another root than this one by now, or none.
+pub fn has_moved_on(target: &TargetIdentity, context: &Context) -> bool {
+    let registry = context.foreign.as_ref().map(|foreign| {
+        let owner = Owner::User { uid: foreign.uid };
+        EnvironmentRegistry::new(&foreign.user_records, owner, VERSION)
+    });
+    let snapshot = registry.and_then(|registry| registry.read().ok());
+    snapshot.is_some_and(|snapshot| {
+        let environment = snapshot.environment(&target.environment_id);
+        environment.is_ok_and(|one| one.owner == target.owner && one.current != target.generation)
+    })
 }
 
 /// `scud exec`
@@ -123,6 +137,15 @@ pub enum Command {
         #[arg(long, value_name = "ID")]
         request: Option<String>,
     },
+    /// Keep the root of an environment as it is now, to go back to it with `scud rollback`. It
+    /// leaves out `/home` and shared directories.
+    Checkpoint {
+        #[command(flatten)]
+        target: TargetArguments,
+        /// Remove the checkpoint with this ID instead.
+        #[arg(long, value_name = "ID")]
+        remove: Option<String>,
+    },
     /// Give an environment another name. Its ID stays.
     Rename {
         #[command(flatten)]
@@ -142,10 +165,10 @@ pub enum Command {
 pub struct TargetArguments {
     /// Its name or ID.
     #[arg(value_name = "ENVIRONMENT")]
-    reference: String,
+    pub reference: String,
     /// Go on only if this is still its current generation.
     #[arg(long, value_name = "NUMBER")]
-    generation: Option<u64>,
+    pub generation: Option<u64>,
 }
 
 impl Command {
@@ -157,16 +180,17 @@ impl Command {
             Self::Enter { .. } => Operation::EnvironmentEnter,
             Self::Create { .. } => Operation::EnvironmentCreate,
             Self::Rebuild { .. } => Operation::EnvironmentRebuild,
+            Self::Checkpoint { .. } => Operation::EnvironmentCheckpoint,
             Self::Rename { .. } => Operation::EnvironmentRename,
             Self::Remove { .. } => Operation::EnvironmentRemove,
         }
     }
 }
 
-type Result<T> = std::result::Result<T, Cause>;
+pub type Result<T> = std::result::Result<T, Cause>;
 
 /// What a command came to, before it is put in an envelope.
-struct Done {
+pub struct Done {
     status: Status,
     target: Option<TargetIdentity>,
     payload: EnvironmentPayload,
@@ -174,7 +198,7 @@ struct Done {
 }
 
 impl Done {
-    fn new(target: Option<TargetIdentity>, payload: EnvironmentPayload) -> Self {
+    pub fn new(target: Option<TargetIdentity>, payload: EnvironmentPayload) -> Self {
         Self {
             status: Status::Success,
             target,
@@ -183,7 +207,7 @@ impl Done {
         }
     }
 
-    fn changed(
+    pub fn changed(
         environment: EnvironmentView,
         transitions: Vec<Transition>,
         removed: Option<Retirement>,
@@ -214,8 +238,13 @@ pub fn run(
     context: &Context,
     progress: &mut dyn FnMut(&str),
 ) -> std::result::Result<Envelope, Error> {
-    let operation = command.operation();
-    match execute(command, settings, arguments, context, progress) {
+    let done = execute(command, settings, arguments, context, progress);
+    finished(command.operation(), done)
+}
+
+/// The result of a command about an environment.
+pub fn finished(operation: Operation, done: Result<Done>) -> std::result::Result<Envelope, Error> {
+    match done {
         Ok(done) => {
             let payload = Payload::Environment(Box::new(done.payload));
             let mut envelope = Envelope::success(operation, done.target, payload);
@@ -253,7 +282,7 @@ fn warning(leftover: &Leftover) -> Diagnostic {
         domain: Domain::Backend,
         retry: Retry::Safe,
         message: format!(
-            "the unfinished root of {} could not be removed yet: {}",
+            "an unfinished root or checkpoint of {} could not be removed yet: {}",
             leftover.environment, leftover.reason
         ),
     }
@@ -368,6 +397,7 @@ fn execute(
                 release: release.clone(),
                 arch: env::consts::ARCH.to_owned(),
                 shares: sharing(foreign, &registry)?.grant(&requests)?,
+                restore: None,
             };
             permitted(settings, &order.distribution)?;
             if !order.shares.is_empty() && !yes {
@@ -420,6 +450,7 @@ fn execute(
                     true => Vec::new(),
                     false => root.shares.clone(),
                 },
+                restore: None,
             };
             // The new root sees the same directories or is not built.
             sharing(foreign, &registry)?.renew(&order.shares)?;
@@ -431,6 +462,32 @@ fn execute(
                 None,
                 built.leftovers,
             ))
+        }
+        Command::Checkpoint { target, remove } => {
+            let view = own(target)?;
+            let target = view.identity();
+            let checkpoints = Checkpoints {
+                registry: &registry,
+                runtime: foreign.runtime,
+            };
+            let id = target.environment_id.as_str();
+            if let Some(remove) = remove {
+                let transition = checkpoints.remove(&target, &remove.parse()?)?;
+                let view = resolve(&[registry.read()?], id, None)?;
+                return Ok(Done::changed(view, vec![transition], None, Vec::new()));
+            }
+            let by_user = CheckpointRequester::User;
+            let taken = checkpoints.take(&target, by_user, None, now(), progress)?;
+            let payload = EnvironmentPayload::CheckpointTaken {
+                environment: Box::new(resolve(&[registry.read()?], id, None)?),
+                checkpoint: taken.checkpoint.id,
+                excluded: taken.excluded,
+                transitions: taken.transitions,
+            };
+            Ok(Done {
+                leftovers: taken.leftovers,
+                ..Done::new(Some(target), payload)
+            })
         }
         Command::Rename { target, name } => {
             let target = own(target)?.identity();
@@ -464,7 +521,7 @@ fn execute(
     }
 }
 
-fn sharing(
+pub fn sharing(
     foreign: &Foreign,
     registry: &EnvironmentRegistry,
 ) -> std::result::Result<Sharing, EnvironmentError> {
@@ -495,7 +552,7 @@ fn listed_home(uid: u32) -> Option<PathBuf> {
     home.is_absolute().then_some(home)
 }
 
-fn foreign<'c>(arguments: &Arguments, context: &'c Context) -> Result<&'c Foreign<'c>> {
+pub fn foreign<'c>(arguments: &Arguments, context: &'c Context) -> Result<&'c Foreign<'c>> {
     if arguments.environment.is_some() {
         let message = "`--env` chooses where package commands act; name the environment itself";
         return Err(Cause::Arguments(message.to_owned()));
@@ -505,26 +562,26 @@ fn foreign<'c>(arguments: &Arguments, context: &'c Context) -> Result<&'c Foreig
 }
 
 /// A scope in the settings chooses between package backends. Only the flag is about environments.
-fn scope(settings: &EffectiveSettings) -> Option<Scope> {
+pub fn scope(settings: &EffectiveSettings) -> Option<Scope> {
     let chosen = settings.scope.origin.layer == Layer::Invocation;
     chosen.then_some(settings.scope.value)
 }
 
 /// Finds environments by what the command line says.
-struct Finder<'a> {
-    foreign: &'a Foreign<'a>,
-    registry: &'a EnvironmentRegistry,
-    scope: Option<Scope>,
+pub struct Finder<'a> {
+    pub foreign: &'a Foreign<'a>,
+    pub registry: &'a EnvironmentRegistry,
+    pub scope: Option<Scope>,
 }
 
 impl Finder<'_> {
-    fn snapshots(&self) -> Result<Vec<Snapshot>> {
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
         let system = EnvironmentRegistry::new(&self.foreign.system_records, Owner::System, VERSION);
         Ok(vec![self.registry.read()?, system.read()?])
     }
 
     /// An environment that Scud may use and change, if it still has the generation that was named.
-    fn own(&self, asked: &TargetArguments) -> Result<EnvironmentView> {
+    pub fn own(&self, asked: &TargetArguments) -> Result<EnvironmentView> {
         let view = resolve(&self.snapshots()?, &asked.reference, self.scope)?;
         let owner = Owner::User {
             uid: self.foreign.uid,
@@ -634,7 +691,7 @@ fn start(
 }
 
 /// The source policy covers what an environment consists of, not only single packages.
-fn permitted(settings: &EffectiveSettings, distribution: &SourceId) -> Result<()> {
+pub fn permitted(settings: &EffectiveSettings, distribution: &SourceId) -> Result<()> {
     match settings.exclusion(distribution) {
         Some(origin) => Err(Cause::SourceRefused {
             refused: distribution.clone(),
@@ -672,6 +729,7 @@ pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
                     let id = &view.environment.environment_id;
                     let root = observed.iter().find(|root| root.environment_id == *id);
                     summary(view)
+                        + &checkpoint_sum(&view.environment.checkpoints)
                         + &root.map_or_else(String::new, |root| format!("  {}", now(root)))
                 })
                 .collect();
@@ -713,6 +771,13 @@ pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
             for volume in &environment.environment.data_volumes {
                 lines.push(format!("  persistent data: {volume}"));
             }
+            lines.extend(
+                environment
+                    .environment
+                    .checkpoints
+                    .iter()
+                    .map(checkpoint_line),
+            );
             for root in &environment.environment.generations {
                 lines.extend(root_lines(root));
                 let seen = observed
@@ -740,6 +805,20 @@ pub fn lines(payload: &EnvironmentPayload) -> Vec<String> {
             ));
             lines
         }
+        EnvironmentPayload::CheckpointTaken {
+            environment,
+            checkpoint,
+            excluded,
+            ..
+        } => {
+            let taken = environment.environment.checkpoint(checkpoint);
+            let mut lines = vec![summary(environment)];
+            lines.extend(taken.map(checkpoint_line));
+            lines.push(format!("  not in it: {}", excluded.join(", ")));
+            lines.push(format!("To go back to it: scud rollback {checkpoint}"));
+            lines
+        }
+        EnvironmentPayload::RollbackPreview { .. } => rollback::lines(payload),
         EnvironmentPayload::Changed {
             environment,
             transitions,
@@ -778,7 +857,36 @@ fn share_option(share: &Share) -> String {
     format!("--share '{kind}={}'", share.source.replace('\'', r"'\''"))
 }
 
-fn summary(view: &EnvironmentView) -> String {
+fn checkpoint_line(checkpoint: &Checkpoint) -> String {
+    let Checkpoint { id, taken_at, .. } = checkpoint;
+    let state = match &checkpoint.stored {
+        Some(stored) => format!("{} MiB", mib(stored.bytes)),
+        None => "not finished, so it cannot be used".to_owned(),
+    };
+    let reason = match checkpoint.requested_by {
+        CheckpointRequester::Update => ", before an update",
+        CheckpointRequester::User => "",
+    };
+    format!(
+        "  checkpoint {id}: generation {} at {taken_at}{reason}, {} packages, {state}",
+        checkpoint.generation.0,
+        checkpoint.inventory.len()
+    )
+}
+
+/// What the checkpoints of one environment take together.
+fn checkpoint_sum(checkpoints: &[Checkpoint]) -> String {
+    let stored = checkpoints.iter().filter_map(|one| one.stored.as_ref());
+    match checkpoints.len() {
+        0 => String::new(),
+        count => format!(
+            "  checkpoints: {count}, {} MiB",
+            mib(stored.map(|stored| stored.bytes).sum())
+        ),
+    }
+}
+
+pub fn summary(view: &EnvironmentView) -> String {
     let environment = &view.environment;
     let root = environment.root();
     format!(
@@ -817,6 +925,9 @@ fn root_lines(root: &RootGeneration) -> Vec<String> {
             root.root, root.backend, root.backend_version
         ),
     ];
+    if let Some(checkpoint) = &root.restored_from {
+        lines.push(format!("    made from the checkpoint {checkpoint}"));
+    }
     if let Some(guest) = &root.guest {
         let tools: Vec<_> = guest
             .tools
@@ -855,6 +966,8 @@ fn retirement_lines(what: &str, retirement: &Retirement) -> Vec<String> {
             .iter()
             .map(|root| format!("  {what}: {root}")),
     );
+    let checkpoints = retirement.checkpoints.iter();
+    lines.extend(checkpoints.map(|image| format!("  {what}: checkpoint {image}")));
     let kept = retirement.kept_volumes.iter();
     lines.extend(kept.map(|volume| format!("  persistent data, kept: {volume}")));
     let unused = retirement.unused_images.iter();

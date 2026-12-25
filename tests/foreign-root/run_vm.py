@@ -1,6 +1,10 @@
 """Check Scud's environments in a disposable Arch VM:
 
-    python3 tests/foreign-root/run_vm.py --work-dir DIR --scud FILE --podman-tests FILE
+    python3 tests/foreign-root/run_vm.py roots|routes|recovery --work-dir DIR --scud FILE --podman-tests FILE
+
+`roots` is about environments and the packages in them. `routes` is about packages that the host and an environment
+have, from the choice of a source to the command on the host. Each is about half of the work, for a machine of its own.
+`recovery` is about checkpoints and the way back, also after the machine lost its power.
 
 The guest is the pinned host image of tests/proof/target.json with the Podman of the pinned package snapshot. Every
 result is about that virtual machine. Needs QEMU with KVM, cloud-localds and ssh.
@@ -13,9 +17,11 @@ import subprocess
 import sys
 
 from distributions import check_distributions
-from exports import check_exports
+from exports import check_exports, check_fedora_exports
+from freshness import check_freshness
 from lifecycle import Failed, Lab, check, expect, heading
 from packages import check_packages
+import recovery
 from routing import check_routing
 from slice import check_slice
 
@@ -34,8 +40,29 @@ def copy(work, files):
                     "laboperator@127.0.0.1:/tmp/"], check=True)
 
 
+def roots(lab):
+    heading("The adapter's tests against this Podman")
+    done = lab.user("podman-tests --ignored --test-threads 1 --nocapture 2>&1")
+    print(done.stdout)
+    expect(done.returncode == 0, "all of them pass")
+    check(lab, "virtual-machine", "kvm")
+    check_packages(lab)
+    check_distributions(lab)
+
+
+def routes(lab):
+    # The lists of the host's pacman are the pinned ones, fetched with its update.
+    check_routing(lab, native=True)
+    check_slice(lab, native=True)
+    check_exports(lab, native=True)
+    check_fedora_exports(lab, native=True)
+    # The last one, because it changes the clock of the machine.
+    check_freshness(lab)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("part", choices=("roots", "routes", "recovery"))
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--scud", type=Path, required=True)
     parser.add_argument("--podman-tests", type=Path, required=True)
@@ -72,26 +99,35 @@ def main():
             return lambda script: machine.ssh(user, "bash -lc " + shlex.quote(script), check=False)
 
         lab = Lab(run("scudlab"), run("laboperator"))
-        heading("The adapter's tests against this Podman")
-        done = lab.user("podman-tests --ignored --test-threads 1 --nocapture 2>&1")
-        print(done.stdout)
-        expect(done.returncode == 0, "all of them pass")
-        # The lists of the host's pacman are the pinned ones, fetched with its update.
-        check_routing(lab, native=True)
-        check_slice(lab, native=True)
-        check_exports(lab, native=True)
-        check(lab, "virtual-machine", "kvm")
-        check_packages(lab)
-        check_distributions(lab)
-        machine.shut_down()
+        if args.part == "routes":
+            routes(lab)
+        elif args.part == "recovery":
+            recovery.check_recovery(lab, others=())
+            recovery.native(lab)
 
-        heading("The same machine without KVM: every instruction is emulated")
-        machine = Machine(work, overlay, accelerator="tcg", processor="max")
-        report = lab.scud("doctor")["payload"]["runtime"]
-        print(json.dumps(report["host"], indent=2))
-        expect((report["host"]["kind"], report["host"]["technology"]) == ("virtual-machine", "qemu"),
-               "the report calls it a guest of the QEMU emulator, never a physical machine")
+            def cut_power():
+                # What the guest has not written to its disk is lost. This says nothing about the cache of a real disk.
+                machine.kill()
+                for file in work.glob("ssh-*"):
+                    file.unlink()
+                return Machine(work, overlay)
+
+            subject, before = recovery.before_power_cut(lab)
+            machine = cut_power()
+            kept = recovery.after_power_cut(subject, before)
+            machine = cut_power()
+            recovery.after_second_cut(subject, kept)
+        else:
+            roots(lab)
         machine.shut_down()
+        if args.part == "roots":
+            heading("The same machine without KVM: every instruction is emulated")
+            machine = Machine(work, overlay, accelerator="tcg", processor="max")
+            report = lab.scud("doctor")["payload"]["runtime"]
+            print(json.dumps(report["host"], indent=2))
+            expect((report["host"]["kind"], report["host"]["technology"]) == ("virtual-machine", "qemu"),
+                   "the report calls it a guest of the QEMU emulator, never a physical machine")
+            machine.shut_down()
     finally:
         machine.kill()
     expect(file_sha256(image) == target["imageSha256"], "the image is unchanged; the overlay is thrown away")

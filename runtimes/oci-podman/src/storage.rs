@@ -2,7 +2,10 @@
 
 use std::path::Path;
 
-use rustix::{fs::statvfs, io::Errno};
+use rustix::{
+    fs::{Mode, OFlags, open, statvfs, syncfs},
+    io::Errno,
+};
 use scud_core::{RuntimeProblem, StorageReport};
 use serde::Deserialize;
 
@@ -12,6 +15,9 @@ use crate::probe::problem;
 /// lists and an ordinary set of packages.
 const REQUIRED_BYTES: u64 = 2 << 30;
 const REQUIRED_INODES: u64 = 50_000;
+
+/// What has to be left beside a checkpoint, for the change of packages that follows.
+const REQUIRED_BESIDE_CHECKPOINT: u64 = 1 << 30;
 
 /// The file systems on which a root was really built, as Podman names them.
 const QUALIFIED_FILESYSTEMS: [&str; 2] = ["extfs", "btrfs"];
@@ -55,6 +61,24 @@ pub fn examine(store: &Store) -> Result<StorageReport, RuntimeProblem> {
         available_inodes: (room.f_files > 0).then_some(room.f_favail),
         required_inodes: REQUIRED_INODES,
     })
+}
+
+/// The same place, with what a checkpoint of so many bytes needs. Podman writes the layer into a
+/// temporary file first, which is on the same disk on most machines.
+pub fn examine_for_checkpoint(store: &Store, bytes: u64) -> Result<StorageReport, RuntimeProblem> {
+    Ok(StorageReport {
+        required_bytes: bytes
+            .saturating_mul(2)
+            .saturating_add(REQUIRED_BESIDE_CHECKPOINT),
+        ..examine(store)?
+    })
+}
+
+/// Puts everything on the disk that Podman has written. Podman does not wait for that itself, and
+/// after a power failure an image can have files without their contents.
+pub fn synchronize(store: &Store) -> Result<(), Errno> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    syncfs(open(Path::new(&store.graph_root), flags, Mode::empty())?)
 }
 
 pub fn problems(store: &Store, room: &StorageReport) -> Vec<RuntimeProblem> {
