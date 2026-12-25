@@ -112,7 +112,7 @@ jobs:
       - *build
       - *tools
       - *image
-      - name: From the choice of a source to the command on the host
+      - name: From the choice of a source to the command on the host, and old metadata
         run: |
           python3 -B tests/foreign-root/run_vm.py routes --work-dir "$RUNNER_TEMP/lab" \
             --scud target/debug/scud --podman-tests "$PODMAN_TESTS"
