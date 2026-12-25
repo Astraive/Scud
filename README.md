@@ -7,7 +7,7 @@ One package interface for Linux: the packages of the host through its own packag
 ## What works today
 
 - **The packages of an Arch host**, through its own pacman 7: search, information, list, installation, removal and an update of the whole system.
-- **Environments** with Ubuntu 24.04, Debian 13, Fedora 45 or Kali 2026.4 in rootless Podman 4.9 or 6.2. Each has its own package manager and libraries, and sees none of your files unless you share a directory.
+- **Environments** with Ubuntu 24.04, Debian 13, Fedora 45 or Kali 2026.4 in rootless Podman 4.9 or 6.2. Each has its own package manager and libraries, and sees none of your files unless you share a directory. **New Fedora environments fail at the moment**, because the registry has deleted the approved image.
 - **Sources of other distributions.** After you approve the keys, Scud searches their signed package lists beside the native ones. A package from an APT source is installed in an environment that fits.
 - **Exports.** A program of an environment gets a command or a menu entry on the host. [The reference](docs/reference/command-line.md#commands-and-desktop-entries-of-the-host) says for which environments and programs.
 - **Records.** You see the exact plan before anything changes. Afterwards Scud checks the result, keeps a history and says who asked for a package.
