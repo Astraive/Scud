@@ -171,7 +171,7 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Where an upgrade keeps the old contents. Copying them back undoes the upgrade.
-fn backup_path(path: &Path, format: u32) -> PathBuf {
+pub fn backup_path(path: &Path, format: u32) -> PathBuf {
     beside(path, &format!("format-{format}"))
 }
 

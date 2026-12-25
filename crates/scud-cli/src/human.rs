@@ -4,9 +4,9 @@ use std::fmt::Display;
 
 use scud_core::{
     Action, ActionCause, CatalogDetail, ChangeCause, Decision, Diagnostic, EffectiveSettings,
-    Envelope, Freshness, InstalledPackage, Inventory, Owner, PackageCandidate, PackageIndex,
-    Payload, Placement, Plan, Proposal, Receipt, Removal, Requester, Routing, Scope, Setting,
-    Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
+    Envelope, Freshness, InstalledPackage, Inventory, NoRecovery, Owner, PackageCandidate,
+    PackageIndex, Payload, Placement, Plan, Proposal, Receipt, Recovery, Removal, Requester,
+    Routing, Scope, Setting, Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
 };
 
 use crate::{exports, intents, placement};
@@ -166,6 +166,7 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             routing,
             requester,
             removal,
+            recovery,
         }) => {
             let mut lines = plan_lines(plan);
             lines.extend(
@@ -173,13 +174,20 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
                     .iter()
                     .flat_map(|removal| intents::removal_lines(removal)),
             );
+            lines.extend(recovery.iter().flat_map(|one| recovery_lines(one, None)));
             lines.extend(routing.iter().flat_map(|routing| routing_lines(routing)));
             lines.push("Preview only. Nothing was changed.".to_owned());
             if plan.is_applicable() {
                 let package = plan.package.as_ref();
                 let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
+                let without = match recovery {
+                    Some(Recovery::None {
+                        reason: NoRecovery::Declined,
+                    }) => " --no-checkpoint",
+                    _ => "",
+                };
                 lines.push(format!(
-                    "To apply exactly this plan: scud {}{package}{}{} --plan {}",
+                    "To apply exactly this plan: scud {}{package}{}{}{without} --plan {}",
                     plan.change,
                     requester_option(requester.as_ref()),
                     environment_option(plan),
@@ -483,13 +491,46 @@ fn environment_option(plan: &Plan) -> String {
 }
 
 /// The whole plan and the question whether to apply it.
-pub fn question(plan: &Plan, removal: Option<&Removal>) -> String {
+pub fn question(plan: &Plan, removal: Option<&Removal>, recovery: &Recovery) -> String {
     let lines: String = plan_lines(plan)
         .into_iter()
         .chain(removal.into_iter().flat_map(intents::removal_lines))
+        .chain(recovery_lines(recovery, None))
         .map(|line| plain(&line) + "\n")
         .collect();
     lines + "Apply this plan? [y/N] "
+}
+
+/// The way back, before a change or after the operation with this ID.
+fn recovery_lines(recovery: &Recovery, operation: Option<&str>) -> Vec<String> {
+    let (id, excluded, bytes, problems) = match recovery {
+        Recovery::None { reason } => return vec![format!("  no way back: {reason}")],
+        Recovery::Checkpoint {
+            id,
+            excluded,
+            bytes,
+            problems,
+        } => (id, excluded.join(", "), mib(*bytes), problems),
+    };
+    let mut lines = match (id, operation) {
+        (Some(id), Some(operation)) => vec![
+            format!("  checkpoint {id}, without {excluded}"),
+            format!("  to go back to it: scud rollback {operation}"),
+        ],
+        _ => vec![format!(
+            "  way back: first a checkpoint of {bytes} MiB, which ends the root for a moment and \
+             leaves out {excluded}"
+        )],
+    };
+    lines.extend(problems.iter().map(|problem| {
+        format!("  the checkpoint is not possible right now, and nothing is updated without it: {problem}")
+    }));
+    lines
+}
+
+/// Rounded up, so that something is never nothing.
+pub fn mib(bytes: u64) -> u64 {
+    bytes.div_ceil(1 << 20)
 }
 
 /// Without it, a copied command would ask for somebody else.
@@ -685,6 +726,13 @@ fn receipt_lines(receipt: &Receipt) -> Vec<String> {
         let files = completion.new_configuration.iter();
         lines.extend(files.map(|file| format!("  compare and merge: {file}")));
     }
+    let operation = receipt.operation_id.as_deref();
+    lines.extend(
+        receipt
+            .recovery
+            .iter()
+            .flat_map(|recovery| recovery_lines(recovery, operation)),
+    );
     lines.push(match &receipt.operation_id {
         Some(id) => format!("  operation {id}, started at {}", receipt.started_at),
         None => "  not recorded".to_owned(),
