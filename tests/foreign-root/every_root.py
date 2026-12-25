@@ -313,7 +313,7 @@ def check_interruptions(lab, *roots):
     result = update(lab, plans(lab, second.name))
     print("     " + entry(result, second.name)["diagnostics"][0]["message"])
     listed = lab.text(f"podman exec {second.root} sh -c " + shlex.quote(LISTED[second.system]))
-    expect(ends(result)[second.name] == ("rejected", "checkpoint-failed") and second.old in listed,
+    expect(ends(result)[second.name] == ("failed", "checkpoint-failed") and second.old in listed,
            "the root in which a program runs is not updated")
     preview = lab.user("scud update --all --no-checkpoint").stdout
     print("     " + preview.splitlines()[-1])
