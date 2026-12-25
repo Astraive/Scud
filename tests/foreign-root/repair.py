@@ -85,14 +85,24 @@ class Broken(Subject):
                 break
             time.sleep(2)
         [operation] = done["payload"]["operations"]
+        problems = operation["outcome"]["problems"]
         print(json.dumps({"operation": operation["operationId"], "state": operation["outcome"]["state"],
-                          "changes": len(operation["outcome"]["changes"]), "problems": operation["outcome"]["problems"][:3]},
+                          "changes": len(operation["outcome"]["changes"]), "problems": problems[:3] + problems[3:][-1:]},
                          indent=2))
         return operation
 
     def repair(self, operations):
         """Approves one repair, and has the root's own tools judge the result."""
         shown = self.scud("repair --dry-run")
+        if shown["status"] == "unchanged":
+            # dpkg ended between two packages. Both are whole, and the rest is a new update.
+            expect(shown["payload"]["receipt"]["repairs"] == operations, f"the preview names {', '.join(operations)}")
+            print("     " + self.inside(f"{WHOLE[self.tool]}"))
+            expect(self.tool == "apt" and self.scud("repair")["status"] == "unchanged" and self.state() == "ready",
+                   "no package is incomplete, so there is nothing to repair, and the environment is ready")
+            receipt = self.change("update --no-checkpoint")
+            self.whole([action["name"] for action in receipt["plan"]["actions"] if action["afterVersionRaw"]])
+            return receipt
         if shown["status"] != "success":
             print(json.dumps(shown, indent=2)[:6000])
         payload = shown["payload"]
@@ -298,7 +308,9 @@ def full_disk(subject, disk, moment):
     print(f"     a repair on the full disk: {during['status']} {during['codes']}")
     subject.lab.operator(f"sudo rm -f {disk}/filler {disk}/rest")
     if result["codes"][0] == "operation-unresolved":
+        # Podman could not write down its own state either.
         operation = subject.settled()
+        print(json.dumps(operation["completion"], indent=2)[:3000])
     else:
         operation = result["payload"]["receipt"]
         expect("No space left on device" in subject.told(result), "and its message names the cause")
