@@ -21,9 +21,13 @@ OLD_HELLO = """set -e; mkdir -p /root/hello/DEBIAN; cd /root
 OLD_PACKAGE = """offers() { dnf5 --quiet repoquery --repo=$1 --latest-limit=1 --arch=x86_64,noarch \\
         --queryformat '%{name} %{evr} %{downloadsize}\\n' | LC_ALL=C sort -u -k 1,1; }
     offers fedora > /root/old; offers updates > /root/new
-    for name in $(LC_ALL=C join /root/old /root/new | awk '$2 != $4 {print $3, $1}' | sort -n | awk 'NR <= 20 {print $2}'); do
-        rpm --quiet -q $name || dnf5 --assumeyes --quiet --repo=fedora install $name > /dev/null 2>&1 && rpm -q $name && exit
-    done; exit 1"""
+    LC_ALL=C join /root/old /root/new | while read -r name old size new _; do
+        test "$old" = "$new" || echo "$size $name"
+    done | sort -n | head -20 > /root/small
+    while read -r _ name; do
+        rpm --quiet -q $name && continue
+        dnf5 --assumeyes --quiet --repo=fedora install $name > /dev/null 2>&1 < /dev/null && rpm -q $name && exit
+    done < /root/small; exit 1"""
 
 
 class Subject(Packages):
