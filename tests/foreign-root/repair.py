@@ -173,7 +173,7 @@ def stopped(subject):
     receipt = subject.repair([operation["operationId"]])
     expect(("reinstall", "nano") in {(one["effect"], one["name"]) for one in receipt["plan"]["actions"]},
            "a repair takes nothing away: the package is installed again, with its file")
-    expect(subject.inside("nano --version | head -1").startswith(" GNU nano"), "and it runs")
+    expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "and it runs")
 
 
 def without_files(subject):
