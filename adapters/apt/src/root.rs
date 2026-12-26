@@ -74,10 +74,12 @@ pub fn installed(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<In
     inventory(packages, manual)
 }
 
-/// dpkg writes down that it begins with a package before it changes a file, so each one that it did
-/// not finish is in the list of packages.
-pub fn has_ended(_root: &scud_runtime::Root, _progress: Progress) -> Result<bool> {
-    Ok(true)
+/// Whether dpkg has put its notes into its list, which it does when it ends. Each package that it
+/// did not finish is in the list, but after a stop between two packages only the notes are left.
+/// APT refuses to work as long as they are there, and it counts the same files.
+pub fn has_ended(root: &scud_runtime::Root, progress: Progress) -> Result<bool> {
+    let count = "ls /var/lib/dpkg/updates | grep -c '^[0-9]*$'; true";
+    Ok(root.script(count, &[], progress)?.trim() == "0")
 }
 
 fn inventory(packages: &str, manual: &str) -> Result<Vec<InstalledPackage>> {

@@ -658,7 +658,10 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
             names.join(", ")
         ));
     } else if actions.is_empty() {
-        lines.push("  no complete set of changes".to_owned());
+        lines.push(match plan.is_applicable() {
+            true => "  no package changes".to_owned(),
+            false => "  no complete set of changes".to_owned(),
+        });
     }
     lines.extend(trust.iter().map(|source| {
         format!(

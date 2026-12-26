@@ -401,16 +401,15 @@ impl AptBackend<'_> {
         progress: Progress,
     ) -> Result<Ending> {
         let ending = ending(&root.log(progress)?, operation_id);
+        if ending != Ending::Started || !has_ended(root, progress)? {
+            return Ok(ending);
+        }
         // dpkg writes down that it begins with a package before it runs a script or changes a file.
-        // APT opens its entry before that. So if every package is complete, dpkg has stopped before
-        // the first one or between two of them, and the packages tell which.
-        let is_whole = |installed: &[InstalledPackage]| {
-            installed.iter().all(|package| package.incomplete.is_none())
-        };
-        Ok(match ending {
-            Ending::Started if is_whole(&installed(root, progress)?) => Ending::Missing,
-            ending => ending,
-        })
+        // APT opens its entry before that. So if every package is complete and there are no notes,
+        // either dpkg did not begin, or the packages show what it did.
+        let installed = installed(root, progress)?;
+        let is_whole = installed.iter().all(|package| package.incomplete.is_none());
+        Ok(if is_whole { Ending::Missing } else { ending })
     }
 }
 

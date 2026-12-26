@@ -334,8 +334,7 @@ impl<'a> Roots<'a> {
             let packages = inventory(&root, progress)?;
             let next = if !has_ended(&root, progress)? {
                 progress(&format!(
-                    "{name} had a change of its packages that stopped in the middle, and nothing \
-                     shows how far it came. {REPAIR}"
+                    "{name} had a change of its packages that stopped in the middle. {REPAIR}"
                 ));
                 EnvironmentState::NeedsRepair
             } else if is_complete(&packages) {
