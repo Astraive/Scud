@@ -96,19 +96,10 @@ class Broken(Subject):
     def repair(self, operations):
         """Approves one repair, and has the root's own tools judge the result."""
         shown = self.scud("repair --dry-run")
-        if shown["status"] == "unchanged":
-            # dpkg ended between two packages. Both are whole, and the rest is a new update.
-            expect(shown["payload"]["receipt"]["repairs"] == operations, f"the preview names {', '.join(operations)}")
-            print("     " + self.inside(f"{WHOLE[self.tool]}"))
-            expect(self.tool == "apt" and self.scud("repair")["status"] == "unchanged" and self.state() == "ready",
-                   "no package is incomplete, so there is nothing to repair, and the environment is ready")
-            receipt = self.change("update --no-checkpoint")
-            self.whole([action["name"] for action in receipt["plan"]["actions"] if action["afterVersionRaw"]])
-            return receipt
         if shown["status"] != "success":
             print(json.dumps(shown, indent=2)[:6000])
         payload = shown["payload"]
-        expect(payload["repairs"] == operations, f"the preview names {', '.join(operations)}")
+        expect(payload.get("repairs", []) == operations, f"the preview names {', '.join(operations)}")
         effects = {}
         for action in payload["plan"]["actions"]:
             effects.setdefault(action["effect"], []).append(action["name"])
@@ -120,7 +111,7 @@ class Broken(Subject):
             print(result["progress"], json.dumps(result["payload"], indent=2)[-6000:])
         expect(result["status"] == "success", f"one approved repair ends as planned, after {time.monotonic() - started:.0f} seconds")
         receipt = result["payload"]["receipt"]
-        expect(receipt["repairs"] == operations, "and its receipt names them too")
+        expect(receipt.get("repairs", []) == operations, "and its receipt names them too")
         self.whole([action["name"] for action in receipt["plan"]["actions"] if action["afterVersionRaw"]])
         again = self.scud("repair")
         expect(again["status"] == "unchanged" and "repairs" not in again["payload"]["receipt"], "repeating it changes nothing")
@@ -132,8 +123,9 @@ class Broken(Subject):
             expect(self.inside(f"{TWICE} && echo twice || echo once") == "once", "no package is there twice")
             history = json.loads(self.inside("dnf5 --quiet history list --json"))
             expect(max(history, key=lambda one: one["id"])["status"] == "Ok", "DNF's last transaction has its end")
+        # Without a name, dpkg looks at every package.
         changed = self.inside(CHANGED[self.tool].format(" ".join(names)))
-        expect(changed == "", f"every file of {len(names)} packages is the packaged one {changed}")
+        expect(changed == "", f"every file of {len(names) or 'all'} packages is the packaged one {changed}")
         expect(self.state() == "ready", "the environment is ready")
 
     def retire(self):
@@ -198,6 +190,15 @@ def stopped(subject):
     expect(("reinstall", "nano") in {(one["effect"], one["name"]) for one in receipt["plan"]["actions"]},
            "a repair takes nothing away: the package is installed again, with its file")
     expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "and it runs")
+
+    heading(f"{subject.name}: dpkg was stopped between two packages")
+    # Then every package is complete, and dpkg's last notes are not in its list. This is one of them.
+    subject.inside("dpkg-query --status bash > /var/lib/dpkg/updates/0000")
+    refused = subject.inside("apt-get check 2>&1 || true")
+    expect("dpkg was interrupted" in refused and subject.scud_reconcile()["status"] == "unchanged", "APT refuses to work")
+    shown = subject.scud("repair --dry-run")["payload"]["plan"]
+    expect(shown["actions"] == [] and "its notes" in " ".join(shown["remarks"]), f"a repair says why: {shown['remarks']}")
+    subject.repair([])
 
 
 def without_files(subject):
