@@ -17,7 +17,7 @@ use scud_core::{
 use crate::{
     change::additions,
     index::Index,
-    root::{Progress, Root},
+    root::{Progress, Root, has_ended},
 };
 
 type Result<T> = std::result::Result<T, BackendFailure>;
@@ -109,7 +109,14 @@ pub fn plan(
         .filter(|name| touched.contains(name));
     let damaged = damaged(&root.script(CHANGED, &touched.collect::<Vec<_>>(), progress)?);
     if incomplete.is_empty() && damaged.is_empty() {
-        proposal.nothing_to_do = true;
+        proposal.nothing_to_do = has_ended(root, progress)?;
+        if !proposal.nothing_to_do {
+            proposal.remarks.push(
+                "every package is complete, but dpkg was stopped before it had put its notes into \
+                 its list, and APT refuses to work until it has"
+                    .to_owned(),
+            );
+        }
         return Ok(());
     }
     // The latest operation counts.

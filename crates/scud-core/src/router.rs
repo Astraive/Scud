@@ -385,7 +385,10 @@ impl<'a> Router<'a> {
                 }
                 // No effect at all has to be something that the backend states.
                 let explained = if proposal.actions.is_empty() {
-                    proposal.nothing_to_do || proposal.synchronizes || !proposal.blockers.is_empty()
+                    // A repair can be about the package manager's own record.
+                    let is_said = change == ChangeRequest::Repair && !proposal.remarks.is_empty();
+                    let is_blocked = !proposal.blockers.is_empty();
+                    proposal.nothing_to_do || proposal.synchronizes || is_blocked || is_said
                 } else {
                     !proposal.nothing_to_do
                 };
