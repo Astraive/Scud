@@ -32,9 +32,11 @@ class Broken(Subject):
         self.tool = "dnf" if distribution is FEDORA else "apt"
 
     def native(self):
-        """Every package, and in Ubuntu also which of them somebody asked for. APT writes that down only at its end."""
-        asked = self.inside("apt-mark showmanual | sed 's/$/ manual/'") if self.tool == "apt" else ""
-        return super().native() + "\n" + asked
+        """Every package by its name, and in Ubuntu also which of them somebody asked for. APT writes that down only at its
+        end."""
+        if self.tool == "dnf":
+            return self.inside("rpm -qa --queryformat '%{NAME} %{EVR} %{ARCH}\\n' | grep -v ^gpg-pubkey | LC_ALL=C sort")
+        return super().native() + "\n" + self.inside("apt-mark showmanual | sed 's/$/ manual/'")
 
     def holds_up(self, change, name):
         """Has a script of an installed package wait, so that a change cannot end before somebody cuts it off."""
@@ -317,8 +319,7 @@ def full_disk(subject, disk, moment):
     left = subject.inside(INCOMPLETE).splitlines() if subject.tool == "apt" else []
     print(f"     {len(left)} incomplete packages, {len(operation['outcome']['changes'])} changes")
     expect(operation["outcome"]["state"] == "needs-repair", "it needs repair")
-    if subject.tool == "apt":
-        compare(subject, operation, before, left)
+    compare(subject, operation, before, left)
     subject.repair([operation["operationId"]])
     expect(subject.lab.host() == host, "the host's packages are unchanged")
 
@@ -359,9 +360,10 @@ def full_records(subject, package):
 def rpm(subject):
     """Fedora, where RPM says nothing about what it was working on."""
     heading(f"{subject.name}: the root stops while RPM updates")
-    host = subject.lab.host()
+    host, before = subject.lab.host(), subject.native()
     subject.cut_off("update --no-checkpoint", TWICE)
     operation = subject.settled()
+    compare(subject, operation, before, [])
     expect(operation["outcome"]["state"] == "needs-repair" and subject.inside(f"{TWICE} && echo twice") == "twice",
            "RPM has packages in two versions, and the update needs repair")
     expect(subject.state() == "needs-repair", "so nobody can use the environment")
@@ -438,6 +440,5 @@ def after_power_cut(subject, before, native):
         subject.inside("touch /root/go")
     names = subject.inside(INCOMPLETE).splitlines() if subject.tool == "apt" else []
     print(f"     dpkg has {len(names)} incomplete packages")
-    if subject.tool == "apt":
-        compare(subject, operation, before, names)
+    compare(subject, operation, before, names)
     subject.repair([operation["operationId"]])
