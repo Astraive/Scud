@@ -11,9 +11,11 @@
     "operation": {
       "description": "Null when the command line was too malformed to name one.",
       "enum": [
-        "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "reconcile", "sources",
+        "settings", "inventory", "search", "info", "install", "remove", "update", "repair", "refresh", "history", "inspect",
+        "doctor", "reconcile", "rollback", "sources",
         "source-approve", "source-disable", "source-enable", "environment-doctor", "environment-list", "environment-inspect",
-        "environment-create", "environment-rebuild", "environment-rename", "environment-remove", "environment-enter", "exec",
+        "environment-create", "environment-rebuild", "environment-rename", "environment-remove", "environment-enter",
+        "environment-checkpoint", "exec",
         "why", "release", "export", "exports", "unexport", "launch", null
       ]
     },
@@ -25,7 +27,7 @@
       "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/target" }]
     },
     "payload": {
-      "description": "Null when the operation failed, except for the last known inventory, the plan that counts now after a refused change, the receipt of a change that was started, the candidates of a request that chose none, the policy of a source that was not approved, a refresh that only some sources completed, and what makes a machine unable to hold environments."
+      "description": "Null when the operation failed, except for the last known inventory, the plan that counts now after a refused change, the receipt of a change that was started, the candidates of a request that chose none, the policy of a source that was not approved, a refresh that only some sources completed, the result of each root, what a diagnosis found, and what makes a machine unable to hold environments."
     },
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
@@ -107,9 +109,33 @@
       },
       {
         "properties": {
-          "operation": { "enum": ["install", "remove", "update"] },
+          "operation": { "enum": ["install", "remove", "update", "repair"] },
           "target": { "$ref": "#/$defs/target" },
           "payload": { "oneOf": [{ "$ref": "#/$defs/planPayload" }, { "$ref": "#/$defs/receiptPayload" }] }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "update" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/rootsPayload" }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "doctor" },
+          "target": { "type": "null" },
+          "payload": {
+            "allOf": [{ "$ref": "#/$defs/diagnosisPayload" }],
+            "properties": { "findings": { "items": { "properties": { "examined": { "const": true } } } } }
+          }
+        }
+      },
+      {
+        "properties": {
+          "operation": { "const": "inspect" },
+          "target": { "type": "null" },
+          "payload": { "$ref": "#/$defs/inspectionPayload" }
         }
       },
       {
@@ -174,11 +200,19 @@
       {
         "properties": {
           "operation": {
-            "enum": ["environment-create", "environment-rebuild", "environment-rename", "environment-remove"]
+            "enum": [
+              "environment-create", "environment-rebuild", "environment-rename", "environment-remove",
+              "environment-checkpoint", "rollback"
+            ]
           },
           "target": { "$ref": "#/$defs/target" },
           "payload": {
-            "oneOf": [{ "$ref": "#/$defs/environmentChangedPayload" }, { "$ref": "#/$defs/environmentPreviewPayload" }]
+            "oneOf": [
+              { "$ref": "#/$defs/environmentChangedPayload" },
+              { "$ref": "#/$defs/environmentPreviewPayload" },
+              { "$ref": "#/$defs/checkpointPayload" },
+              { "$ref": "#/$defs/rollbackPreviewPayload" }
+            ]
           }
         }
       },
@@ -211,7 +245,9 @@
           { "$ref": "#/$defs/routingPayload" },
           { "$ref": "#/$defs/sourceReviewPayload" },
           { "$ref": "#/$defs/refreshPayload" },
-          { "$ref": "#/$defs/handlerPayload" }
+          { "$ref": "#/$defs/handlerPayload" },
+          { "$ref": "#/$defs/rootsPayload" },
+          { "$ref": "#/$defs/diagnosisPayload" }
         ]
       },
       "diagnostics": {
@@ -403,32 +439,109 @@
             }
           ]
         },
+        "restoredFrom": {
+          "description": "The checkpoint that the root was made from. Absent when it was made from the image itself.",
+          "$ref": "#/$defs/id"
+        },
         "shares": {
           "description": "Absent when the root sees none.",
           "$ref": "#/$defs/shares"
         },
-        "startingInventory": {
-          "type": ["array", "null"],
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["name", "versionRaw", "arch", "reason"],
-            "properties": {
-              "name": { "type": "string" },
-              "versionRaw": { "type": "string" },
-              "arch": { "type": "string" },
-              "reason": { "enum": ["explicit", "dependency", "unknown"] },
-              "incomplete": { "type": "string" }
+        "startingInventory": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/packages" }] },
+        "failure": { "type": ["string", "null"] }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "versionRaw", "arch", "reason"],
+        "properties": {
+          "name": { "type": "string" },
+          "versionRaw": { "type": "string" },
+          "arch": { "type": "string" },
+          "reason": { "enum": ["explicit", "dependency", "unknown"] },
+          "incomplete": { "type": "string" }
+        }
+      }
+    },
+    "checkpoint": {
+      "description": "A root at one moment, without /home and shared directories.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "generation", "takenAt", "requestedBy", "image", "inventory", "stored"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "generation": { "type": "integer", "minimum": 1 },
+        "takenAt": { "$ref": "#/$defs/time" },
+        "requestedBy": {
+          "description": "Of those that an update took by itself, only the newest is kept.",
+          "enum": ["update", "user"]
+        },
+        "image": { "description": "The runtime's name for what it stores.", "type": "string" },
+        "inventory": { "$ref": "#/$defs/packages" },
+        "stored": {
+          "description": "Null while it is being made. Nobody can go back to it then.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["digest", "bytes"],
+              "properties": { "digest": { "$ref": "#/$defs/imageDigest" }, "bytes": { "$ref": "#/$defs/count" } }
+            }
+          ]
+        }
+      }
+    },
+    "noRecovery": {
+      "description": "Why there is no checkpoint.",
+      "enum": ["native-host", "declined", "only-before-updates", "nothing-to-do", "nothing-changed", "unsupported"]
+    },
+    "recovery": {
+      "description": "The way back from a change of packages, or why there is none.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id", "excluded", "bytes"],
+          "properties": {
+            "kind": { "const": "checkpoint" },
+            "id": {
+              "description": "Null in a preview, because nothing is stored yet.",
+              "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }]
+            },
+            "excluded": {
+              "description": "The directories of the root that are not in it.",
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "bytes": { "$ref": "#/$defs/count" },
+            "problems": {
+              "description": "Why it could not be taken right now. Absent when it could. The change does not start without it.",
+              "type": "array",
+              "items": { "type": "string" }
             }
           }
         },
-        "failure": { "type": ["string", "null"] }
-      }
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "reason"],
+          "properties": {
+            "kind": { "const": "none" },
+            "reason": { "$ref": "#/$defs/noRecovery" }
+          }
+        }
+      ]
     },
     "environment": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "state", "environmentId", "scope", "current", "dataVolumes", "generations"],
+      "required": [
+        "name", "state", "environmentId", "scope", "current", "dataVolumes", "generations", "checkpoints"
+      ],
       "properties": {
         "name": { "description": "Null when no name leads to it any more.", "type": ["string", "null"] },
         "state": { "$ref": "#/$defs/environmentState" },
@@ -437,15 +550,17 @@
         "ownerUid": { "$ref": "#/$defs/count" },
         "current": { "$ref": "#/$defs/generation" },
         "dataVolumes": { "$ref": "#/$defs/names" },
-        "generations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/root" } }
+        "generations": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/root" } },
+        "checkpoints": { "type": "array", "items": { "$ref": "#/$defs/checkpoint" } }
       }
     },
     "retirement": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["roots", "unusedImages", "keptVolumes"],
+      "required": ["roots", "checkpoints", "unusedImages", "keptVolumes"],
       "properties": {
         "roots": { "$ref": "#/$defs/names" },
+        "checkpoints": { "$ref": "#/$defs/names" },
         "unusedImages": { "type": "array", "items": { "$ref": "#/$defs/imageDigest" } },
         "keptVolumes": { "description": "Persistent data. It is never removed with a root.", "$ref": "#/$defs/names" }
       }
@@ -467,13 +582,14 @@
             "additionalProperties": false,
             "required": ["kind", "name", "owner", "usedBy"],
             "properties": {
-              "kind": { "enum": ["base-image", "root", "data-volume"] },
+              "kind": { "enum": ["base-image", "root", "checkpoint", "data-volume"] },
               "name": { "type": "string" },
               "owner": {
                 "description": "Null only for a base image, which nobody writes to.",
                 "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }]
               },
-              "usedBy": { "type": "array", "items": { "$ref": "#/$defs/id" } }
+              "usedBy": { "type": "array", "items": { "$ref": "#/$defs/id" } },
+              "bytes": { "description": "Only for a finished checkpoint.", "$ref": "#/$defs/count" }
             }
           }
         }
@@ -581,6 +697,84 @@
         "retirement": { "$ref": "#/$defs/retirement" }
       }
     },
+    "transitions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "environmentId", "scope", "generation", "stateBefore", "stateAfter", "nameBefore", "nameAfter",
+          "currentBefore", "currentAfter", "registryRevisionBefore", "registryRevisionAfter"
+        ],
+        "properties": {
+          "environmentId": { "$ref": "#/$defs/id" },
+          "scope": { "enum": ["system", "user"] },
+          "ownerUid": { "$ref": "#/$defs/count" },
+          "generation": { "type": "integer", "minimum": 1 },
+          "stateBefore": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/environmentState" }] },
+          "stateAfter": { "$ref": "#/$defs/environmentState" },
+          "nameBefore": { "type": ["string", "null"] },
+          "nameAfter": { "type": ["string", "null"] },
+          "currentBefore": { "$ref": "#/$defs/generation" },
+          "currentAfter": { "$ref": "#/$defs/generation" },
+          "registryRevisionBefore": { "$ref": "#/$defs/count" },
+          "registryRevisionAfter": { "$ref": "#/$defs/count" }
+        }
+      }
+    },
+    "checkpointPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environment", "checkpoint", "excluded", "transitions"],
+      "properties": {
+        "environment": { "$ref": "#/$defs/environment" },
+        "checkpoint": { "description": "The new one.", "$ref": "#/$defs/id" },
+        "excluded": {
+          "description": "The directories of the root that are not in it.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "transitions": { "$ref": "#/$defs/transitions" }
+      }
+    },
+    "rollbackPreviewPayload": {
+      "description": "Nothing was changed yet.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environment", "checkpoint", "packages", "lost", "keptRoot", "keptData"],
+      "properties": {
+        "environment": { "$ref": "#/$defs/environment" },
+        "checkpoint": { "$ref": "#/$defs/id" },
+        "packages": {
+          "description": "What would be another one, with the packages of now before. Null when nobody can read those.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/differences" }]
+        },
+        "lost": {
+          "description": "The operations whose effect would be lost, oldest first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["operationId", "change", "package", "startedAt"],
+            "properties": {
+              "operationId": { "type": "string" },
+              "change": { "enum": ["install", "remove", "update", "repair"] },
+              "package": { "description": "Null for an update.", "type": ["string", "null"] },
+              "startedAt": { "$ref": "#/$defs/time" }
+            }
+          }
+        },
+        "keptRoot": {
+          "description": "The old root. It stays, and only it has the files that are newer than the checkpoint.",
+          "type": "string"
+        },
+        "keptData": {
+          "description": "Persistent data and shared directories, which stay as they are now.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
     "environmentChangedPayload": {
       "type": "object",
       "additionalProperties": false,
@@ -589,29 +783,7 @@
         "environment": { "$ref": "#/$defs/environment" },
         "transitions": {
           "description": "Empty when an earlier command had carried out the same request.",
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "environmentId", "scope", "generation", "stateBefore", "stateAfter", "nameBefore", "nameAfter",
-              "currentBefore", "currentAfter", "registryRevisionBefore", "registryRevisionAfter"
-            ],
-            "properties": {
-              "environmentId": { "$ref": "#/$defs/id" },
-              "scope": { "enum": ["system", "user"] },
-              "ownerUid": { "$ref": "#/$defs/count" },
-              "generation": { "type": "integer", "minimum": 1 },
-              "stateBefore": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/environmentState" }] },
-              "stateAfter": { "$ref": "#/$defs/environmentState" },
-              "nameBefore": { "type": ["string", "null"] },
-              "nameAfter": { "type": ["string", "null"] },
-              "currentBefore": { "$ref": "#/$defs/generation" },
-              "currentAfter": { "$ref": "#/$defs/generation" },
-              "registryRevisionBefore": { "$ref": "#/$defs/count" },
-              "registryRevisionAfter": { "$ref": "#/$defs/count" }
-            }
-          }
+          "$ref": "#/$defs/transitions"
         },
         "removed": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/retirement" }] }
       }
@@ -1177,6 +1349,18 @@
         }
       }
     },
+    "differences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["before", "after"],
+        "properties": {
+          "before": { "$ref": "#/$defs/changedPackage" },
+          "after": { "$ref": "#/$defs/changedPackage" }
+        }
+      }
+    },
     "changedPackage": {
       "oneOf": [
         { "type": "null" },
@@ -1331,14 +1515,14 @@
       "additionalProperties": false,
       "required": ["effect", "cause", "name", "arch", "beforeVersionRaw", "afterVersionRaw", "reason", "artifact"],
       "properties": {
-        "effect": { "enum": ["install", "upgrade", "downgrade", "remove"] },
+        "effect": { "enum": ["install", "upgrade", "downgrade", "remove", "reinstall", "configure"] },
         "cause": {
           "oneOf": [
             {
               "type": "object",
               "additionalProperties": false,
               "required": ["kind"],
-              "properties": { "kind": { "enum": ["requested", "dependency", "update"] } }
+              "properties": { "kind": { "enum": ["requested", "dependency", "update", "repair"] } }
             },
             {
               "type": "object",
@@ -1384,7 +1568,11 @@
       ],
       "properties": {
         "id": { "$ref": "#/$defs/planId" },
-        "change": { "enum": ["install", "remove", "update"] },
+        "indexes": {
+          "description": "When the package lists in inputs were published. An approval does not include it. Absent when the change uses none, and in older records.",
+          "$ref": "#/$defs/indexes"
+        },
+        "change": { "enum": ["install", "remove", "update", "repair"] },
         "package": {
           "description": "The package as it was asked for. Null when the change is about the whole environment.",
           "type": ["string", "null"]
@@ -1445,7 +1633,7 @@
                 "enum": [
                   "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
                   "partial-upgrade", "package-lists", "unsigned-source", "unapproved-source", "host-only", "held",
-                  "incomplete", "still-requested"
+                  "incomplete", "still-requested", "lock-left-behind"
                 ]
               },
               "message": { "type": "string" }
@@ -1496,8 +1684,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "operationId", "requester", "asked", "plan", "approval", "evidence", "startedAt", "completion", "outcome",
-        "events"
+        "operationId", "requester", "asked", "plan", "approval", "evidence", "recovery", "startedAt",
+        "completion", "outcome", "events"
       ],
       "properties": {
         "events": {
@@ -1581,6 +1769,15 @@
             }
           }
         },
+        "repairs": {
+          "description": "The operations that this one finishes, once it has succeeded or found nothing left to do.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "recovery": {
+          "description": "Null in older records.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/recovery" }]
+        },
         "startedAt": { "$ref": "#/$defs/time" },
         "completion": {
           "description": "What the native package manager reported. It proves nothing by itself. Null before it reported.",
@@ -1618,18 +1815,7 @@
               "properties": {
                 "state": { "enum": ["succeeded", "unchanged", "not-applied", "needs-repair"] },
                 "observedAt": { "$ref": "#/$defs/time" },
-                "changes": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["before", "after"],
-                    "properties": {
-                      "before": { "$ref": "#/$defs/changedPackage" },
-                      "after": { "$ref": "#/$defs/changedPackage" }
-                    }
-                  }
-                },
+                "changes": { "$ref": "#/$defs/differences" },
                 "problems": { "type": "array", "items": { "type": "string" } }
               }
             }
@@ -1640,7 +1826,7 @@
     "planPayload": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["plan", "routing", "requester", "removal"],
+      "required": ["plan", "routing", "requester", "removal", "recovery"],
       "properties": {
         "plan": { "$ref": "#/$defs/plan" },
         "requester": {
@@ -1674,6 +1860,15 @@
               }
             }
           ]
+        },
+        "repairs": {
+          "description": "The operations that a repair would finish. Absent for any other change.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "recovery": {
+          "description": "Null in a plan that cannot be approved now.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/recovery" }]
         },
         "routing": {
           "description": "Null when there was nothing to choose from.",
@@ -1913,6 +2108,250 @@
             "applied": { "type": "boolean" }
           }
         }
+      }
+    },
+    "rootsPayload": {
+      "description": "One complete result for each environment of one user, by its ID, and then for the host. Environments of other users are not in it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUid", "roots"],
+      "properties": {
+        "ownerUid": { "description": "Whose environments they are.", "$ref": "#/$defs/count" },
+        "roots": { "type": "array", "minItems": 1, "items": { "$ref": "#" } }
+      }
+    },
+    "concern": {
+      "description": "What scud doctor can find.",
+      "enum": [
+        "operation-unresolved", "needs-repair", "environment-not-ready", "root-missing", "root-unknown",
+        "checkpoint-missing", "checkpoint-unknown", "runtime-not-ready", "native-lock-held", "native-lock-left",
+        "native-unreadable", "record-unreadable", "room-low", "room-unknown"
+      ]
+    },
+    "diagnosisPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ownerUid", "findings"],
+      "properties": {
+        "ownerUid": { "description": "Whose environments and records were looked at.", "$ref": "#/$defs/count" },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "environmentId", "examined", "message", "next"],
+            "properties": {
+              "code": { "$ref": "#/$defs/concern" },
+              "environmentId": {
+                "description": "Null when it is about no single environment.",
+                "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }]
+              },
+              "examined": {
+                "description": "False when Scud could not look at it, so more may be wrong there.",
+                "type": "boolean"
+              },
+              "message": { "type": "string" },
+              "next": { "description": "The command that leads on.", "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "inspectionPayload": {
+      "description": "One operation without what is about a person. The names and versions of packages are in it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId", "versions", "place", "plan", "approval", "repairs", "verifiedFiles", "startedAt",
+        "history",
+        "reportedSuccess", "outcome", "recovery", "findings", "leftOut", "messages"
+      ],
+      "properties": {
+        "operationId": { "type": "string" },
+        "versions": {
+          "description": "Of this Scud, of the one that recorded it, and of the native package manager.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scud"],
+          "patternProperties": { "^(scud|recordedBy|pacman|apt|dpkg|dnf|rpm)$": { "type": "string" } }
+        },
+        "place": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["environmentId", "backend", "scope", "generation", "system"],
+          "properties": {
+            "environmentId": { "$ref": "#/$defs/id" },
+            "backend": { "$ref": "#/$defs/id" },
+            "scope": { "enum": ["system", "user"] },
+            "generation": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/count" }] },
+            "system": {
+              "description": "Null for the host, and for a root that Scud has no record of any more.",
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["distribution", "release", "arch"],
+              "properties": {
+                "distribution": { "type": "string" },
+                "release": { "type": "string" },
+                "arch": { "type": "string" }
+              }
+            }
+          }
+        },
+        "plan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "change", "package", "actions", "blockers"],
+          "properties": {
+            "id": { "$ref": "#/$defs/planId" },
+            "change": { "enum": ["install", "remove", "update", "repair"] },
+            "package": { "description": "The name alone. Null for an update.", "type": ["string", "null"] },
+            "actions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["effect", "name", "arch", "before", "after"],
+                "properties": {
+                  "effect": { "enum": ["install", "upgrade", "downgrade", "remove", "reinstall", "configure"] },
+                  "name": { "type": "string" },
+                  "arch": { "type": "string" },
+                  "before": { "type": ["string", "null"] },
+                  "after": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "blockers": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "approval": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["method", "at"],
+          "properties": { "method": { "enum": ["prompt", "plan-id"] }, "at": { "$ref": "#/$defs/time" } }
+        },
+        "verifiedFiles": { "$ref": "#/$defs/count" },
+        "startedAt": { "$ref": "#/$defs/time" },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["state", "at", "seconds"],
+            "properties": {
+              "state": {
+                "enum": ["planned", "verified", "applied", "reconciled", "finalized", "repair-required"]
+              },
+              "at": { "$ref": "#/$defs/time" },
+              "seconds": {
+                "description": "Since the state before. Null for the first one.",
+                "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/count" }]
+              }
+            }
+          }
+        },
+        "reportedSuccess": {
+          "description": "What the package manager said. Null while it has said nothing.",
+          "type": ["boolean", "null"]
+        },
+        "outcome": {
+          "description": "Null while nobody knows.",
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["state", "at", "changes", "problems", "failedSteps"],
+          "properties": {
+            "state": { "enum": ["succeeded", "unchanged", "not-applied", "needs-repair"] },
+            "at": { "$ref": "#/$defs/time" },
+            "changes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "arch", "before", "after"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "arch": { "type": "string" },
+                  "before": { "$ref": "#/$defs/inspectedPackage" },
+                  "after": { "$ref": "#/$defs/inspectedPackage" }
+                }
+              }
+            },
+            "problems": { "description": "How many differences there are from the plan.", "$ref": "#/$defs/count" },
+            "failedSteps": { "$ref": "#/$defs/count" }
+          }
+        },
+        "repairs": {
+          "description": "The operations that this one was to finish.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "findings": {
+          "description": "What scud doctor finds for this root now.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/concern" }
+        },
+        "recovery": {
+          "description": "Whether there was a way back from the change. Null in older records.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "id", "bytes", "now"],
+              "properties": {
+                "kind": { "const": "checkpoint" },
+                "id": { "$ref": "#/$defs/id" },
+                "bytes": { "$ref": "#/$defs/count" },
+                "now": {
+                  "description": "What became of it. A newer update takes its place, which is `removed`. `missing` is what Scud's record has and the container runtime does not.",
+                  "enum": ["kept", "removed", "missing", "unknown"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "reason"],
+              "properties": {
+                "kind": { "const": "none" },
+                "reason": { "$ref": "#/$defs/noRecovery" }
+              }
+            }
+          ]
+        },
+        "leftOut": {
+          "description": "How much of each kind the record has besides.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["names", "users", "requests", "paths", "addresses", "messages", "unexpected"],
+          "patternProperties": { "": { "$ref": "#/$defs/count" } },
+          "properties": {
+            "names": true, "users": true, "requests": true, "paths": true, "addresses": true, "messages": true,
+            "unexpected": { "description": "Values that do not look like what they should be." }
+          }
+        },
+        "messages": {
+          "description": "The free text, if it was asked for. What Scud knows to be private is replaced, and scripts can print anything. Null otherwise.",
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "text"],
+            "properties": {
+              "kind": { "enum": ["blocker", "remark", "message", "failed-step", "new-configuration", "problem"] },
+              "text": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "inspectedPackage": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["version", "reason", "incomplete"],
+      "properties": {
+        "version": { "type": "string" },
+        "reason": { "$ref": "#/$defs/installReason" },
+        "incomplete": { "type": "boolean" }
       }
     },
     "historyPayload": {

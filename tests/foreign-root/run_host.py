@@ -1,9 +1,10 @@
 """Check Scud's environments with the Podman of this disposable machine:
 
-    python3 tests/foreign-root/run_host.py [distributions|routes]
+    python3 tests/foreign-root/run_host.py [distributions|routes|every-root|recovery|repair]
 
 With `distributions`, only the environments that are not Ubuntu's are checked, and with `routes`, only packages that both
-the host and an environment have.
+the host and an environment have. With `every-root`, only the commands that are about all roots at once, with `recovery`,
+only checkpoints and the way back to them, and with `repair`, only failures and what `scud repair` makes of them.
 
 Needs `scud` on the PATH, rootless Podman, skopeo, strace and sudo. It creates two more users and a small disk, so run
 it only on a machine that is thrown away, such as a GitHub runner.
@@ -15,9 +16,12 @@ import subprocess
 import sys
 
 from distributions import check_distributions
-from exports import check_exports
+from every_root import MARKER, check_every_root
+from exports import check_exports, check_fedora_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
+from recovery import check_recovery
+from repair import check_repair
 from routing import check_routing
 from slice import check_slice
 
@@ -129,16 +133,22 @@ def without_ids(lab):
            "the kernel's settings are what they were")
 
 
+def with_own_disk(name, size, options=""):
+    """A user whose Podman has a small file system of its own, and the place of that."""
+    disk = f"/mnt/{name}"
+    user = add_user(
+        name, f"sudo mkdir {disk}", f"sudo truncate --size {size} {disk}.img",
+        f"sudo mkfs.ext4 -q {options} {disk}.img", f"sudo mount -o loop {disk}.img {disk}",
+        f"sudo install -d -o {name} {disk}/storage",
+        f"sudo -u {name} mkdir -p /home/{name}/.config/containers",
+        f"printf '[storage]\\ndriver = \"overlay\"\\ngraphroot = \"{disk}/storage\"\\n' | "
+        f"sudo -u {name} tee /home/{name}/.config/containers/storage.conf > /dev/null")
+    return user, disk
+
+
 def few_inodes(lab):
     heading("A disk with much room and few files")
-    disk = "/mnt/scud-few-inodes"
-    user = add_user(
-        "scud-few-inodes", f"sudo mkdir {disk}", "sudo truncate --size 8G /mnt/few-inodes.img",
-        "sudo mkfs.ext4 -q -N 4096 /mnt/few-inodes.img", f"sudo mount -o loop /mnt/few-inodes.img {disk}",
-        f"sudo install -d -o scud-few-inodes {disk}/storage",
-        "sudo -u scud-few-inodes mkdir -p /home/scud-few-inodes/.config/containers",
-        f"printf '[storage]\\ndriver = \"overlay\"\\ngraphroot = \"{disk}/storage\"\\n' | "
-        "sudo -u scud-few-inodes tee /home/scud-few-inodes/.config/containers/storage.conf > /dev/null")
+    user, disk = with_own_disk("scud-few-inodes", "8G", "-N 4096")
     print(shell(f"df --output=avail,iavail -B1 {disk}").stdout)
     for command in ("doctor", CREATE.format("dev")):
         report = lab.scud(command, user)
@@ -156,10 +166,25 @@ def main():
     if sys.argv[1:] == ["distributions"]:
         check_distributions(lab)
         return
+    if sys.argv[1:] == ["every-root"]:
+        # A user whose name and home no report may show.
+        check_every_root(Lab(add_user(MARKER), shell))
+        return
     if sys.argv[1:] == ["routes"]:
         check_routing(lab, native=False)
         check_slice(lab, native=False)
         check_exports(lab, native=False)
+        check_fedora_exports(lab, native=False)
+        return
+    if sys.argv[1:] == ["recovery"]:
+        check_recovery(lab)
+        return
+    if sys.argv[1:] == ["repair"]:
+        def small():
+            user, disk = with_own_disk("scud-small", "6G")
+            return Lab(user, shell), disk
+
+        check_repair(lab, small)
         return
     pins()
     check(lab, "virtual-machine", shell("systemd-detect-virt --vm").stdout.strip())

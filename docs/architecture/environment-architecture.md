@@ -483,8 +483,8 @@ All commands below are proposed. Consistent `--dry-run`, `--json`, `--scope`, `-
 | `scud run fedora:jq -- --version` | Launch a resolved exported package entrypoint |
 | `scud env update ubuntu-dev` | Plan and update one environment |
 | `scud env stop ubuntu-dev` | Stop workloads with confirmation where needed |
-| `scud env snapshot ubuntu-dev` | Create supported recovery point |
-| `scud env rollback ubuntu-dev <generation>` | Restore compatible root generation |
+| `scud env checkpoint ubuntu-dev` | Keep the root as it is now |
+| `scud rollback <operation or checkpoint>` | Build the next generation [from a checkpoint](../decisions/scud-txn-003.md) |
 | `scud env export ubuntu-dev -o ubuntu-dev.zip` | Portable manifest/lock archive |
 | `scud env import ubuntu-dev.zip --dry-run` | Validate/preview import |
 | `scud env remove ubuntu-dev` | Preview root/exports removal; retain data by default |

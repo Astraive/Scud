@@ -1,7 +1,7 @@
 name: Arch root
 'on':
   pull_request:
-    paths:
+    paths: &paths
       - adapters/pacman/**
       - crates/**
       - tests/arch-root/**
@@ -10,12 +10,17 @@ name: Arch root
       - tests/proof/update.json
       - Cargo.lock
       - .github/workflows/arch-root.yml
+  # The merged commit itself, because a decision names a run of `main`. A branch has only its pull request.
+  push:
+    branches: [main]
+    paths: *paths
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: arch-root-${{ github.ref }}
-  cancel-in-progress: true
+  # A commit of a pull request replaces the one before. On `main`, what has started comes to its end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pacman:
@@ -44,8 +49,30 @@ jobs:
           sudo python3 -B tests/arch-root/run.py --measure \
             --scud target/debug/scud --native-tests "$NATIVE_TESTS"
 
+  faults:
+    name: Failures and repair against pacman
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build Scud
+        run: rustup toolchain install && cargo build --locked --bin scud
+      - name: A full disk, a lost network, a killed pacman and the way on
+        run: |
+          sudo sysctl -q kernel.apparmor_restrict_unprivileged_userns=0
+          sudo python3 -B tests/arch-root/run.py --faults --scud target/debug/scud
+
   guest:
-    name: Scud in an Arch virtual machine
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: lifecycle, name: Scud in an Arch virtual machine}
+          - {part: repair, name: Power cut and repair in an Arch virtual machine}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -70,4 +97,4 @@ jobs:
       - name: Install, remove and interrupt in the guest
         run: |
           mkdir -p "$RUNNER_TEMP/lab"
-          python3 -B tests/proof/run_native.py --work-dir "$RUNNER_TEMP/lab" --scud target/debug/scud
+          python3 -B tests/proof/run_native.py ${{ matrix.part }} --work-dir "$RUNNER_TEMP/lab" --scud target/debug/scud

@@ -61,23 +61,12 @@ impl PacmanBackend {
         let transcript = dialogue::hold(&mut command, directory.path(), |_, _| Reply::Stop)?;
         if !transcript.succeeded() {
             return Err(match transcript.failure(progress) {
-                BackendFailure::VerificationFailed => BackendFailure::VerificationFailed,
+                known @ (BackendFailure::VerificationFailed | BackendFailure::NoSpace) => known,
                 // The lists that were there before are still in use.
                 _ => BackendFailure::Unavailable,
             });
         }
-        let names = self.programs.configuration(&["--repo-list"], progress)?;
-        let indexes = names
-            .lines()
-            .map(|name| {
-                let published_at = published(&directory.path().join("sync"), name)?;
-                Ok(PackageIndex {
-                    source_id: self.source.clone(),
-                    repository: name.to_owned(),
-                    published_at: published_at.map(Into::into),
-                })
-            })
-            .collect::<Result<_, BackendFailure>>()?;
+        let indexes = self.described(&directory.path().join("sync"), progress)?;
 
         // One link names the whole set, so nobody ever sees a new list beside an old one.
         let new = self.lists.join(format!("{CURRENT}.new"));
@@ -93,6 +82,23 @@ impl PacmanBackend {
             }
         }
         Ok(indexes)
+    }
+
+    /// When the list of each repository in a directory was published.
+    pub(crate) fn described(
+        &self,
+        lists: &Path,
+        progress: Progress,
+    ) -> Result<Vec<PackageIndex>, BackendFailure> {
+        let names = self.programs.configuration(&["--repo-list"], progress)?;
+        let described = names.lines().map(|name| {
+            Ok(PackageIndex {
+                source_id: self.source.clone(),
+                repository: name.to_owned(),
+                published_at: published(lists, name)?.map(Into::into),
+            })
+        });
+        described.collect()
     }
 
     /// Why the fetched lists cannot be the basis of an update. An update never goes back to an

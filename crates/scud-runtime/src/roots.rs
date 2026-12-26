@@ -4,19 +4,23 @@
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use scud_core::{
-    BackendFailure, Component, Digest, EnvironmentError, EnvironmentRecord, EnvironmentState,
-    EnvironmentView, InstalledPackage, Plan, RootGeneration, StateCode, TargetIdentity, Userland,
-    UserlandRepository,
+    BackendFailure, ChangeRequest, CheckpointId, CheckpointRequester, Component, Digest,
+    EnvironmentError, EnvironmentRecord, EnvironmentState, EnvironmentView, InstalledPackage, Plan,
+    Recovery, RootGeneration, StateCode, TargetIdentity, Timestamp, Userland, UserlandRepository,
 };
 use scud_store::EnvironmentRegistry;
 
-use crate::{Finished, PackageManager, Program, Runtime, Session};
+use crate::{Checkpoints, Finished, PackageManager, Program, Runtime, Session};
 
 pub type Progress<'p> = &'p mut dyn FnMut(&str);
-type Result<T> = std::result::Result<T, BackendFailure>;
+pub(crate) type Result<T> = std::result::Result<T, BackendFailure>;
 
 /// The exit code of Scud's own scripts for "somebody else is changing this".
 const BUSY: i32 = 75;
+
+/// How a root that a change left unfinished gets whole again.
+const REPAIR: &str =
+    "`scud repair --env <environment>` shows how its package manager would finish that.";
 
 pub fn unknown(code: &str) -> BackendFailure {
     BackendFailure::Unknown(StateCode::new(code))
@@ -161,6 +165,88 @@ impl<'a> Roots<'a> {
         open().map_err(|error| failure(&error, progress))
     }
 
+    /// Lets go of the root that was used last. It stops if nobody else uses it.
+    pub fn leave(&self) {
+        self.session.take();
+    }
+
+    fn checkpoints(&self) -> Checkpoints<'_> {
+        Checkpoints {
+            registry: &self.registry,
+            runtime: self.runtime,
+        }
+    }
+
+    /// What a checkpoint of the environment would take and leave out.
+    pub fn recovery(&self, target: &TargetIdentity, progress: Progress) -> Result<Recovery> {
+        let found = self.checkpoints().preview(&self.of_runtime(target));
+        found.map_err(|error| failure(&error, progress))
+    }
+
+    /// Stores the environment before an update, if it still has the packages of the plan.
+    pub fn checkpoint(
+        &self,
+        target: &TargetIdentity,
+        plan: &Plan,
+        taken_at: Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery> {
+        // Nobody may use the root, and that includes this command.
+        self.session.replace(None);
+        let taken = self.checkpoints().take(
+            &self.of_runtime(target),
+            CheckpointRequester::Update,
+            Some(&plan.proposal.inputs.installed),
+            taken_at,
+            progress,
+        );
+        let taken = taken.map_err(|error| match error {
+            EnvironmentError::PackagesChanged(_) => {
+                BackendFailure::Stale(vec![Component::Installed])
+            }
+            EnvironmentError::Busy(_)
+            | EnvironmentError::StaleGeneration { .. }
+            | EnvironmentError::NotReady { .. }
+            | EnvironmentError::RootMissing(_) => failure(&error, progress),
+            EnvironmentError::CheckpointRefused { reason, .. } => {
+                BackendFailure::NoCheckpoint(reason)
+            }
+            error => BackendFailure::NoCheckpoint(error.to_string()),
+        })?;
+        for leftover in taken.leftovers {
+            progress(&format!(
+                "an unfinished checkpoint of {} could not be removed yet: {}",
+                leftover.environment, leftover.reason
+            ));
+        }
+        let checkpoint = taken.checkpoint;
+        Ok(Recovery::Checkpoint {
+            id: Some(checkpoint.id),
+            excluded: taken.excluded,
+            bytes: checkpoint.stored.map_or(0, |stored| stored.bytes),
+            problems: Vec::new(),
+        })
+    }
+
+    /// Keeps the checkpoint of an update that is going to be made in place of the older ones, and
+    /// removes that of any other.
+    pub fn settle_checkpoint(
+        &self,
+        target: &TargetIdentity,
+        id: &CheckpointId,
+        used: bool,
+    ) -> Result<()> {
+        let target = self.of_runtime(target);
+        let settled = match used {
+            true => self.checkpoints().keep_newest(&target, id),
+            false => self.checkpoints().remove(&target, id).map(drop),
+        };
+        settled.map_err(|error| match error {
+            EnvironmentError::Busy(_) => BackendFailure::Busy,
+            _ => unknown("checkpoint-not-removed"),
+        })
+    }
+
     /// Lets `run` change the packages of a root, if they still are those of the plan. The record
     /// says that they change from before the start until the root itself was asked how it ended.
     ///
@@ -178,7 +264,8 @@ impl<'a> Roots<'a> {
         // No other Scud changes, replaces or removes the root until this is dropped.
         let claimed = self.registry.claim(&self.of_runtime(target));
         let lock = claimed.map_err(|error| failure(&error, progress))?;
-        let root = self.open(target, false, progress)?;
+        // Only a repair may change what an earlier change left unfinished.
+        let root = self.open(target, plan.change == ChangeRequest::Repair, progress)?;
         let before = inventory(&root, progress)?;
         if Digest::of_inventory(&before) != plan.proposal.inputs.installed {
             return Err(BackendFailure::Stale(vec![Component::Installed]));
@@ -217,6 +304,10 @@ impl<'a> Roots<'a> {
         inventory: impl Fn(&Root, Progress) -> Result<Vec<InstalledPackage>>,
         has_ended: impl Fn(&Root, Progress) -> Result<bool>,
     ) -> Result<()> {
+        let checkpoints = self.checkpoints().settle(progress);
+        for leftover in checkpoints.map_err(|error| failure(&error, progress))? {
+            progress(&leftover.reason);
+        }
         let mut unfinished = Vec::new();
         for view in self.views(progress)? {
             let is_unfinished =
@@ -243,9 +334,7 @@ impl<'a> Roots<'a> {
             let packages = inventory(&root, progress)?;
             let next = if !has_ended(&root, progress)? {
                 progress(&format!(
-                    "{name} had a change of its packages that stopped in the middle, and nothing \
-                     shows how far it came. Repeat it in {}, or rebuild the environment.",
-                    root.record.root
+                    "{name} had a change of its packages that stopped in the middle. {REPAIR}"
                 ));
                 EnvironmentState::NeedsRepair
             } else if is_complete(&packages) {
@@ -253,9 +342,7 @@ impl<'a> Roots<'a> {
                 EnvironmentState::Ready
             } else {
                 progress(&format!(
-                    "{name} has packages that are only partly installed. Finish them in {}, or \
-                     rebuild the environment.",
-                    root.record.root
+                    "{name} has packages that are only partly installed. {REPAIR}"
                 ));
                 EnvironmentState::NeedsRepair
             };

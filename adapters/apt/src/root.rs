@@ -23,8 +23,23 @@ state() { stat -c '%i %y' /var/lib/dpkg/status /var/lib/apt/extended_states 2> /
 locked && exit 75
 before=$(state)
 dpkg-query --show --showformat '${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' &&
-    echo && apt-mark showmanual || exit
+    echo && with_whole_list apt-mark showmanual || exit
 test "$(state)" = "$before" && ! locked || exit 75"#;
+
+/// Runs a program of APT that sees every package as dpkg does. dpkg notes each step in a file of
+/// its own and only puts them into its list when it ends. After an interruption APT would read an
+/// old list, so it gets a copy into which dpkg has put them. The copy needs no room on the disk.
+pub const WHOLE_LIST: &str = r#"with_whole_list() {
+    test -n "$(ls /var/lib/dpkg/updates)" || { "$@"; return; }
+    copy=$(mktemp -d -p /dev/shm 2> /dev/null || mktemp -d) && mkdir "$copy/info" &&
+        cp -a /var/lib/dpkg/status /var/lib/dpkg/updates "$copy" &&
+        cp /var/lib/dpkg/info/format "$copy/info" &&
+        dpkg --admindir="$copy" --set-selections < /dev/null &&
+        "$@" -o Dir::State::status="$copy/status"
+    set -- $?
+    rm -rf "$copy"
+    return "$1"
+}"#;
 
 /// Changes whenever the package database or a package list does.
 const FINGERPRINT: &str = "cd /var/lib && stat -c '%n %i %s %y' dpkg/status apt/lists/* \
@@ -54,15 +69,17 @@ impl Root<'_> {
 /// Every package that is installed or was not finished, while nobody changes them. Kept
 /// configuration files alone are no package.
 pub fn installed(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<InstalledPackage>> {
-    let text = root.script(INSTALLED, &[], progress)?;
+    let text = root.script(&format!("{WHOLE_LIST}\n{INSTALLED}"), &[], progress)?;
     let (packages, manual) = text.split_once("\n\n").ok_or_else(malformed)?;
     inventory(packages, manual)
 }
 
-/// dpkg writes down that it begins with a package before it changes a file, so each one that it did
-/// not finish is in the list of packages.
-pub fn has_ended(_root: &scud_runtime::Root, _progress: Progress) -> Result<bool> {
-    Ok(true)
+/// Whether dpkg has put its notes into its list, which it does when it ends. Each package that it
+/// did not finish is in the list, but after a stop between two packages only the notes are left.
+/// APT refuses to work as long as they are there, and it counts the same files.
+pub fn has_ended(root: &scud_runtime::Root, progress: Progress) -> Result<bool> {
+    let count = "ls /var/lib/dpkg/updates | grep -c '^[0-9]*$'; true";
+    Ok(root.script(count, &[], progress)?.trim() == "0")
 }
 
 fn inventory(packages: &str, manual: &str) -> Result<Vec<InstalledPackage>> {

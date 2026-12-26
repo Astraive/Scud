@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, BackendFailure, Blocker, BlockerCode,
-    Completion, Component, Digest, Effect, Ending, Evidence, Impact, Inputs, InstallReason,
-    InstalledPackage, Leftovers, PackageChange, Plan, Proposal, SignatureVerdict, TargetIdentity,
+    ChangeRequest, Completion, Component, Digest, Effect, Ending, Evidence, Impact, Inputs,
+    InstallReason, InstalledPackage, Leftovers, PackageChange, Plan, Proposal, SignatureVerdict,
+    TargetIdentity,
 };
 use scud_runtime::Finished;
 
@@ -13,6 +14,7 @@ use crate::{
     AptBackend,
     index::Index,
     query::Record,
+    repair,
     root::{Progress, Root, has_ended, installed, malformed, unknown},
     solve::{OPTIONS, Selected, Simulation},
 };
@@ -58,9 +60,12 @@ fn blocker(code: BlockerCode, message: impl Into<String>) -> Blocker {
 }
 
 /// What to ask APT for, from a plan that it has answered.
-fn request(plan: &Plan) -> Result<Vec<String>> {
-    if plan.package.is_none() {
+fn request(plan: &Plan, installed: &[InstalledPackage]) -> Result<Vec<String>> {
+    if plan.change == ChangeRequest::Update {
         return Ok(UPGRADE.map(str::to_owned).into());
+    }
+    if plan.change == ChangeRequest::Repair {
+        return Ok(repair::request(&plan.proposal.actions, installed));
     }
     let mut actions = plan.proposal.actions.iter();
     let requested = actions
@@ -127,17 +132,20 @@ impl AptBackend<'_> {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: index.described(&root.record.distribution),
         };
-        if !root.state.is_usable() {
+        let is_repair = matches!(change, PackageChange::Repair(_));
+        if !root.state.is_usable() && !is_repair {
             proposal.blockers.push(blocker(
                 BlockerCode::Incomplete,
-                "an earlier change of this environment was not finished; run `scud reconcile`",
+                "an earlier change of this environment was not finished; run `scud reconcile` and \
+                 then `scud repair`",
             ));
         }
         let incomplete = installed.iter().filter(|one| one.incomplete.is_some());
+        let incomplete = incomplete.filter(|_| !is_repair);
         proposal.blockers.extend(incomplete.map(|package| {
-            let message =
-                format!("{package}; `dpkg --configure -a` in the environment finishes it");
+            let message = format!("{package}; `scud repair` shows what would finish it");
             blocker(BlockerCode::Incomplete, message)
         }));
         let unapproved = problems.into_iter();
@@ -147,14 +155,16 @@ impl AptBackend<'_> {
         let missing = index.missing.iter().map(|suite| {
             format!("there is no package list of `{suite}`; `scud sources refresh` gets it")
         });
-        proposal.blockers.extend(
-            index
-                .problems
-                .iter()
-                .cloned()
-                .chain(missing)
-                .map(|problem| blocker(BlockerCode::PackageLists, problem)),
-        );
+        let lists: Vec<_> = index
+            .problems
+            .iter()
+            .cloned()
+            .chain(missing)
+            .map(|problem| blocker(BlockerCode::PackageLists, problem))
+            .collect();
+        if !is_repair {
+            proposal.blockers.extend(lists.iter().cloned());
+        }
         if proposal.blockers.is_empty() {
             match change {
                 PackageChange::Install(wanted) => {
@@ -207,6 +217,13 @@ impl AptBackend<'_> {
                         progress,
                     )?;
                 }
+                PackageChange::Repair(open) => {
+                    let list = repair::Lists {
+                        index: &index,
+                        problems: lists,
+                    };
+                    repair::plan(root, &mut proposal, open, &installed, list, progress)?;
+                }
                 PackageChange::Remove(name) => {
                     removal(root, &mut proposal, name.as_str(), &installed, progress)?;
                 }
@@ -226,8 +243,21 @@ impl AptBackend<'_> {
         plan: &Plan,
         progress: Progress,
     ) -> Result<Vec<Evidence>> {
-        let request = request(plan)?;
+        let is_repair = plan.change == ChangeRequest::Repair;
+        let before = match is_repair {
+            true => installed(root, progress)?,
+            false => Vec::new(),
+        };
+        let request = request(plan, &before)?;
         progress("Downloading the packages");
+        let stuck = plan.proposal.actions.iter();
+        let stuck = stuck.filter(|action| repair::is_stuck(action, &before));
+        let stuck: Vec<_> = stuck.filter_map(repair::versioned).collect();
+        let stuck = stuck.join(" ");
+        let first: &[&str] = match is_repair {
+            true => &["/usr/bin/sh", "-c", repair::FETCHED, "sh", &stuck],
+            false => &[],
+        };
         let words = [
             "/usr/bin/apt-get",
             "-y",
@@ -235,13 +265,11 @@ impl AptBackend<'_> {
             "--allow-downgrades",
         ]
         .into_iter();
+        let words = first.iter().copied().chain(words);
         let words = words
             .chain(OPTIONS)
             .chain(request.iter().map(String::as_str));
         let done = root.execute(words, progress)?;
-        if done.code != 0 {
-            return Err(refusal(&done, progress));
-        }
         let artifacts: Vec<_> = plan
             .proposal
             .actions
@@ -249,6 +277,19 @@ impl AptBackend<'_> {
             .filter_map(|action| action.artifact.as_ref())
             .collect();
         let names: Vec<_> = artifacts.iter().map(|one| one.file_name.as_str()).collect();
+        if done.code != 0 {
+            let failure = refusal(&done, progress);
+            if failure != BackendFailure::Unavailable {
+                return Err(failure);
+            }
+            let cached = root.script(CACHED, &[], progress)?;
+            let cached = cached.lines().filter_map(|line| line.split_once(' '));
+            let cached: BTreeSet<_> = cached.map(|(_, name)| name).collect();
+            let missing = names.iter().filter(|name| !cached.contains(*name));
+            return Err(BackendFailure::NotFetched(
+                missing.map(|name| (*name).to_owned()).collect(),
+            ));
+        }
         let digests = root.script(DOWNLOADED, &names, progress)?;
         if digests.lines().count() != names.len() {
             return Err(BackendFailure::VerificationFailed);
@@ -281,8 +322,8 @@ impl AptBackend<'_> {
         progress: Progress,
     ) -> Result<Completion> {
         let plan = authorized.plan();
-        let request = request(plan)?;
         let run = |root: &scud_runtime::Root, before: &[InstalledPackage], progress: Progress| {
+            let request = request(plan, before)?;
             let guard = GUARD.replace("@PLAN@", Digest::of(expected(plan, before)?).as_str());
             let (mark, guard) = (
                 mark(operation_id),
@@ -311,7 +352,20 @@ impl AptBackend<'_> {
                 "-o",
                 "Dir::Log::History=history.log",
             ];
-            let words = own.into_iter().chain(OPTIONS);
+            let actions = &plan.proposal.actions;
+            let marks = repair::dependencies(actions);
+            let stuck = actions.iter();
+            let stuck = stuck.filter(|action| repair::is_stuck(action, before));
+            let stuck: String = stuck
+                .filter_map(|action| action.artifact.as_ref())
+                .map(|file| format!("{}  {}\n", file.sha256, file.file_name))
+                .collect();
+            let script = repair::FINISHED;
+            let first: &[&str] = match plan.change {
+                ChangeRequest::Repair => &["/usr/bin/sh", "-c", script, "sh", &stuck, &marks],
+                _ => &[],
+            };
+            let words = first.iter().copied().chain(own).chain(OPTIONS);
             root.execute(words.chain(request.iter().map(String::as_str)), progress)
         };
         let changed = self
@@ -346,7 +400,16 @@ impl AptBackend<'_> {
         operation_id: &str,
         progress: Progress,
     ) -> Result<Ending> {
-        Ok(ending(&root.log(progress)?, operation_id))
+        let ending = ending(&root.log(progress)?, operation_id);
+        if ending != Ending::Started || !has_ended(root, progress)? {
+            return Ok(ending);
+        }
+        // dpkg writes down that it begins with a package before it runs a script or changes a file.
+        // APT opens its entry before that. So if every package is complete and there are no notes,
+        // either dpkg did not begin, or the packages show what it did.
+        let installed = installed(root, progress)?;
+        let is_whole = installed.iter().all(|package| package.incomplete.is_none());
+        Ok(if is_whole { Ending::Missing } else { ending })
     }
 }
 
@@ -359,16 +422,16 @@ fn entry<'l>(log: &'l str, operation_id: &str) -> Option<&'l str> {
     })
 }
 
-/// APT writes the end only after dpkg has run every script and trigger, and an error before it.
+/// APT begins an entry right before it starts dpkg. It writes the end only after dpkg has run every
+/// script and trigger, and an error before it.
 fn ending(log: &str, operation_id: &str) -> Ending {
-    let ended = entry(log, operation_id).is_some_and(|entry| {
-        entry.lines().any(|line| line.starts_with("End-Date:"))
-            && !entry.lines().any(|line| line.starts_with("Error:"))
-    });
-    if ended {
-        Ending::Ended
-    } else {
-        Ending::Missing
+    let Some(entry) = entry(log, operation_id) else {
+        return Ending::Missing;
+    };
+    let has = |start: &str| entry.lines().any(|line| line.starts_with(start));
+    match has("End-Date:") && !has("Error:") {
+        true => Ending::Ended,
+        false => Ending::Started,
     }
 }
 
@@ -379,7 +442,7 @@ impl Simulation {
 }
 
 /// Fills in what APT would add and what has to go for it.
-fn additions(
+pub(crate) fn additions(
     root: &Root,
     proposal: &mut Proposal,
     simulation: Simulation,
@@ -433,6 +496,7 @@ fn additions(
         proposal.actions.push(Action {
             effect: match &package.before {
                 None => Effect::Install,
+                Some(before) if *before == package.after => Effect::Reinstall,
                 Some(_) if downgrades.contains(package.name.as_str()) => Effect::Downgrade,
                 Some(_) => Effect::Upgrade,
             },
@@ -568,6 +632,7 @@ fn gone(package: &InstalledPackage, cause: ActionCause) -> Action {
 fn expected(plan: &Plan, installed: &[InstalledPackage]) -> Result<String> {
     let actions = plan.proposal.actions.iter();
     let mut lines = actions
+        .filter(|action| action.effect != Effect::Configure && !repair::is_stuck(action, installed))
         .map(|action| {
             let mut before = installed.iter().filter(|one| one.name == action.name);
             let (old, old_arch) = before.next().map_or(("-", "-"), |old| {
@@ -591,13 +656,29 @@ fn is_busy(done: &Finished) -> bool {
     done.stderr.contains("Could not get lock") || done.stderr.contains("Unable to acquire the dpkg")
 }
 
+/// How the system calls a full disk.
+const NO_SPACE: &str = "No space left on device";
+
+/// The errors of APT and dpkg, and what anybody else says about a full disk. dpkg gives its reason
+/// on the line after the package.
 fn messages(done: &Finished) -> Vec<String> {
-    let lines = done.stderr.lines();
     let wanted = ["E: ", "W: ", "dpkg: "];
-    lines
-        .filter(|line| wanted.iter().any(|start| line.starts_with(start)))
-        .map(str::to_owned)
-        .collect()
+    let mut found: Vec<String> = Vec::new();
+    let mut goes_on = false;
+    for line in done.stderr.lines() {
+        if wanted.iter().any(|start| line.starts_with(start)) {
+            found.push(line.to_owned());
+            goes_on = line.ends_with(':');
+        } else if let Some(last) = found.last_mut().filter(|_| goes_on) {
+            last.push_str(&format!(" {}", line.trim()));
+            goes_on = false;
+        } else if line.contains(NO_SPACE) {
+            found.push(line.to_owned());
+        }
+    }
+    let printed = done.stdout.lines().filter(|line| line.contains(NO_SPACE));
+    found.extend(printed.map(str::to_owned));
+    found
 }
 
 /// Why nothing could be downloaded.
@@ -612,6 +693,11 @@ fn refusal(done: &Finished, progress: Progress) -> BackendFailure {
         .any(|text| done.stderr.contains(text))
     {
         BackendFailure::VerificationFailed
+    } else if [NO_SPACE, "You don't have enough free space in"]
+        .iter()
+        .any(|text| done.stderr.contains(text))
+    {
+        BackendFailure::NoSpace
     } else if done.stderr.contains("Failed to fetch") {
         BackendFailure::Unavailable
     } else {
@@ -700,13 +786,29 @@ mod tests {
             + &entry("a-10", "End-Date: 2");
         for (id, expected) in [
             ("a-1", Ending::Ended),
-            ("a-2", Ending::Missing),
-            ("a-3", Ending::Missing),
+            ("a-2", Ending::Started),
+            ("a-3", Ending::Started),
             ("a-4", Ending::Missing),
             ("a-10", Ending::Ended),
         ] {
             assert_eq!(ending(&log, id), expected, "{id}");
         }
+    }
+
+    #[test]
+    fn a_full_disk_is_named_with_the_package() {
+        let done = Finished {
+            code: 100,
+            stdout: "Setting up a ...\ncp: error writing 'b': No space left on device\n".to_owned(),
+            stderr: "dpkg: error processing archive /var/cache/a.deb (--unpack):\n cannot copy \
+                extracted data for './b': failed to write (No space left on device)\nE: Sub-process\n"
+                .to_owned(),
+        };
+        let found = messages(&done);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found[0].starts_with("dpkg: error processing archive /var/cache/a.deb"));
+        assert!(found[0].ends_with("(No space left on device)"));
+        assert_eq!(refusal(&done, &mut |_| {}), BackendFailure::NoSpace);
     }
 
     #[test]

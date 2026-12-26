@@ -3,9 +3,10 @@ use std::{collections::BTreeMap, fmt, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Access, BackendId, Digest, Domain, EnvironmentId, EnvironmentName, Generation,
-    InstalledPackage, ObservedRoot, Owner, RequestId, Retry, RuntimeProblem, RuntimeReport, Scope,
-    Share, SourceId, Status, TargetIdentity, Timestamp,
+    Access, BackendId, ChangeRequest, Checkpoint, CheckpointId, Difference, Digest, Domain,
+    EnvironmentId, EnvironmentName, Generation, InstalledPackage, ObservedRoot, Owner, RequestId,
+    Retry, RuntimeProblem, RuntimeReport, Scope, Share, SourceId, Status, TargetIdentity,
+    Timestamp,
 };
 
 /// The digest of an image index or manifest, as registries write it: `sha256:` and 64 digits.
@@ -158,7 +159,7 @@ impl EnvironmentState {
                 | (Ready, Running | Updating | Superseded | Archived | Removing)
                 | (Running, Ready)
                 | (Updating, Ready | NeedsRepair)
-                | (NeedsRepair, Ready | Superseded | Removing)
+                | (NeedsRepair, Ready | Updating | Superseded | Removing)
                 | (Superseded | Archived, Removing)
                 | (Removing, Removed)
         )
@@ -166,6 +167,11 @@ impl EnvironmentState {
 
     pub fn is_usable(self) -> bool {
         matches!(self, Self::Ready | Self::Running)
+    }
+
+    /// Whether the runtime still holds something for a root in this state.
+    pub fn has_root(self) -> bool {
+        !matches!(self, Self::Failed | Self::Removed)
     }
 }
 
@@ -198,7 +204,11 @@ pub struct RootGeneration {
     pub distribution: SourceId,
     pub release: String,
     pub arch: String,
+    /// The approved image that the root, or the checkpoint that it was made from, goes back to.
     pub image: BaseImage,
+    /// `None` when the root was made from the approved image itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_from: Option<CheckpointId>,
     /// The repositories that the root may use.
     pub repositories: Vec<Repository>,
     pub backend: BackendId,
@@ -230,6 +240,9 @@ pub struct Environment {
     pub data_volumes: Vec<String>,
     /// Oldest first.
     pub generations: Vec<RootGeneration>,
+    /// Oldest first.
+    #[serde(default)]
+    pub checkpoints: Vec<Checkpoint>,
 }
 
 impl Environment {
@@ -237,6 +250,10 @@ impl Environment {
         self.generations
             .iter()
             .find(|root| root.generation == generation)
+    }
+
+    pub fn checkpoint(&self, id: &CheckpointId) -> Option<&Checkpoint> {
+        self.checkpoints.iter().find(|one| one.id == *id)
     }
 
     /// The current root, or the newest one while none has ever been ready.
@@ -304,6 +321,8 @@ pub enum StorageKind {
     BaseImage,
     /// The writable part of one generation.
     Root,
+    /// What a root was at one moment. It shares the base image with the roots.
+    Checkpoint,
     /// Persistent data of one environment.
     DataVolume,
 }
@@ -317,6 +336,9 @@ pub struct OwnedStorage {
     pub name: String,
     pub owner: Option<EnvironmentId>,
     pub used_by: Vec<EnvironmentId>,
+    /// Only for a checkpoint. The size of everything else changes, and only the runtime knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 /// What removing an environment takes away and what it leaves.
@@ -324,6 +346,8 @@ pub struct OwnedStorage {
 #[serde(rename_all = "camelCase")]
 pub struct Retirement {
     pub roots: Vec<String>,
+    /// The runtime's names of the checkpoints.
+    pub checkpoints: Vec<String>,
     /// Images that no other environment of this registry uses. The runtime keeps them.
     pub unused_images: Vec<ImageDigest>,
     /// Persistent data. It is never removed together with a root.
@@ -356,6 +380,28 @@ pub enum EnvironmentPayload {
         environment: Box<EnvironmentView>,
         retirement: Retirement,
     },
+    CheckpointTaken {
+        environment: Box<EnvironmentView>,
+        checkpoint: CheckpointId,
+        /// The directories of the root that are not in it.
+        excluded: Vec<String>,
+        transitions: Vec<Transition>,
+    },
+    /// A way back that nobody agreed to yet.
+    RollbackPreview {
+        environment: Box<EnvironmentView>,
+        checkpoint: CheckpointId,
+        /// What would be another one, with the packages of now as `before`. `None` when nobody can
+        /// read those.
+        packages: Option<Vec<Difference>>,
+        /// The operations whose effect would be lost, oldest first.
+        lost: Vec<LostOperation>,
+        /// The root that stays beside the new one, with every file that is newer than the
+        /// checkpoint.
+        kept_root: String,
+        /// Persistent data and shared directories. They stay as they are now.
+        kept_data: Vec<String>,
+    },
     Changed {
         environment: Box<EnvironmentView>,
         /// Empty when the request had been carried out before.
@@ -369,6 +415,17 @@ pub enum EnvironmentPayload {
         /// Every root that should exist.
         observed: Vec<ObservedRoot>,
     },
+}
+
+/// A recorded change of packages that a rollback takes back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LostOperation {
+    pub operation_id: String,
+    pub change: ChangeRequest,
+    /// `None` for an update.
+    pub package: Option<String>,
+    pub started_at: Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -413,6 +470,26 @@ pub enum EnvironmentError {
     },
     #[error("the root of {0} is missing in the container runtime; a rebuild makes a new one")]
     RootMissing(EnvironmentId),
+    #[error("no checkpoint of {environment} was taken: {reason}")]
+    CheckpointRefused {
+        environment: EnvironmentId,
+        reason: String,
+    },
+    #[error("the packages of {0} changed in the meantime")]
+    PackagesChanged(EnvironmentId),
+    #[error(
+        "there is no checkpoint `{0}` any more: it was removed, or a newer update took its place"
+    )]
+    CheckpointGone(CheckpointId),
+    #[error("the checkpoint `{0}` is not finished, so nobody can go back to it")]
+    CheckpointUnfinished(CheckpointId),
+    #[error("the container runtime no longer has what the checkpoint `{0}` stored")]
+    CheckpointMissing(CheckpointId),
+    #[error("the root of generation {} was made from the checkpoint `{id}` and needs it", .generation.0)]
+    CheckpointInUse {
+        id: CheckpointId,
+        generation: Generation,
+    },
     #[error("this needs a terminal for input and output")]
     TerminalRequired,
     #[error("there is no program `{0}` that can be started in the root")]
@@ -492,6 +569,19 @@ impl EnvironmentError {
                 ("environment-not-ready", Domain::Target, Rejected, None)
             }
             Self::RootMissing(_) => ("root-missing", Domain::Target, Rejected, None),
+            Self::CheckpointRefused { .. } => (
+                "checkpoint-refused",
+                Domain::Target,
+                Rejected,
+                Some(Retry::Safe),
+            ),
+            Self::PackagesChanged(_) => ("stale-plan", Domain::Target, Rejected, None),
+            Self::CheckpointGone(_) => ("checkpoint-gone", Domain::Target, Rejected, None),
+            Self::CheckpointUnfinished(_) => {
+                ("checkpoint-unfinished", Domain::Target, Rejected, None)
+            }
+            Self::CheckpointMissing(_) => ("checkpoint-missing", Domain::Target, Rejected, None),
+            Self::CheckpointInUse { .. } => ("checkpoint-in-use", Domain::Target, Rejected, None),
             Self::TerminalRequired => ("terminal-required", Domain::Request, Rejected, None),
             Self::CommandNotFound(_) => ("command-not-found", Domain::Request, Rejected, None),
             Self::DirectoryReplaced(_) => (

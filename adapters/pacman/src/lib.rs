@@ -8,20 +8,23 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, ErrorKind},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
-    EnvironmentRecord, Evidence, InstallReason, InstalledPackage, Lookup, Owner, PackageCandidate,
-    PackageChange, PackageDetail, PackageIndex, PackageName, PackageRequest, Plan, Proposal,
-    RawRecord, Relation, RepositoryName, SourceId, Target,
+    EnvironmentRecord, Evidence, Examination, InstallReason, InstalledPackage, Lookup, NativeLock,
+    Owner, PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageName,
+    PackageRequest, Plan, Proposal, RawRecord, Relation, RepositoryName, SourceId, Target,
 };
 
 mod change;
 mod command;
 mod dialogue;
+mod repair;
 mod sync;
 
 use command::{Programs, Progress, Record, malformed, read_failure, unknown};
@@ -90,11 +93,14 @@ impl PacmanBackend {
         let lock = database.join("db.lck");
         let packages = self.installed_packages(database, progress);
         if lock.exists() {
-            progress(&format!(
-                "pacman's lock file {} exists. Another program is changing the packages, or one \
-                 was interrupted.",
-                lock.display()
-            ));
+            progress(&match is_held(&lock) {
+                Some(false) => left_behind(&lock),
+                _ => format!(
+                    "pacman's lock file {} exists. Another program is changing the packages, or \
+                     one was interrupted.",
+                    lock.display()
+                ),
+            });
             return Err(BackendFailure::Busy);
         }
         packages
@@ -107,6 +113,10 @@ impl PacmanBackend {
         progress: Progress,
     ) -> Result<Vec<InstalledPackage>, BackendFailure> {
         let before = installed_state(database)?;
+        let damaged = damaged(database)?;
+        if !damaged.is_empty() {
+            return Err(BackendFailure::Damaged(damaged));
+        }
         let reply = self.programs.pacman(["-Qi"])?;
         if installed_state(database)? != before {
             progress("Another program changed the installed packages in the meantime.");
@@ -315,6 +325,65 @@ fn literal(name: &PackageName) -> String {
     name.as_str().replace('.', "[.]").replace('+', "[+]")
 }
 
+/// The records of installed packages that have nothing in them. pacman makes the directory of a
+/// package before its files and writes down what it is only after them, and synchronizes neither.
+/// It then lists such a package without an architecture, as if nothing had happened.
+fn damaged(database: &Path) -> Result<Vec<String>, BackendFailure> {
+    let read = || {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(database.join("local"))? {
+            let entry = entry?;
+            let has_contents = |file: &str| {
+                let file = fs::metadata(entry.path().join(file));
+                file.is_ok_and(|file| file.len() > 0)
+            };
+            if entry.file_type()?.is_dir() && !has_contents("desc") {
+                found.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        found.sort();
+        Ok(found)
+    };
+    read().map_err(|error: io::Error| read_failure(error.kind()))
+}
+
+/// Whether a running program has pacman's lock file open, as every program with libalpm does while
+/// it holds the lock. `None` when one of them could not be asked, which needs root.
+fn is_held(lock: &Path) -> Option<bool> {
+    let lock = fs::metadata(lock).ok()?;
+    let mut all_asked = true;
+    for process in fs::read_dir("/proc").ok()?.flatten() {
+        let name = process.file_name();
+        if !name.as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+            continue;
+        }
+        match fs::read_dir(process.path().join("fd")) {
+            Ok(files) => {
+                let mut files = files
+                    .flatten()
+                    .filter_map(|file| fs::metadata(file.path()).ok());
+                if files.any(|file| (file.dev(), file.ino()) == (lock.dev(), lock.ino())) {
+                    return Some(true);
+                }
+            }
+            // It has ended in the meantime.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => all_asked = false,
+        }
+    }
+    all_asked.then_some(false)
+}
+
+/// What to do about a lock that nobody has. That is for people: another machine or container may
+/// share these packages.
+fn left_behind(lock: &Path) -> String {
+    format!(
+        "pacman's lock file {} was left behind: no running program has it. Scud never removes it. \
+         Make sure that nothing changes the packages, then remove it as an administrator",
+        lock.display()
+    )
+}
+
 /// The state of the installed database that every transaction changes.
 fn installed_state(database: &Path) -> Result<(SystemTime, usize), BackendFailure> {
     let local = database.join("local");
@@ -327,6 +396,31 @@ fn installed_state(database: &Path) -> Result<(SystemTime, usize), BackendFailur
         Ok((modified, entries))
     };
     read().map_err(|error: std::io::Error| read_failure(error.kind()))
+}
+
+/// The processes of a program that this user can see.
+fn processes(name: &str) -> io::Result<Vec<u32>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let Some(id) = entry.file_name().to_str().and_then(|id| id.parse().ok()) else {
+            continue;
+        };
+        // One that has ended in the meantime has no name any more.
+        let own = fs::read_to_string(entry.path().join("comm"));
+        if own.is_ok_and(|own| own.trim_end() == name) {
+            found.push(id);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+/// When the machine was started.
+fn started_at() -> Option<SystemTime> {
+    let text = fs::read_to_string("/proc/stat").ok()?;
+    let seconds = text.lines().find_map(|line| line.strip_prefix("btime "))?;
+    Some(UNIX_EPOCH + Duration::from_secs(seconds.trim().parse().ok()?))
 }
 
 impl Backend for PacmanBackend {
@@ -459,6 +553,7 @@ impl Backend for PacmanBackend {
             PackageChange::Install(candidate) => self.plan_install(candidate, progress),
             PackageChange::Remove(name) => self.plan_removal(name, progress),
             PackageChange::Update => self.plan_update(progress),
+            PackageChange::Repair(open) => self.plan_repair(open, progress),
         };
         match planned {
             // Something moved while pacman was planning. There is no plan yet that could be old.
@@ -478,6 +573,32 @@ impl Backend for PacmanBackend {
 
     fn ending(&self, _target: &Target, operation_id: &str) -> Result<Ending, BackendFailure> {
         self.logged_ending(operation_id)
+    }
+
+    fn examine(&self, _target: &Target) -> Result<Examination, BackendFailure> {
+        let mut quiet = |_: &str| {};
+        let mut places = Vec::new();
+        for directory in ["RootDir", "DBPath", "CacheDir"] {
+            let answer = self.programs.configuration(&[directory], &mut quiet)?;
+            // pacman keeps new packages in the first cache.
+            places.extend(answer.lines().next().map(PathBuf::from));
+        }
+        let path = self.database(&mut quiet)?.join("db.lck");
+        let locked_at = match fs::metadata(&path).and_then(|lock| lock.modified()) {
+            Ok(time) => time,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let lock = None;
+                return Ok(Examination { lock, places });
+            }
+            Err(error) => return Err(read_failure(error.kind())),
+        };
+        let lock = NativeLock {
+            path,
+            processes: processes("pacman").map_err(|error| read_failure(error.kind()))?,
+            predates_boot: started_at().is_some_and(|start| locked_at < start),
+        };
+        let lock = Some(lock);
+        Ok(Examination { lock, places })
     }
 
     fn apply(

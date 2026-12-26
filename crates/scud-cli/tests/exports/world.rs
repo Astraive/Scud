@@ -3,23 +3,27 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    fs, iter,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        RwLock,
+        Arc, RwLock,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
 };
 
 use scud_core::{
     Action, ActionCause, Artifact, AuthorizedPlan, Backend, BackendFailure, BackendId, Blocker,
-    BlockerCode, Capability, Completion, Digest, Effect, EntryPoints, EnvironmentRecord,
-    EnvironmentState, Evidence, Impact, Inputs, InstallReason, InstalledPackage, Leftovers, Lookup,
-    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
-    SignatureVerdict, Target, Userland, UserlandRepository,
+    BlockerCode, Capability, ChangeRequest, CheckpointId, Completion, Component, Digest, Effect,
+    Ending, EntryPoints, EnvironmentRecord, EnvironmentState, Evidence, Impact, Inputs,
+    InstallReason, InstalledPackage, Leftovers, Lookup, Owner, PackageCandidate, PackageChange,
+    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Recovery, SignatureVerdict,
+    Target, Timestamp, Userland, UserlandRepository,
 };
+use scud_runtime::{PackageManager, Roots};
 use scud_store::EnvironmentRegistry;
+
+use crate::{Packages, StandIn};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 type Progress<'p> = &'p mut dyn FnMut(&str);
@@ -27,8 +31,10 @@ type Progress<'p> = &'p mut dyn FnMut(&str);
 /// What goes wrong in a change that has begun.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Accident {
-    /// Scud is killed.
+    /// Scud is killed before a package changes.
     Killed,
+    /// The machine stops after the first package.
+    Halfway,
     /// The package manager ends with an error when the packages are there.
     Failed,
     /// Scud is killed while it brings its own records up to date afterwards.
@@ -51,32 +57,59 @@ pub struct World {
     pub directory: PathBuf,
     registry: EnvironmentRegistry,
     pub offers: RwLock<BTreeMap<&'static str, Offer>>,
-    /// The packages of each environment and generation.
-    installed: RwLock<BTreeMap<String, Vec<InstalledPackage>>>,
+    runtime: Arc<StandIn>,
+    records: PathBuf,
+    uid: u32,
+    /// The packages of each root beside dpkg.
+    installed: Packages,
     pub version: RwLock<String>,
     pub applied: AtomicUsize,
     /// The next change ends with an error and changes nothing.
     pub fails: AtomicBool,
     /// The next change begins and ends like this, and leaves its environment unfinished.
     pub accident: RwLock<Option<Accident>>,
+    /// The operations in this directory cannot be written any more after the next change.
+    pub full: RwLock<Option<PathBuf>>,
+    /// The step, `verify` or `apply`, that is refused before anything is changed.
+    pub refuses: RwLock<Option<&'static str>>,
     /// It does not say who needs whom.
     pub is_silent: AtomicBool,
     /// The digest of the keyring that every root trusts for its suite `noble`.
     pub keys: RwLock<Option<Digest>>,
 }
 
+fn registry(records: &Path, uid: u32) -> EnvironmentRegistry {
+    EnvironmentRegistry::new(records, Owner::User { uid }, "test")
+}
+
 impl World {
-    pub fn new(directory: PathBuf, registry: EnvironmentRegistry) -> Self {
+    /// What the package backends of real roots use.
+    fn roots(&self) -> Roots<'_> {
+        Roots::new(
+            &*self.runtime,
+            registry(&self.records, self.uid),
+            PackageManager::Apt,
+        )
+    }
+
+    /// `directory` holds the files of the roots, and `records` what Scud knows about them.
+    pub fn new(directory: PathBuf, records: PathBuf, uid: u32, runtime: Arc<StandIn>) -> Self {
+        let installed = runtime.held().packages.clone();
         Self {
             id: "apt".parse().unwrap(),
             directory,
-            registry,
+            registry: registry(&records, uid),
             offers: RwLock::default(),
-            installed: RwLock::default(),
+            installed,
+            runtime,
+            records,
+            uid,
             version: "1.0-1".to_owned().into(),
             applied: AtomicUsize::new(0),
             fails: AtomicBool::new(false),
             accident: RwLock::default(),
+            full: RwLock::default(),
+            refuses: RwLock::default(),
             is_silent: AtomicBool::new(false),
             keys: RwLock::default(),
         }
@@ -89,7 +122,8 @@ impl World {
     fn key(target: &Target) -> String {
         let identity = target.identity();
         let generation = identity.generation.map_or(0, |generation| generation.0);
-        format!("{}-g{generation}", identity.environment_id)
+        let id = identity.environment_id.as_str();
+        format!("scud-{}-g{generation}", id.trim_start_matches("env-"))
     }
 
     fn package(&self, name: &str, reason: InstallReason) -> InstalledPackage {
@@ -113,7 +147,7 @@ impl World {
     /// Changes the packages without Scud.
     pub fn outside(&self, key: &str, name: &str, install: bool) {
         let mut all = self.installed.write().unwrap();
-        let packages = all.entry(key.to_owned()).or_default();
+        let packages = all.entry(key.replace("env-", "scud-")).or_default();
         packages.retain(|package| package.name != name);
         if install {
             packages.push(self.package(name, InstallReason::Explicit));
@@ -138,7 +172,9 @@ impl Backend for World {
     }
 
     fn environments(&self) -> Result<Vec<EnvironmentRecord>> {
-        let views = self.registry.read().unwrap().views().into_iter();
+        let snapshot = self.registry.read();
+        let views = snapshot.map_err(|_| BackendFailure::Unavailable)?.views();
+        let views = views.into_iter();
         let usable = views.filter(|view| view.environment.current.is_some() && view.name.is_some());
         Ok(usable
             .map(|view| {
@@ -175,6 +211,8 @@ impl Backend for World {
             Capability::Apply,
             Capability::EntryPoints,
             Capability::Refresh,
+            Capability::Recovery,
+            Capability::Reconcile,
         ]);
         if !self.is_silent.load(Relaxed) {
             all.insert(Capability::Dependents);
@@ -184,7 +222,10 @@ impl Backend for World {
 
     fn inventory(&self, target: &Target, _: Progress) -> Result<Vec<InstalledPackage>> {
         let all = self.installed.read().unwrap();
-        let base = vec![self.package("dpkg", InstallReason::Explicit)];
+        let base = vec![InstalledPackage {
+            version_raw: "1.22.6ubuntu6.5".to_owned(),
+            ..self.package("dpkg", InstallReason::Explicit)
+        }];
         let own = all.get(&Self::key(target)).cloned().unwrap_or_default();
         Ok(base.into_iter().chain(own).collect())
     }
@@ -305,6 +346,7 @@ impl Backend for World {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: Vec::new(),
         };
         let mut add = |name: &str, cause: ActionCause| {
             let before = has(name).map(|package| package.version_raw.clone());
@@ -343,6 +385,24 @@ impl Backend for World {
                     add(&package.name, ActionCause::Update);
                 }
             }
+            PackageChange::Repair(open) => {
+                let planned = open.iter().flat_map(|one| &one.plan.proposal.actions);
+                proposal.actions = planned
+                    .map(|action| Action {
+                        effect: match has(&action.name) {
+                            Some(package) if package.version_raw == version => Effect::Reinstall,
+                            Some(_) => Effect::Upgrade,
+                            None => Effect::Install,
+                        },
+                        cause: ActionCause::Repair,
+                        before_version_raw: has(&action.name).map(|one| one.version_raw.clone()),
+                        ..action.clone()
+                    })
+                    .map(|action| (action.name.clone(), action))
+                    .collect::<BTreeMap<_, _>>()
+                    .into_values()
+                    .collect();
+            }
             PackageChange::Remove(name) => {
                 let found = has(name.as_str()).ok_or(BackendFailure::Unsupported)?;
                 let graph = self.dependents(target, &mut |_| {})?;
@@ -372,7 +432,42 @@ impl Backend for World {
         Ok(proposal)
     }
 
+    fn ending(&self, _: &Target, _: &str) -> Result<Ending> {
+        Ok(Ending::Started)
+    }
+
+    fn settle(&self, progress: Progress) -> Result<()> {
+        let installed = |root: &scud_runtime::Root, _: Progress| {
+            let all = self.installed.read().unwrap();
+            Ok(all.get(&root.record.root).cloned().unwrap_or_default())
+        };
+        self.roots().settle(progress, installed, |_, _| Ok(true))
+    }
+
+    fn recovery(&self, target: &Target, progress: Progress) -> Result<Recovery> {
+        self.roots().recovery(target.identity(), progress)
+    }
+
+    fn checkpoint(
+        &self,
+        target: &Target,
+        plan: &Plan,
+        taken_at: Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery> {
+        let roots = self.roots();
+        roots.checkpoint(target.identity(), plan, taken_at, progress)
+    }
+
+    fn settle_checkpoint(&self, target: &Target, id: &CheckpointId, used: bool) -> Result<()> {
+        let roots = self.roots();
+        roots.settle_checkpoint(target.identity(), id, used)
+    }
+
     fn verify(&self, _: &Target, plan: &Plan, _: Progress) -> Result<Vec<Evidence>> {
+        if *self.refuses.read().unwrap() == Some("verify") {
+            return Err(BackendFailure::VerificationFailed);
+        }
         let actions = plan.proposal.actions.iter();
         Ok(actions
             .filter_map(|action| action.artifact.as_ref())
@@ -388,9 +483,12 @@ impl Backend for World {
         &self,
         target: &Target,
         plan: &AuthorizedPlan,
-        _: &str,
+        operation: &str,
         _: Progress,
     ) -> Result<Completion> {
+        if *self.refuses.read().unwrap() == Some("apply") {
+            return Err(BackendFailure::Stale(vec![Component::Proposal]));
+        }
         self.applied.fetch_add(1, Relaxed);
         if self.fails.swap(false, Relaxed) {
             return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));
@@ -399,20 +497,21 @@ impl Backend for World {
             Some(Accident::KilledLater) => None,
             now => now,
         };
-        if accident.is_some() {
+        let is_repair = plan.plan().change == ChangeRequest::Repair;
+        if accident.is_some() || is_repair {
             *self.accident.write().unwrap() = None;
             let snapshot = self.registry.read().unwrap();
             let id = &target.identity().environment_id;
             let mut views = snapshot.views().into_iter();
             let view = views.find(|view| view.environment.environment_id == *id);
             let lock = self.registry.claim(&view.unwrap().identity()).unwrap();
-            let states = [EnvironmentState::Updating, EnvironmentState::NeedsRepair];
-            for state in &states[..if accident == Some(Accident::Failed) {
-                2
-            } else {
-                1
-            }] {
-                self.registry.advance(&lock, *state).unwrap();
+            let end = match accident {
+                Some(Accident::Killed | Accident::Halfway) => None,
+                Some(_) => Some(EnvironmentState::NeedsRepair),
+                None => Some(EnvironmentState::Ready),
+            };
+            for state in iter::once(EnvironmentState::Updating).chain(end) {
+                self.registry.advance(&lock, state).unwrap();
             }
         }
         if accident == Some(Accident::Killed) {
@@ -428,6 +527,11 @@ impl Backend for World {
                 drop(all);
                 self.write(target, &action.name);
             }
+            assert!(accident != Some(Accident::Halfway), "the power failed");
+        }
+        if let Some(records) = self.full.write().unwrap().take() {
+            // Nobody can make this file any more.
+            fs::create_dir(records.join(format!("{operation}.json.new"))).unwrap();
         }
         if accident == Some(Accident::Failed) {
             return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));

@@ -1,15 +1,16 @@
 //! Text for people. Programs read the JSON envelope instead.
 
-use std::fmt::Display;
+use std::{collections::BTreeMap, fmt::Display};
 
 use scud_core::{
     Action, ActionCause, CatalogDetail, ChangeCause, Decision, Diagnostic, EffectiveSettings,
-    Envelope, Freshness, InstalledPackage, Inventory, Owner, PackageCandidate, PackageIndex,
-    Payload, Placement, Plan, Proposal, Receipt, Removal, Requester, Routing, Scope, Setting,
-    Severity, SourceReport, SourceReview, SourceSwitch, Status, Trust,
+    Envelope, Freshness, InstalledPackage, Inventory, NoRecovery, Owner, PackageCandidate,
+    PackageIndex, Payload, Placement, Plan, Proposal, Receipt, Recovery, Removal, Requester,
+    RootResults, Routing, Scope, Setting, Severity, SourceReport, SourceReview, SourceSwitch,
+    Status, Trust,
 };
 
-use crate::{exports, intents, placement};
+use crate::{doctor, exports, inspect, intents, placement};
 
 /// Replaces control characters and the invisible ones that change the direction of text, so text
 /// from a backend can neither drive the terminal nor reorder a line.
@@ -35,10 +36,15 @@ pub fn diagnostic(diagnostic: &Diagnostic) -> String {
 
 /// Only descriptions are cut to `width`. An identity is always written in full.
 pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
+    let lines = lines(envelope, width);
+    lines.iter().map(|line| plain(line) + "\n").collect()
+}
+
+fn lines(envelope: &Envelope, width: Option<usize>) -> Vec<String> {
     let place = envelope.target.as_ref().map_or_else(String::new, |target| {
         format!(" in {}", target.environment_id)
     });
-    let lines = match &envelope.payload {
+    match &envelope.payload {
         Some(Payload::Search {
             candidates,
             total,
@@ -166,20 +172,32 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
             routing,
             requester,
             removal,
+            recovery,
+            repairs,
         }) => {
             let mut lines = plan_lines(plan);
+            lines.extend(
+                repairs
+                    .iter()
+                    .map(|id| format!("  finishes operation {id}")),
+            );
             lines.extend(
                 removal
                     .iter()
                     .flat_map(|removal| intents::removal_lines(removal)),
             );
+            lines.extend(recovery.iter().flat_map(|one| recovery_lines(one, None)));
             lines.extend(routing.iter().flat_map(|routing| routing_lines(routing)));
             lines.push("Preview only. Nothing was changed.".to_owned());
             if plan.is_applicable() {
                 let package = plan.package.as_ref();
                 let package = package.map_or_else(String::new, |name| format!(" '{name}'"));
+                let without = match is_declined(recovery.as_ref()) {
+                    true => " --no-checkpoint",
+                    false => "",
+                };
                 lines.push(format!(
-                    "To apply exactly this plan: scud {}{package}{}{} --plan {}",
+                    "To apply exactly this plan: scud {}{package}{}{}{without} --plan {}",
                     plan.change,
                     requester_option(requester.as_ref()),
                     environment_option(plan),
@@ -199,9 +217,66 @@ pub fn render(envelope: &Envelope, width: Option<usize>) -> String {
         Some(Payload::History { operations }) => {
             operations.iter().flat_map(receipt_lines).collect()
         }
+        Some(Payload::Roots(results)) => roots_lines(results, width),
+        Some(Payload::Diagnosis(diagnosis)) => doctor::lines(diagnosis),
+        Some(Payload::Inspection(inspection)) => inspect::lines(inspection),
         None => Vec::new(),
-    };
-    lines.iter().map(|line| plain(line) + "\n").collect()
+    }
+}
+
+/// Every root with its own result, and how many there are of each kind.
+fn roots_lines(results: &RootResults, width: Option<usize>) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut ends = BTreeMap::<&str, usize>::new();
+    let mut next = Vec::new();
+    let mut without = "";
+    for root in &results.roots {
+        let end = match (&root.payload, root.status) {
+            (Some(Payload::Plan { .. }), Status::Success) => "only planned",
+            (_, Status::Success) => "updated",
+            (Some(Payload::Receipt { receipt, .. }), Status::Unchanged)
+                if receipt.approval.is_some() =>
+            {
+                "updated before"
+            }
+            (_, Status::Unchanged) => "nothing to do",
+            _ => "not as asked",
+        };
+        *ends.entry(end).or_default() += 1;
+        let name = root.target.as_ref().map(|target| &target.name);
+        all.push(format!(
+            "== {}: {end}",
+            name.map_or("Unknown", String::as_str)
+        ));
+        all.extend(lines(root, width));
+        all.extend(root.diagnostics.iter().map(diagnostic));
+        if let Some(Payload::Plan { plan, recovery, .. }) = &root.payload
+            && plan.is_applicable()
+            && (!plan.proposal.requires_root || results.owner_uid == 0)
+        {
+            next.push(format!(" --plan {}", plan.id));
+            if is_declined(recovery.as_ref()) {
+                without = " --no-checkpoint";
+            }
+        }
+    }
+    let ends: Vec<_> = ends
+        .iter()
+        .map(|(end, count)| format!("{count} {end}"))
+        .collect();
+    all.push(format!("Roots: {}.", ends.join(", ")));
+    all.push(format!(
+        "They are the environments of user {} and the host. Environments of other users are not \
+         among them.",
+        results.owner_uid
+    ));
+    if !next.is_empty() {
+        all.push(format!(
+            "To apply exactly these plans: scud update --all{without}{}",
+            next.concat()
+        ));
+    }
+    all
 }
 
 /// `arch:extra/jq 1.8.1-1 x86_64`. The first word is also what `scud info` takes.
@@ -483,13 +558,64 @@ fn environment_option(plan: &Plan) -> String {
 }
 
 /// The whole plan and the question whether to apply it.
-pub fn question(plan: &Plan, removal: Option<&Removal>) -> String {
+pub fn question(
+    plan: &Plan,
+    repairs: &[String],
+    removal: Option<&Removal>,
+    recovery: &Recovery,
+) -> String {
     let lines: String = plan_lines(plan)
         .into_iter()
+        .chain(repair_lines(repairs))
         .chain(removal.into_iter().flat_map(intents::removal_lines))
+        .chain(recovery_lines(recovery, None))
         .map(|line| plain(&line) + "\n")
         .collect();
     lines + "Apply this plan? [y/N] "
+}
+
+fn repair_lines(repairs: &[String]) -> impl Iterator<Item = String> {
+    repairs
+        .iter()
+        .map(|id| format!("  finishes operation {id}"))
+}
+
+/// Whether a later command has to say again that it wants no checkpoint.
+fn is_declined(recovery: Option<&Recovery>) -> bool {
+    let reason = NoRecovery::Declined;
+    recovery == Some(&Recovery::None { reason })
+}
+
+/// The way back, before a change or after the operation with this ID.
+fn recovery_lines(recovery: &Recovery, operation: Option<&str>) -> Vec<String> {
+    let (id, excluded, bytes, problems) = match recovery {
+        Recovery::None { reason } => return vec![format!("  no way back: {reason}")],
+        Recovery::Checkpoint {
+            id,
+            excluded,
+            bytes,
+            problems,
+        } => (id, excluded.join(", "), mib(*bytes), problems),
+    };
+    let mut lines = match (id, operation) {
+        (Some(id), Some(operation)) => vec![
+            format!("  checkpoint {id}, without {excluded}"),
+            format!("  to go back to it: scud rollback {operation}"),
+        ],
+        _ => vec![format!(
+            "  way back: first a checkpoint of {bytes} MiB, which ends the root for a moment and \
+             leaves out {excluded}"
+        )],
+    };
+    lines.extend(problems.iter().map(|problem| {
+        format!("  the checkpoint is not possible right now, and nothing is updated without it: {problem}")
+    }));
+    lines
+}
+
+/// Rounded up, so that something is never nothing.
+pub fn mib(bytes: u64) -> u64 {
+    bytes.div_ceil(1 << 20)
 }
 
 /// Without it, a copied command would ask for somebody else.
@@ -510,6 +636,7 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
         requires_root,
         synchronizes,
         remarks,
+        indexes,
         ..
     } = &plan.proposal;
     let mut lines = vec![format!(
@@ -531,7 +658,10 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
             names.join(", ")
         ));
     } else if actions.is_empty() {
-        lines.push("  no complete set of changes".to_owned());
+        lines.push(match plan.is_applicable() {
+            true => "  no package changes".to_owned(),
+            false => "  no complete set of changes".to_owned(),
+        });
     }
     lines.extend(trust.iter().map(|source| {
         format!(
@@ -599,6 +729,9 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
             lines.push(format!("{label}: {names}"));
         }
     }
+    if !indexes.is_empty() {
+        lines.push(format!("Package lists: {}", list_ages(indexes)));
+    }
     lines.extend(
         remarks
             .iter()
@@ -626,11 +759,9 @@ fn change(plan: &Plan) -> String {
 }
 
 fn action_line(action: &Action) -> String {
-    let versions: Vec<_> = [&action.before_version_raw, &action.after_version_raw]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
+    let versions = [&action.before_version_raw, &action.after_version_raw];
+    let mut versions: Vec<_> = versions.into_iter().flatten().map(String::as_str).collect();
+    versions.dedup();
     let origin = action.artifact.as_ref().map_or_else(String::new, |found| {
         format!("{}:{}/", found.source_id, found.repository)
     });
@@ -638,6 +769,7 @@ fn action_line(action: &Action) -> String {
         ActionCause::Requested => "requested".to_owned(),
         ActionCause::Dependency => "dependency".to_owned(),
         ActionCause::Update => "update".to_owned(),
+        ActionCause::Repair => "repair".to_owned(),
         ActionCause::ReplacedBy { name } => format!("replaced by {name}"),
     };
     format!(
@@ -685,6 +817,15 @@ fn receipt_lines(receipt: &Receipt) -> Vec<String> {
         let files = completion.new_configuration.iter();
         lines.extend(files.map(|file| format!("  compare and merge: {file}")));
     }
+    let repairs = receipt.repairs.iter();
+    lines.extend(repairs.map(|id| format!("  a repair of operation {id}")));
+    let operation = receipt.operation_id.as_deref();
+    lines.extend(
+        receipt
+            .recovery
+            .iter()
+            .flat_map(|recovery| recovery_lines(recovery, operation)),
+    );
     lines.push(match &receipt.operation_id {
         Some(id) => format!("  operation {id}, started at {}", receipt.started_at),
         None => "  not recorded".to_owned(),

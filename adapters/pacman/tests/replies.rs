@@ -10,8 +10,9 @@ use std::{
 use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
     ActionCause, Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause,
-    ChangeRequest, Completion, Component, EffectiveSettings, Ending, Error, Evidence,
-    InstallReason, InstalledPackage, LayerSettings, Plan, Retry, Router, SignatureVerdict,
+    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, Error, Evidence,
+    InstallReason, InstalledPackage, LayerSettings, Operation, Outcome, OutcomeState, Plan,
+    Receipt, Retry, Router, SignatureVerdict, Timestamp,
 };
 use tempfile::TempDir;
 
@@ -43,6 +44,7 @@ impl Replies {
             fs::create_dir_all(directory.path().join(path)).unwrap();
         }
         let replies = Self { directory };
+        replies.set("local/jq-1.8.1-1/desc", "%NAME%");
         for file in ["sync/core.db", "sync/extra.db", "local/ALPM_DB_VERSION"] {
             replies.set(file, "");
         }
@@ -186,9 +188,10 @@ fn an_interrupted_or_partial_inventory_is_an_error() {
 
     // It ended normally but did not report every package of the database.
     fs::create_dir(path("local/other-1-1")).unwrap();
+    replies.set("local/other-1-1/desc", "%NAME%");
     let error = replies.installed().unwrap_err();
     assert_eq!(state(&error), "incomplete-installed-database");
-    fs::remove_dir(path("local/other-1-1")).unwrap();
+    fs::remove_dir_all(path("local/other-1-1")).unwrap();
     assert_eq!(replies.installed().unwrap().len(), 1);
 
     // Another program added a package while pacman was reading.
@@ -544,8 +547,9 @@ fn after_the_yes_no_failure_claims_that_nothing_changed() {
         "error: failed to init transaction (unable to lock database)\n\
          error: failed to commit transaction (failed to retrieve some files)\n",
     );
-    let error = replies.apply(plan.clone()).unwrap_err();
-    assert_eq!(state(&error), "pacman-error");
+    let failed = replies.complete(plan.clone()).unwrap();
+    assert!(!failed.succeeded);
+    assert_eq!(failed.messages.len(), 2, "pacman's own reasons are kept");
     // It was asked once and not a second time under the same approval.
     assert_eq!(replies.answers(), "none\ny\n");
 
@@ -602,10 +606,14 @@ fn the_end_of_an_operation_is_found_in_the_log() {
          [time] [ALPM] transaction completed\n\
          [time] [ALPM] running '90-mkinitcpio-install.hook'...\n\
          [time] [ALPM-SCRIPTLET] ==> Building image\n\
-         [time] [ALPM] running 'zz last.hook'...\n",
+         [time] [ALPM] running 'zz last.hook'...\n\
+         [time] [PACMAN] Running 'pacman --config /tmp/scud-A-3-z/pacman.conf -S -- core/jq'\n\
+         [time] [ALPM] running '60-mkinitcpio-remove.hook'...\n",
     );
+    // The hooks before a transaction can take away a kernel image.
+    assert_eq!(ending("A-3"), Ending::Prepared);
     // The completion belongs to the next one.
-    assert_eq!(ending("A-1"), Ending::Missing);
+    assert_eq!(ending("A-1"), Ending::Started);
     // pacman logs that a hook starts, and nothing when it has ended.
     let hooks = ["90-mkinitcpio-install.hook", "zz last.hook"].map(str::to_owned);
     assert_eq!(
@@ -620,30 +628,157 @@ fn the_end_of_an_operation_is_found_in_the_log() {
 
 #[test]
 fn a_transaction_that_ended_badly_has_no_success() {
-    for (name, contents, expected) in [
-        ("-S.code", "1", "unknown-backend-state"),
+    let replies = installation();
+    let plan = replies.plan(ChangeRequest::Install).unwrap();
+    replies.set("-S.code", "1");
+    assert!(!replies.complete(plan.clone()).unwrap().succeeded);
+
+    fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
+    replies.set(
+        "-S.err",
+        "error: failed to init transaction (unable to lock database)\n",
+    );
+    let error = replies.apply(plan).unwrap_err();
+    assert_eq!(error.cause.code(), "backend-busy");
+}
+
+#[test]
+fn a_package_without_a_record_is_named() {
+    let replies = Replies::new();
+    for file in ["", "%NAME%"] {
+        replies.set("local/jq-1.8.1-1/desc", file);
+        let answer = replies.installed();
+        assert_eq!(answer.is_ok(), !file.is_empty());
+        if let Err(error) = answer {
+            assert_eq!(error.cause.code(), "package-database-damaged");
+            assert!(error.to_string().contains("jq-1.8.1-1"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_file_that_does_not_come_and_a_full_disk_are_named() {
+    for (printed, expected) in [
         (
-            "-S.err",
-            "error: failed to init transaction (unable to lock database)\n",
-            "backend-busy",
+            "error: failed retrieving file 'one.pkg' from mirror : Could not connect to server\n\
+             error: failed to commit transaction (failed to retrieve some files)\n",
+            "backend-unavailable",
+        ),
+        (
+            "error: Partition / too full: 10 blocks needed, 1 blocks free\n\
+             error: failed to commit transaction (not enough free disk space)\n",
+            "no-space-left",
         ),
     ] {
         let replies = installation();
         let plan = replies.plan(ChangeRequest::Install).unwrap();
-        replies.set(name, contents);
-        if name == "-S.err" {
-            fs::remove_file(replies.directory.path().join("-S.ask")).unwrap();
-            replies.set("-S.code", "1");
-        }
-        let error = replies.apply(plan).unwrap_err();
+        replies.set("-Sw.err", printed);
+        replies.set("-Sw.code", "1");
+        let error = replies
+            .ask(|router| router.verify(&plan, &mut |_| {}))
+            .unwrap_err();
         assert_eq!(error.cause.code(), expected);
+        assert_eq!(
+            error.to_string().contains("one.pkg"),
+            expected == "backend-unavailable"
+        );
     }
+}
+
+/// The receipt of an update of `glibc` and `jq` that did not come to its end.
+fn half_an_update(plan: &Plan) -> Receipt {
+    let now: Timestamp = SystemTime::UNIX_EPOCH.into();
+    Receipt {
+        operation_id: Some("A-1".to_owned()),
+        requester: None,
+        asked: None,
+        plan: plan.clone(),
+        approval: None,
+        evidence: Vec::new(),
+        recovery: None,
+        repairs: Vec::new(),
+        started_at: now.clone(),
+        completion: None,
+        outcome: Some(Outcome {
+            state: OutcomeState::NeedsRepair,
+            observed_at: now,
+            changes: Vec::new(),
+            problems: Vec::new(),
+        }),
+        events: Vec::new(),
+    }
+}
+
+#[test]
+fn a_repair_installs_what_was_changed_again_and_updates_the_rest() {
+    let replies = update();
+    let open = vec![half_an_update(
+        &replies.plan(ChangeRequest::Update).unwrap(),
+    )];
+    let repair =
+        |open: Vec<Receipt>| replies.ask(|router| router.prepare_repair(open.clone(), &mut |_| {}));
+    assert!(repair(Vec::new()).unwrap().proposal.nothing_to_do);
+
+    replies.set("-Slq.out", "glibc\nzlib\nnew\n");
+    replies.set(
+        "-Su.err",
+        "warning: glibc-2.42-1 is up to date -- reinstalling\nwarning: held: ignoring package upgrade\n",
+    );
+    replies.set("-Su.out", "Packages (2) glibc-2.42-1  zlib-1-1\n\n");
+    replies.set("-Su.ask", PROCEED);
+    let digest = "a".repeat(64);
+    let file = |name: &str, version: &str| {
+        format!("core\t{name}\t{version}\tx86_64\t{name}.pkg\t{digest}\t0\n")
+    };
+    replies.set(
+        "-Sup.out",
+        &(file("glibc", "2.42-1") + &file("zlib", "1-1")),
+    );
+    let plan = repair(open.clone()).unwrap();
+    let actions: Vec<_> = plan
+        .proposal
+        .actions
+        .iter()
+        .map(|one| (one.name.as_str(), one.effect, &one.cause))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            ("glibc", Effect::Reinstall, &ActionCause::Repair),
+            ("zlib", Effect::Install, &ActionCause::Dependency),
+        ]
+    );
+    // `old` is installed and was a part of it, and no repository has it.
+    assert_eq!(
+        plan.proposal.remarks,
+        [
+            "not installed again, because no repository has them: old",
+            "warning: held: ignoring package upgrade"
+        ]
+    );
+    let queries = replies.read("queries");
+    let asked = queries
+        .lines()
+        .rfind(|line| line.contains(" -Su "))
+        .unwrap();
+    assert!(asked.ends_with(" -Su -- glibc"), "{asked}");
+
+    // pacman gets the same request, and says at the end which files are missing.
+    replies.copy("-Su.out", "-Su.then");
+    replies.set("-Qkq.out", "glibc /usr/lib/libc.so.6\n");
+    let done = replies.complete(plan).unwrap();
+    assert!(done.succeeded);
+    assert_eq!(
+        done.failed_steps,
+        ["this file is missing: glibc /usr/lib/libc.so.6"]
+    );
 }
 
 /// Replies for an update of `glibc` that brings a new dependency and replaces `old`.
 fn update() -> Replies {
     let replies = installation();
     fs::create_dir_all(replies.directory.path().join("local/old-1-1")).unwrap();
+    replies.set("local/old-1-1/desc", "%NAME%");
     fs::create_dir_all(replies.directory.path().join("mirror")).unwrap();
     replies.set(
         "-Qi.out",
@@ -858,4 +993,39 @@ fn a_system_without_pacman_has_no_environment() {
     })
     .unwrap_err();
     assert_eq!(error.cause.code(), "target-not-configured");
+}
+
+#[test]
+fn looking_from_outside_finds_the_lock_and_the_places() {
+    let replies = Replies::new();
+    let look = || {
+        let examined = replies.ask(|router| {
+            let target = router.target(Operation::Doctor)?;
+            router.examine(&target, Operation::Doctor)
+        });
+        examined.unwrap()
+    };
+    let nothing = look();
+    assert_eq!(nothing.lock, None);
+    let database = nothing.places[1].clone();
+    assert_eq!(
+        nothing.places,
+        [Path::new("/"), &database, &database.join("cache/")]
+    );
+    fs::write(database.join("db.lck"), "").unwrap();
+    let lock = look().lock.unwrap();
+    assert_eq!(lock.path, database.join("db.lck"));
+    assert!(!lock.predates_boot);
+    // A lock from before the last start belongs to nobody any more, and it is still only named.
+    let old = fs::File::options().write(true).open(&lock.path).unwrap();
+    old.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    assert!(look().lock.unwrap().predates_boot);
+    assert!(lock.path.exists());
+    // Without its database, pacman says nothing.
+    fs::remove_file(database.join("local/ALPM_DB_VERSION")).unwrap();
+    let refused = replies.ask(|router| {
+        let target = router.target(Operation::Doctor)?;
+        router.examine(&target, Operation::Doctor)
+    });
+    assert_eq!(state(&refused.unwrap_err()), "backend-unavailable");
 }

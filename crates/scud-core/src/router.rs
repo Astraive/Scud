@@ -5,10 +5,11 @@ use std::{
 
 use crate::{
     Action, AuthorizedPlan, Backend, BackendFailure, Blocker, BlockerCode, Capability, Cause,
-    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, EntryPoints,
-    EnvironmentId, EnvironmentRecord, Error, Evidence, HostComponent, InstalledPackage, Layer,
-    Lookup, Operation, PackageCandidate, PackageChange, PackageDetail, PackageIndex,
-    PackageRequest, PackageSelector, Plan, Policy, SourceId, StateCode, Target, TargetIdentity,
+    ChangeRequest, CheckpointId, Completion, Component, Effect, EffectiveSettings, Ending,
+    EntryPoints, EnvironmentId, EnvironmentRecord, Error, Evidence, Examination, HostComponent,
+    InstalledPackage, Layer, Lookup, NoRecovery, Operation, PackageCandidate, PackageChange,
+    PackageDetail, PackageIndex, PackageRequest, PackageSelector, Plan, Policy, Receipt, Recovery,
+    SourceId, StateCode, Target, TargetIdentity, Timestamp,
 };
 
 /// Chooses the one target of a request and dispatches to the backend that owns it.
@@ -307,6 +308,11 @@ impl<'a> Router<'a> {
             (ChangeRequest::Update, Some(_)) => {
                 return Err(arguments("an update is always about every package"));
             }
+            (ChangeRequest::Repair, _) => {
+                return Err(arguments(
+                    "a repair is about operations and not about a package",
+                ));
+            }
             (_, None) => return Err(arguments("name a package")),
             (ChangeRequest::Remove, Some(selector)) => {
                 let (bound, request) = self.route(selector).map_err(refused)?;
@@ -345,15 +351,44 @@ impl<'a> Router<'a> {
                 (bound, request.sources, package)
             }
         };
+        let package_name = selector.map(PackageSelector::to_string);
+        Self::propose(&bound, change, package_name, sources, &package, progress)
+    }
+
+    /// Asks the native package manager how to finish these operations, which are all of the one
+    /// environment that the settings choose.
+    pub fn prepare_repair(&self, open: Vec<Receipt>, progress: Progress) -> Result<Plan, Error> {
+        let change = ChangeRequest::Repair;
+        let chosen = self.whole_environment();
+        let (bound, sources) = chosen.map_err(|cause| Error::new(cause, Some(change.into())))?;
+        let package = PackageChange::Repair(open);
+        Self::propose(&bound, change, None, sources, &package, progress)
+    }
+
+    fn propose(
+        bound: &Bound,
+        change: ChangeRequest,
+        package_name: Option<String>,
+        sources: BTreeSet<SourceId>,
+        package: &PackageChange,
+        progress: Progress,
+    ) -> Result<Plan, Error> {
+        let operation = change.into();
         let Answer { target, value } =
             bound.dispatch(operation, Capability::Prepare, |target| {
-                let mut proposal = bound.backend.prepare(target, &package, progress)?;
+                let mut proposal = bound.backend.prepare(target, package, progress)?;
                 if bound.is_guest() {
                     proposal.blockers.extend(host_only(&proposal.actions));
+                    if change == ChangeRequest::Repair && !proposal.blockers.is_empty() {
+                        proposal.remarks.push(OTHER_WAYS.to_owned());
+                    }
                 }
                 // No effect at all has to be something that the backend states.
                 let explained = if proposal.actions.is_empty() {
-                    proposal.nothing_to_do || proposal.synchronizes || !proposal.blockers.is_empty()
+                    // A repair can be about the package manager's own record.
+                    let is_said = change == ChangeRequest::Repair && !proposal.remarks.is_empty();
+                    let is_blocked = !proposal.blockers.is_empty();
+                    proposal.nothing_to_do || proposal.synchronizes || is_blocked || is_said
                 } else {
                     !proposal.nothing_to_do
                 };
@@ -366,7 +401,7 @@ impl<'a> Router<'a> {
             })?;
         Ok(Plan::new(
             change,
-            selector.map(PackageSelector::to_string),
+            package_name,
             target,
             Policy::new(sources),
             value,
@@ -403,6 +438,21 @@ impl<'a> Router<'a> {
             .map(|answer| answer.value)
     }
 
+    /// What can be seen of an environment without starting it.
+    pub fn examine(
+        &self,
+        target: &TargetIdentity,
+        operation: Operation,
+    ) -> Result<Examination, Error> {
+        let bound = self.bind_identity(target, operation)?;
+        let id = bound.backend.id();
+        let examined = bound.backend.examine(&Target::bind(id, &bound.record));
+        examined.map_err(|failure| {
+            let backend = id.clone();
+            Error::new(Cause::Backend { backend, failure }, Some(operation))
+        })
+    }
+
     /// Makes environments usable again that a change left in the middle and that are complete.
     pub fn settle(&self, progress: Progress) -> Result<(), Error> {
         for backend in self.backends {
@@ -415,6 +465,77 @@ impl<'a> Router<'a> {
             })?;
         }
         Ok(())
+    }
+
+    /// Whether a change could be taken back, and what that would cost. Nothing is stored.
+    /// `without` says why no checkpoint is wanted, where there could be one.
+    pub fn recovery(
+        &self,
+        plan: &Plan,
+        without: Option<NoRecovery>,
+        progress: Progress,
+    ) -> Result<Recovery, Error> {
+        self.way_back(plan, without, |bound, target| {
+            bound.backend.recovery(target, progress)
+        })
+    }
+
+    /// Stores the environment of a plan as it is, before the plan is applied.
+    pub fn checkpoint(
+        &self,
+        plan: &Plan,
+        without: Option<NoRecovery>,
+        taken_at: &Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery, Error> {
+        self.way_back(plan, without, |bound, target| {
+            let taken_at = taken_at.clone();
+            bound.backend.checkpoint(target, plan, taken_at, progress)
+        })
+    }
+
+    /// Says whether the change that a checkpoint was taken for is going to be made.
+    pub fn settle_checkpoint(
+        &self,
+        plan: &Plan,
+        id: &CheckpointId,
+        used: bool,
+    ) -> Result<(), Error> {
+        let bound = self.bind_plan(plan)?;
+        bound
+            .dispatch(plan.change.into(), Capability::Recovery, |target| {
+                bound.backend.settle_checkpoint(target, id, used)
+            })
+            .map(|answer| answer.value)
+    }
+
+    fn way_back(
+        &self,
+        plan: &Plan,
+        without: Option<NoRecovery>,
+        ask: impl FnOnce(&Bound, &Target) -> Result<Recovery, BackendFailure>,
+    ) -> Result<Recovery, Error> {
+        let bound = self.bind_plan(plan)?;
+        let answer = bound.dispatch(
+            plan.change.into(),
+            Capability::Recovery,
+            |target| match without {
+                Some(reason) => Ok(Recovery::None { reason }),
+                None => ask(&bound, target),
+            },
+        );
+        match answer {
+            Ok(answer) => Ok(answer.value),
+            Err(error) if matches!(*error.cause, Cause::MissingCapability { .. }) => {
+                Ok(Recovery::None {
+                    reason: match bound.is_guest() {
+                        true => NoRecovery::Unsupported,
+                        false => NoRecovery::NativeHost,
+                    },
+                })
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The only way to a mutation.
@@ -598,6 +719,7 @@ impl From<ChangeRequest> for Operation {
             ChangeRequest::Install => Self::Install,
             ChangeRequest::Remove => Self::Remove,
             ChangeRequest::Update => Self::Update,
+            ChangeRequest::Repair => Self::Repair,
         }
     }
 }
@@ -664,6 +786,10 @@ impl Bound<'_> {
         }
     }
 }
+
+/// What is left when the package manager of a root cannot finish its own work.
+const OTHER_WAYS: &str = "other ways are `scud rollback` with the ID of the operation, if it has a \
+    checkpoint, and `scud env rebuild`. Both keep /home";
 
 /// New packages that others need and that make no sense in an environment.
 fn host_only(actions: &[Action]) -> Vec<Blocker> {

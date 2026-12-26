@@ -15,7 +15,7 @@ A package manager knows one bit: whether somebody asked for a package. That is n
 | A package that vanished keeps its requests, marked with the time since when. Only a new installation, a removal through Scud or `scud release` ends that state. | Looking at packages installs none. |
 | `scud release` never removes a package. `scud remove` is a plan of the package manager, which still refuses if another package needs it. | No request left is not a permission. |
 
-`scud why` reads what needs a package from the package manager itself: `pacman -Qi`, or the `Depends` and `Pre-Depends` of what dpkg has installed, with everything that a package provides. If that cannot be read, the answer is unknown and says so.
+`scud why` reads what needs a package from the package manager itself: `pacman -Qi`, the `Depends` and `Pre-Depends` of what dpkg has installed, or what RPM's database says that each package requires, with everything that a package provides. In Fedora a package can also require a file, whose owner RPM names, or state a condition, as in `(a if b)`, which counts only while `b` is installed. If any of that cannot be read, the answer is unknown and says so.
 
 The list lies beside the operations and belongs to whoever may write those: root for the host, the user for their environments. A profile or project is only a name here. Nothing defines one yet.
 
@@ -55,5 +55,5 @@ Scud writes an entry of its own instead of copying the package's one.
 - If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
 - Only environments have exports. A package of the host needs none.
 - The record is per user. There are no exports for all users of a machine.
-- `scud launch` asks dpkg before each start, which costs a fraction of a second beside the start of an idle root.
+- `scud launch` asks dpkg or RPM before each start, which costs a fraction of a second beside the start of an idle root.
 - Exports of a removed environment are retired by `scud env remove`. If its record is lost another way, they stay, start nothing and are reported by `scud exports`.

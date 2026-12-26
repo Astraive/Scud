@@ -7,13 +7,15 @@ use scud_core::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The format that this version writes and the only one there is.
-pub const FORMAT: u32 = 1;
+/// The format that this version writes. It reads every earlier one. Format 1 had no checkpoints,
+/// and a Scud that knows no other would drop them without a word.
+pub const FORMAT: u32 = 2;
 
 /// All environments of one owner at one moment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// The format of the file that this was read from.
     pub(super) format: u32,
     pub(super) written_by: String,
     /// Counts the writes.
@@ -127,23 +129,32 @@ impl Snapshot {
         let mut items = Vec::new();
         for environment in &self.environments {
             let id = &environment.environment_id;
-            let mut own = |kind, name: &String| {
+            let mut own = |kind, name: &String, bytes| {
                 items.push(OwnedStorage {
                     kind,
                     name: name.clone(),
                     owner: Some(id.clone()),
                     used_by: vec![id.clone()],
+                    bytes,
                 });
             };
-            for root in environment.generations.iter().filter(|r| exists(r.state)) {
-                own(StorageKind::Root, &root.root);
+            for root in environment
+                .generations
+                .iter()
+                .filter(|r| r.state.has_root())
+            {
+                own(StorageKind::Root, &root.root, None);
                 images
                     .entry(&root.image.manifest_digest)
                     .or_default()
                     .insert(id);
             }
+            for checkpoint in &environment.checkpoints {
+                let bytes = checkpoint.stored.as_ref().map(|stored| stored.bytes);
+                own(StorageKind::Checkpoint, &checkpoint.image, bytes);
+            }
             for volume in &environment.data_volumes {
-                own(StorageKind::DataVolume, volume);
+                own(StorageKind::DataVolume, volume, None);
             }
         }
         items.extend(images.into_iter().map(|(digest, users)| OwnedStorage {
@@ -151,6 +162,7 @@ impl Snapshot {
             name: digest.to_string(),
             owner: None,
             used_by: users.into_iter().cloned().collect(),
+            bytes: None,
         }));
         items.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
         items
@@ -168,6 +180,7 @@ impl Snapshot {
         };
         Ok(Retirement {
             roots: own(StorageKind::Root).collect(),
+            checkpoints: own(StorageKind::Checkpoint).collect(),
             unused_images: own(StorageKind::BaseImage)
                 .filter_map(|digest| digest.parse().ok())
                 .collect(),
@@ -224,8 +237,19 @@ impl Snapshot {
             {
                 return broken(format!("the current generation of {id} does not exist"));
             }
+            let of_nothing = environment
+                .checkpoints
+                .iter()
+                .find(|one| environment.generation(one.generation).is_none());
+            if let Some(checkpoint) = of_nothing {
+                return broken(format!(
+                    "{} of {id} belongs to no generation",
+                    checkpoint.id
+                ));
+            }
             let roots = environment.generations.iter().map(|root| &root.root);
-            for name in roots.chain(&environment.data_volumes) {
+            let images = environment.checkpoints.iter().map(|one| &one.image);
+            for name in roots.chain(images).chain(&environment.data_volumes) {
                 if let Some(owner) = owners.insert(name, id) {
                     return Err(EnvironmentError::StorageOwned {
                         name: name.clone(),
@@ -239,11 +263,6 @@ impl Snapshot {
             None => Ok(()),
         }
     }
-}
-
-/// Whether the runtime still holds something for a root in this state.
-fn exists(state: EnvironmentState) -> bool {
-    !matches!(state, EnvironmentState::Failed | EnvironmentState::Removed)
 }
 
 /// Finds an environment by name or ID in several places. A name that fits in more than one of

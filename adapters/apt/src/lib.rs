@@ -10,10 +10,10 @@ use std::{
 };
 
 use scud_core::{
-    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Ending,
-    EntryPoints, EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate,
-    PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, SourceId, Target,
-    TargetIdentity,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, ChangeRequest, CheckpointId,
+    Completion, Ending, EntryPoints, EnvironmentRecord, Evidence, InstalledPackage, Lookup,
+    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
+    Recovery, SourceId, Target, TargetIdentity, Timestamp,
 };
 use scud_runtime::{PackageManager, Roots, Runtime};
 use scud_store::EnvironmentRegistry;
@@ -22,6 +22,7 @@ mod change;
 mod entries;
 mod index;
 mod query;
+mod repair;
 mod root;
 mod solve;
 
@@ -115,6 +116,7 @@ impl Backend for AptBackend<'_> {
             Capability::Verify,
             Capability::Apply,
             Capability::Reconcile,
+            Capability::Recovery,
             Capability::Dependents,
             Capability::EntryPoints,
         ]))
@@ -227,7 +229,8 @@ impl Backend for AptBackend<'_> {
     }
 
     fn verify(&self, target: &Target, plan: &Plan, progress: Progress) -> Result<Vec<Evidence>> {
-        let root = self.open(target.identity(), false, progress)?;
+        let is_repair = plan.change == ChangeRequest::Repair;
+        let root = self.open(target.identity(), is_repair, progress)?;
         self.stage(&root, plan, progress)
     }
 
@@ -235,6 +238,29 @@ impl Backend for AptBackend<'_> {
         let mut quiet = |_: &str| {};
         let root = self.open(target.identity(), true, &mut quiet)?;
         self.logged_ending(&root, operation_id, &mut quiet)
+    }
+
+    fn leave(&self) {
+        self.roots.leave();
+    }
+
+    fn recovery(&self, target: &Target, progress: Progress) -> Result<Recovery> {
+        self.roots.recovery(target.identity(), progress)
+    }
+
+    fn checkpoint(
+        &self,
+        target: &Target,
+        plan: &Plan,
+        taken_at: Timestamp,
+        progress: Progress,
+    ) -> Result<Recovery> {
+        let roots = &self.roots;
+        roots.checkpoint(target.identity(), plan, taken_at, progress)
+    }
+
+    fn settle_checkpoint(&self, target: &Target, id: &CheckpointId, used: bool) -> Result<()> {
+        self.roots.settle_checkpoint(target.identity(), id, used)
     }
 
     fn settle(&self, progress: Progress) -> Result<()> {

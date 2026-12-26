@@ -2,7 +2,12 @@
 
 mod support;
 
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use scud_core::Status;
 use serde_json::Value;
@@ -76,4 +81,46 @@ fn the_reference_publishes_the_exit_code_table() {
         );
         assert!(reference.contains(&row), "missing {row}");
     }
+}
+
+#[test]
+fn an_interruption_at_a_question_ends_the_whole_command_in_order() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    let fixture = fs::read(support::path("tests/fixtures/change.json")).unwrap();
+    let mut fixture: Value = serde_json::from_slice(&fixture).unwrap();
+    let environments = fixture["environments"].as_array_mut().unwrap();
+    environments[0]["proposal"]["requiresRoot"] = false.into();
+    let mut other = environments[0].clone();
+    other["environmentId"] = "other".into();
+    environments.push(other);
+    fs::write(path("fixture.json"), fixture.to_string()).unwrap();
+    // `script` gives the command a terminal of its own.
+    let line = concat!(env!("CARGO_BIN_EXE_scud-synthetic"), " update --all");
+    let mut terminal = Command::new("script")
+        .args(["--quiet", "--return", "--command", line, "/dev/null"])
+        .env("SCUD_SYNTHETIC_FIXTURE", path("fixture.json"))
+        .env("SCUD_SYNTHETIC_SYSTEM_SETTINGS", path("none.toml"))
+        .env("SCUD_SYNTHETIC_OPERATIONS", path("operations"))
+        .env("HOME", directory.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut shown = String::new();
+    let mut output = terminal.stdout.take().unwrap();
+    let mut byte = [0];
+    while !shown.ends_with("Apply this plan? [y/N] ") {
+        assert_eq!(output.read(&mut byte).unwrap(), 1, "{shown}");
+        shown.push(char::from(byte[0]));
+    }
+    // Ctrl+C
+    let mut input = terminal.stdin.take().unwrap();
+    input.write_all(b"\x03").unwrap();
+    output.read_to_string(&mut shown).unwrap();
+    let code = terminal.wait().unwrap().code();
+    assert_eq!(code, Some(Status::Rejected.exit_code().into()), "{shown}");
+    assert!(shown.contains("error[not-approved]"), "{shown}");
+    assert!(shown.contains("error[not-started]"), "{shown}");
+    assert!(!path("operations").exists());
 }

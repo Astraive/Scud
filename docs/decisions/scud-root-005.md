@@ -41,7 +41,7 @@ The last look is why Scud does not talk to APT as it talks to pacman: APT has a 
 | What about a hold? | It counts, and only `apt-mark unhold` ends it. APT speaks of held packages whenever it finds no solution, so Scud names a hold only if there is one. |
 | How does Scud know that dpkg never ran? | APT opens an entry in its log before it starts dpkg, and the entry has the ID of the operation. Without one, and with the same packages as before, nothing was changed. No text of a script can make up for that. |
 | What if Scud is killed? | APT goes on in the root. It writes the end of the entry only after every script and trigger, so `scud reconcile` can find a real success. |
-| What if the root is stopped? | The entry has no end. The environment is `needs-repair`. |
+| What if the root is stopped? | The entry has no end. The environment is `needs-repair`, and [`scud repair`](scud-txn-002.md) finishes it. |
 | Who may use the environment meanwhile? | Programs that run already. New ones are not started while the packages change. |
 | Where are the records? | With the user's environments, because only this user can change them. |
 
