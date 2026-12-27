@@ -98,6 +98,30 @@ def recoveries(result):
     return found
 
 
+def break_ldconfig(root):
+    """Has an update of Ubuntu fail in the middle, with a script that prints private things."""
+    # The update may bring another ldconfig, which then goes beside this one.
+    root.inside("dpkg-divert --local --rename --divert /usr/sbin/ldconfig.kept --add /usr/sbin/ldconfig > /dev/null "
+                "&& printf '%s\\n' '#!/bin/sh' "
+                f"'echo \"W: {SCRIPT_SAYS}, also /home/{MARKER}/x and https://{MARKER}@mirror.invalid/{MARKER}\" >&2' "
+                "'exit 1' > /usr/sbin/ldconfig && chmod 755 /usr/sbin/ldconfig")
+
+
+def mend_ldconfig(root):
+    root.inside("rm /usr/sbin/ldconfig && dpkg-divert --local --rename --remove /usr/sbin/ldconfig > /dev/null")
+
+
+def lists_the_changes(root, before, result):
+    """The entry of a root has every difference that its package manager has."""
+    after = root.native().splitlines()
+    changes = entry(result, root.name)["payload"]["receipt"]["outcome"]["changes"]
+    listed = {line.split()[0]: line.split()[1] for line in after}
+    told = {one["after"]["name"]: one["after"]["versionRaw"] for one in changes}
+    differs = {line.split()[0] for line in set(after) - set(before.splitlines())}
+    expect(all(listed[name] == version.removeprefix("0:") for name, version in told.items()) and differs <= set(told),
+           f"the package manager of {root.name} lists exactly the {len(told)} changes of its entry")
+
+
 def plans(lab, *names):
     """The plans of these roots from a preview of all of them, as options."""
     preview = update(lab, "--dry-run")
@@ -124,11 +148,7 @@ def check_ends(lab, project):
     expect(recoveries(preview) == {name: "checkpoint" for name in roots}, "and would have a checkpoint first")
     options = plans(lab, *roots)
     before = {name: root.native() for name, root in roots.items()}
-    # The update may bring another ldconfig, which then goes beside this one.
-    broken.inside("dpkg-divert --local --rename --divert /usr/sbin/ldconfig.kept --add /usr/sbin/ldconfig > /dev/null "
-                  "&& printf '%s\\n' '#!/bin/sh' "
-                  f"'echo \"W: {SCRIPT_SAYS}, also /home/{MARKER}/x and https://{MARKER}@mirror.invalid/{MARKER}\" >&2' "
-                  "'exit 1' > /usr/sbin/ldconfig && chmod 755 /usr/sbin/ldconfig")
+    break_ldconfig(broken)
     lab.text(f"mv {project} {project}.away")
     result = update(lab, f"{options} --request {MARKER}")
     lab.text(f"mv {project}.away {project}")
@@ -137,15 +157,9 @@ def check_ends(lab, project):
     expect(found["fine"] == ("success", None) and found[broken.name] == ("partial", "needs-repair")
            and found["lost"][0] == "failed", f"three entries have three different ends: {found}")
     expect((result["status"], result["exit"]) == ("partial", 6), "and the whole is only partial")
-    after = {name: root.native() for name, root in roots.items()}
-    expect(after["lost"] == before["lost"], "the one that could not be started is what it was")
+    expect(lost.native() == before["lost"], "the one that could not be started is what it was")
     for root in (fine, broken):
-        changes = entry(result, root.name)["payload"]["receipt"]["outcome"]["changes"]
-        listed = {line.split()[0]: line.split()[1] for line in after[root.name].splitlines()}
-        told = {one["after"]["name"]: one["after"]["versionRaw"] for one in changes}
-        differs = {line.split()[0] for line in set(after[root.name].splitlines()) - set(before[root.name].splitlines())}
-        expect(all(listed[name] == version.removeprefix("0:") for name, version in told.items()) and differs <= set(told),
-               f"the package manager of {root.name} lists exactly the {len(told)} changes of its entry")
+        lists_the_changes(root, before[root.name], result)
     expect(fine.version() != fine.old, f"{fine.package} is {fine.version()} now")
     for root in (fine, broken):
         recovery = entry(result, root.name)["payload"]["receipt"]["recovery"]
@@ -223,7 +237,7 @@ def check_diagnosis(lab, fine, broken, lost, receipts):
     lab.text(f"cp -p /tmp/kept-{MARKER} {file}")
 
     # A repair cannot help as long as what made the update fail is there.
-    broken.inside("rm /usr/sbin/ldconfig && dpkg-divert --local --rename --remove /usr/sbin/ldconfig > /dev/null")
+    mend_ldconfig(broken)
     for (code, _), command in findings.items():
         if code == "needs-repair":
             shown = json.loads(lab.text(f"{command} --dry-run --json"))["payload"]
@@ -237,6 +251,17 @@ def check_diagnosis(lab, fine, broken, lost, receipts):
     print(text)
     expect(text.startswith("Nothing needs attention."), "which it says")
     expect(fine.version() != fine.old, "the root that was fine is what it was")
+
+
+def has_nothing_private(ask, receipt, *has):
+    """The report about an operation leaves out what its complete record has. `ask` runs a command as whoever may read it."""
+    operation = receipt["operationId"]
+    expect(MARKER in ask(f"scud history {operation} --json"), "the complete record has the marker")
+    for form in ("", " --json"):
+        shown = ask(f"scud inspect {operation}{form}")
+        print(shown)
+        expect(MARKER not in shown and "/home/" not in shown, "the report has neither the marker nor a path of a person")
+        expect(all(text in shown for text in (operation, *has)), f"it still has the operation and {', '.join(has)}")
 
 
 def check_report(lab, receipt):
@@ -379,16 +404,19 @@ def check_with_host(lab):
     """The host of a virtual machine beside a root of Ubuntu and one of Fedora."""
     started = time.monotonic()
     heading("The host and two roots")
-    ubuntu, fedora = Root(lab, "ubuntu", UBUNTU), Root(lab, "fedora", FEDORA)
+    ubuntu, fedora = Root(lab, "ubuntu", UBUNTU), Root(lab, f"fedora-{MARKER}", FEDORA)
     age_host(lab)
     host = "Native packages"
     before = pacman(lab)
-    ways = {"ubuntu": "checkpoint", "fedora": "checkpoint", host: "native-host"}
+    ways = {"ubuntu": "checkpoint", fedora.name: "checkpoint", host: "native-host"}
     expect(recoveries(update(lab, "--dry-run")) == ways, f"the preview has the way back of each: {ways}")
-    options = plans(lab, "ubuntu", "fedora", host)
-    result = update(lab, options)
-    expect(ends(result) == {"ubuntu": ("success", None), "fedora": ("success", None),
-                            host: ("unauthorized", "permission-denied")}, "a user gets the environments updated")
+    options = plans(lab, "ubuntu", fedora.name, host)
+    listed = {root.name: root.native() for root in (ubuntu, fedora)}
+    break_ldconfig(ubuntu)
+    result = update(lab, f"{options} --request {MARKER}")
+    expect(ends(result) == {"ubuntu": ("partial", "needs-repair"), fedora.name: ("success", None),
+                            host: ("unauthorized", "permission-denied")},
+           "one run has a success, a failure and a root that a user cannot start to change")
     own = entry(result, host)["payload"]["plan"]
     print(json.dumps({"actions": own["actions"], "indexes": own["indexes"]}, indent=2))
     expect([action["name"] for action in own["actions"]] == ["jq"] and own["requiresRoot"]
@@ -398,13 +426,30 @@ def check_with_host(lab):
     expect(recoveries(result) == ways and all(len(one.checkpoints()) == 1 for one in (ubuntu, fedora)),
            "and Podman has one checkpoint for each environment")
     expect(pacman(lab) == before, "pacman's packages, lists and lock are unchanged")
-    expect(ubuntu.version() != ubuntu.old and fedora.version() != fedora.old, "the two roots have the newer packages")
+    for one in (ubuntu, fedora):
+        lists_the_changes(one, listed[one.name], result)
+    expect(fedora.version() != fedora.old, "the root whose update succeeded has the newer package")
+    updated = entry(result, fedora.name)["payload"]["receipt"]
 
-    root = update(lab, f"--plan {own['id']}", run=lambda script: lab.operator(f"sudo {script}"))
+    root = update(lab, f"--plan {own['id']} --request {MARKER}", run=lambda script: lab.operator(f"sudo {script}"))
     expect(ends(root) == {host: ("success", None)} and root["payload"]["ownerUid"] == 0,
            "root updates the host, and the result does not speak of anybody's environments")
     expect(recoveries(root) == {host: "native-host"}, "its receipt says that Scud has no checkpoint of the host")
     expect(lab.operator("pacman -Q jq").stdout.strip() != "jq 1.0-1", "pacman has the newer jq")
+
+    heading("The operations of the host and of Fedora for somebody else")
+    has_nothing_private(lab.text, updated, fedora.package, "succeeded", updated["recovery"]["id"])
+    has_nothing_private(lambda script: lab.operator(f"sudo {script}").stdout, entry(root, host)["payload"]["receipt"],
+                        "jq", "1.0-1", "succeeded")
+
+    heading("The failed one is repaired")
+    expect(doctor(lab) == {("needs-repair", ubuntu.id): f"scud repair --env {ubuntu.id}"}, "it is the only finding")
+    mend_ldconfig(ubuntu)
+    ubuntu.change("repair")
+    # A repair leaves alone what had not begun.
+    if ubuntu.scud("update --dry-run")["status"] != "unchanged":
+        ubuntu.change("update --no-checkpoint")
+    expect(ubuntu.version() != ubuntu.old, "it has the newer package too")
     result = update(lab)
     expect((result["status"], result["exit"]) == ("unchanged", 3) and len(ends(result)) == 3,
            "and then all three say that nothing is left")
@@ -447,7 +492,7 @@ def check_with_host(lab):
     print(report)
     expect("outcome: not known" in report and "operation-unresolved" in report, "and the report says that nobody knows")
     other = update(lab)
-    expect(ends(other)["fedora"] == ("unchanged", None) and other["status"] != "unchanged",
+    expect(ends(other)[fedora.name] == ("unchanged", None) and other["status"] != "unchanged",
            "the other roots still answer, and the whole is not up to date")
     lab.user("scud reconcile")
     found = doctor(lab)
