@@ -191,6 +191,23 @@ def stopped(subject):
            "a repair takes nothing away: the package is installed again, with its file")
     expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "and it runs")
 
+    heading(f"{subject.name}: dpkg begins with a package and gives up by itself")
+    before, script = subject.native(), "/var/lib/dpkg/info/nano.prerm"
+    subject.inside(f"test ! -e {script} || cp -p {script} /root/kept; "
+                   f"printf '#!/bin/sh\\ntouch /root/half\\nexit 1\\n' > {script}; chmod 755 {script}")
+    failed = subject.scud(f"remove nano --plan {subject.plan('remove nano')['id']}")
+    subject.says(failed)
+    receipt = failed["payload"]["receipt"]
+    expect(subject.native() == before and subject.inside(INCOMPLETE + "; ls /root/half") == "/root/half",
+           "dpkg calls every package complete, and half of a script has run")
+    expect(failed["codes"] == ["needs-repair"] and receipt["outcome"]["changes"] == [], "so Scud does not say that nothing was done")
+    subject.inside(f"rm {script} /root/half; test ! -e /root/kept || mv /root/kept {script}")
+    shown = subject.scud("repair")["payload"]["receipt"]["plan"]["id"]
+    done = subject.scud(f"repair --plan {shown}")
+    expect(done["status"] == "unchanged" and done["payload"]["receipt"]["repairs"] == [receipt["operationId"]]
+           and "repairs" not in subject.scud("repair")["payload"]["receipt"],
+           "a repair finds with dpkg that nothing is left to finish, and settles it")
+
     heading(f"{subject.name}: dpkg was stopped between two packages")
     # Then every package is complete, and dpkg's last notes are not in its list. This is one of them.
     subject.inside("dpkg-query --status bash > /var/lib/dpkg/updates/0000")
@@ -433,8 +450,8 @@ def after_power_cut(subject, before, native):
     expect(left["outcome"] is None, "the operation is still in the record, without an outcome")
     expect(subject.scud("install nano --dry-run")["codes"] == ["plan-blocked"], "nothing else can be planned")
     operation = subject.settled()
-    if operation["outcome"]["state"] == "not-applied":
-        expect(subject.native() == before, "nothing had reached the disk, and the root has its packages of before")
+    if operation["outcome"]["changes"] == [] and not (subject.tool == "apt" and subject.inside(INCOMPLETE)):
+        expect(subject.native() == before, "nothing had reached the disk but a log, and the root has its packages of before")
         return
     expect(operation["outcome"]["state"] == "needs-repair", "it needs repair")
     if subject.tool == "apt":

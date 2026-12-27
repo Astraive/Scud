@@ -400,16 +400,19 @@ impl AptBackend<'_> {
         operation_id: &str,
         progress: Progress,
     ) -> Result<Ending> {
-        let ending = ending(&root.log(progress)?, operation_id);
+        let log = root.log(progress)?;
+        let ending = ending(&log, operation_id);
         if ending != Ending::Started || !has_ended(root, progress)? {
             return Ok(ending);
         }
-        // dpkg writes down that it begins with a package before it runs a script or changes a file.
-        // APT opens its entry before that. So if every package is complete and there are no notes,
-        // either dpkg did not begin, or the packages show what it did.
-        let installed = installed(root, progress)?;
-        let is_whole = installed.iter().all(|package| package.incomplete.is_none());
-        Ok(if is_whole { Ending::Missing } else { ending })
+        // APT opens its entry before it starts dpkg, and dpkg writes down that it begins with a
+        // package before it runs a script or changes a file. After a script that failed it puts the
+        // package back and calls it complete, so the packages alone do not show that it began.
+        let own = root.script(DPKG_LOG, &[], progress)?;
+        Ok(match entry(&log, operation_id).and_then(started_at) {
+            Some(since) if !has_begun(&own, &since) => Ending::Missing,
+            _ => ending,
+        })
     }
 }
 
@@ -419,6 +422,41 @@ fn entry<'l>(log: &'l str, operation_id: &str) -> Option<&'l str> {
     log.split("\n\n").find(|entry| {
         let mut words = entry.split_whitespace();
         words.any(|word| word == mark)
+    })
+}
+
+/// The time in an entry of APT, as dpkg writes it.
+fn started_at(entry: &str) -> Option<String> {
+    let mut lines = entry.lines();
+    let time = lines.find_map(|line| line.strip_prefix("Start-Date: "))?;
+    Some(time.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The end of dpkg's own log, or a word if its configuration has none.
+const DPKG_LOG: &str = "grep -qsx 'log /var/log/dpkg.log' /etc/dpkg/dpkg.cfg || echo unlogged
+    tail -n 20000 /var/log/dpkg.log 2> /dev/null; true";
+
+/// Whether dpkg has begun with a package at this time or later. Both programs write down the local
+/// time of the root.
+fn has_begun(log: &str, since: &str) -> bool {
+    const STEPS: [&str; 7] = [
+        "install",
+        "upgrade",
+        "configure",
+        "trigproc",
+        "remove",
+        "purge",
+        "disappear",
+    ];
+    log.lines().any(|line| {
+        let mut words = line.split(' ');
+        match (words.next(), words.next(), words.next()) {
+            (Some("unlogged"), None, None) => true,
+            (Some(day), Some(time), Some(step)) => {
+                STEPS.contains(&step) && *format!("{day} {time}") >= *since
+            }
+            _ => false,
+        }
     })
 }
 
@@ -792,6 +830,26 @@ mod tests {
             ("a-10", Ending::Ended),
         ] {
             assert_eq!(ending(&log, id), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn dpkg_has_begun_once_it_names_a_package() {
+        let entry = "\nStart-Date: 2026-12-27  09:30:05\nCommandline: apt-get\n";
+        let since = started_at(entry).unwrap();
+        assert_eq!(since, "2026-12-27 09:30:05");
+        let earlier = "2026-12-27 09:30:04 remove jq:amd64 1.7 <none>\n";
+        let started = "2026-12-27 09:30:05 startup packages remove\n\
+                       2026-12-27 09:30:05 status installed jq:amd64 1.7\n";
+        let begun = "2026-12-27 09:30:06 remove jq:amd64 1.7 <none>\n";
+        for (log, expected) in [
+            (String::new(), false),
+            (format!("{earlier}{started}"), false),
+            (format!("{earlier}{started}{begun}"), true),
+            // Without a log nobody can say that it did not.
+            ("unlogged\n".to_owned(), true),
+        ] {
+            assert_eq!(has_begun(&log, &since), expected, "{log}");
         }
     }
 
