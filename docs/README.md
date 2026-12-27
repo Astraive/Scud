@@ -1,15 +1,19 @@
 # Scud Documentation
 
-These specifications describe the proposed Scud design. Commands and capabilities are not yet released.
+Nothing here has been released. The first two pages are about what `main` does. The architecture pages describe the proposed design, which goes further than the code.
 
+- [Try Scud](try-scud.md): from a build to one package of Ubuntu and back
+- [Command line reference](reference/command-line.md) for the commands on `main`
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
-- [Command line reference](reference/command-line.md) for the commands on `main`
 - [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run is not approved.
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
 - [Change decision](decisions/scud-nat-005.md): how Scud plans and applies a change with pacman
 - [History decision](decisions/scud-txn-001.md): what is recorded about an operation, and what a repeated request does
+- [Checkpoint decision](decisions/scud-txn-003.md): what is kept before an update of an environment, and how to go back to it
+- [Every root](decisions/scud-txn-006.md): why `scud update --all` is no common transaction, and when it is a success
+- [Diagnosis and reports](decisions/scud-txn-007.md): what `scud doctor` finds, and what `scud inspect` leaves out
 - [Update decision](decisions/scud-nat-008.md): how Scud updates the whole system, and why never a part of it
 - [Catalog decision](decisions/scud-cat-001.md): how Scud trusts and reads the package lists of other distributions
 - [Inventory record decision](decisions/scud-nat-004.md)

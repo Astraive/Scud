@@ -32,7 +32,7 @@ type Progress<'p> = &'p mut dyn FnMut(&str);
 pub struct SearchFilters {
     /// Only this source. Repeat it for several.
     #[arg(long = "source", value_name = "ID")]
-    sources: Vec<String>,
+    pub sources: Vec<String>,
     /// Only packages for this architecture, in any distribution's spelling, and those for every
     /// architecture.
     #[arg(long, value_name = "NAME")]
@@ -325,6 +325,7 @@ pub fn install(
         requester: Some(requester),
         asked,
         chosen: None,
+        no_checkpoint: false,
     };
     if let Some(answer) = change::answered(&request, options, &router, context)? {
         return Ok(answer);
@@ -647,6 +648,7 @@ fn in_environment(
             name: name_of(hit),
             sha256: hit.placement.artifact_sha256.clone(),
         }),
+        no_checkpoint: false,
     };
     let router = Router::new(context.backends, &settings);
     let Installation { options, json, .. } = *installation;

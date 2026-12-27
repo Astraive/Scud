@@ -5,16 +5,26 @@
 //! error.
 
 use std::{
+    cell::OnceCell,
     env,
     ffi::OsString,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
-    time::SystemTime,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, SystemTime},
 };
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
-use rustix::termios::{QueueSelector, tcflush, tcgetwinsize};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+    termios::{QueueSelector, tcflush, tcgetwinsize},
+};
 use scud_adapter_apt::AptBackend;
 use scud_adapter_dnf::DnfBackend;
 use scud_core::{
@@ -25,17 +35,25 @@ use scud_core::{
 };
 use scud_runtime::{ApprovedImages, Ended, Runtime};
 use scud_store::{EnvironmentRegistry, InventoryStore, StoreError, reconcile};
+use signal_hook::{
+    consts::{SIGHUP, SIGINT, SIGTERM},
+    flag,
+};
 
 use catalog::SearchFilters;
 use change::ChangeOptions;
 
 mod catalog;
 mod change;
+mod doctor;
 mod environments;
 mod exports;
 mod human;
+mod inspect;
 mod intents;
 mod placement;
+mod rollback;
+mod roots;
 mod sources;
 
 pub use environments::Foreign;
@@ -133,6 +151,22 @@ enum Command {
     /// Show what updating every package would do, and do it once you agree. It uses the package
     /// lists that `scud sources refresh` fetched.
     Update {
+        /// Go through all your environments and the host, one after the other. Each has a plan
+        /// and a result of its own. `--plan` can be repeated then.
+        #[arg(long)]
+        all: bool,
+        /// Do not take a checkpoint of the environment first. There is no way back then.
+        #[arg(long)]
+        no_checkpoint: bool,
+        #[command(flatten)]
+        options: ChangeOptions,
+    },
+    /// Show what going back to the time before an operation in an environment would mean, and do
+    /// it with `--yes`. `/home` stays as it is, and so does the old root.
+    Rollback(rollback::RollbackArguments),
+    /// Finish what an operation left behind that did not end as planned. The package manager of
+    /// the environment plans it, and nothing happens without your consent.
+    Repair {
         #[command(flatten)]
         options: ChangeOptions,
     },
@@ -179,6 +213,18 @@ enum Command {
         /// Show only this one.
         id: Option<String>,
     },
+    /// Show one recorded operation without names, paths and addresses that are about you, so that
+    /// you can read it and then decide to pass it on.
+    Inspect {
+        operation: String,
+        /// Also show what the package manager and its scripts printed. Scud replaces what it
+        /// knows to be private, but scripts can print anything.
+        #[arg(long)]
+        messages: bool,
+    },
+    /// Say what needs attention on the host, in every environment and in Scud's own records, and
+    /// which command leads on. It changes nothing and starts nothing.
+    Doctor,
     /// Find out how interrupted operations ended. Changes no package.
     Reconcile,
     /// Show the settings in effect and where each one comes from.
@@ -254,6 +300,9 @@ pub struct Context<'a> {
     pub foreign: Option<Foreign<'a>>,
     /// Where commands and desktop entries belong. Absent without a home directory.
     pub places: Option<Places>,
+    /// Whether the user has interrupted Scud. After the first call, an interruption is only
+    /// noticed, and a second one ends the process.
+    pub interrupted: &'a dyn Fn() -> bool,
 }
 
 /// Runs the process's own command line.
@@ -310,6 +359,8 @@ pub fn main(
         env::var_os("PATH"),
         records.as_deref(),
     );
+    let interruption = Interruption::default();
+    let ask = |question: &str| ask(question, &interruption);
     let context = Context {
         backends: &backends,
         system_settings: system_settings.as_ref(),
@@ -327,6 +378,7 @@ pub fn main(
             .filter(|columns| *columns > 0),
         foreign,
         places,
+        interrupted: &|| interruption.watch(),
     };
     match run(
         env::args_os(),
@@ -357,8 +409,76 @@ impl End {
     }
 }
 
+const NOTICED: &[u8] =
+    b"\nInterrupted. A change that has begun comes to its end, and no other one \
+    starts. Interrupt again to end Scud at once.\n";
+
+/// Signals that ask this process to end, once it watches for them.
+#[derive(Default)]
+struct Interruption(OnceCell<Arc<Noticed>>);
+
+#[derive(Default)]
+struct Noticed {
+    signal: Arc<AtomicBool>,
+    is_said: AtomicBool,
+}
+
+impl Noticed {
+    fn look(&self) -> bool {
+        let noticed = self.signal.load(Ordering::Relaxed);
+        if noticed && !self.is_said.swap(true, Ordering::Relaxed) {
+            // Not through the standard library, because the result has its lock.
+            let _ = rustix::io::write(io::stderr(), NOTICED);
+        }
+        noticed
+    }
+}
+
+impl Interruption {
+    fn watch(&self) -> bool {
+        let noticed = self.0.get_or_init(|| {
+            let noticed = Arc::<Noticed>::default();
+            for signal in [SIGHUP, SIGINT, SIGTERM] {
+                // In this order the first signal is noticed and the second one ends the process.
+                // Without a handler, the first one does.
+                let _ = flag::register_conditional_default(signal, noticed.signal.clone())
+                    .and_then(|_| flag::register(signal, noticed.signal.clone()));
+            }
+            // The rest of Scud can be busy for a long time.
+            let watcher = noticed.clone();
+            thread::spawn(move || {
+                while !watcher.look() {
+                    thread::sleep(Duration::from_millis(100));
+                }
+            });
+            noticed
+        });
+        noticed.look()
+    }
+
+    /// Whether there is something to read before an interruption. Without a watch, the
+    /// interruption itself ends the process.
+    fn waits_for_input(&self) -> bool {
+        let input = io::stdin();
+        while self.0.get().is_some() {
+            if self.watch() {
+                return false;
+            }
+            let pause = Timespec {
+                tv_sec: 0,
+                tv_nsec: 200_000_000,
+            };
+            match poll(&mut [PollFd::new(&input, PollFlags::IN)], Some(&pause)) {
+                Ok(0) | Err(Errno::INTR) => {}
+                _ => break,
+            }
+        }
+        true
+    }
+}
+
 /// Asks on standard error, so that standard output holds only the result.
-fn ask(question: &str) -> bool {
+fn ask(question: &str, interruption: &Interruption) -> bool {
     let mut answer = String::new();
     // Whatever was typed before the plan could be read is no answer to it.
     if tcflush(io::stdin(), QueueSelector::IFlush).is_err() {
@@ -367,6 +487,7 @@ fn ask(question: &str) -> bool {
     let mut stderr = io::stderr().lock();
     let asked = write!(stderr, "{question}").and_then(|()| stderr.flush());
     asked.is_ok()
+        && interruption.waits_for_input()
         && io::stdin().read_line(&mut answer).is_ok()
         && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
@@ -514,6 +635,18 @@ fn execute(
             .and_then(|settings| sources::with_disabled(settings, context))
             .map_err(|cause| Error::new(cause, Some(operation)))
     };
+    if let Command::Install { options, .. }
+    | Command::Remove { options, .. }
+    | Command::Update {
+        all: false,
+        options,
+        ..
+    } = &arguments.command
+        && options.plans().len() > 1
+    {
+        let message = "one change has one plan; only `scud update --all` takes several";
+        return Err(Error::new(Cause::Arguments(message.to_owned()), None));
+    }
     match &arguments.command {
         Command::Search { package, filters } => {
             let operation = Operation::Search;
@@ -626,12 +759,32 @@ fn execute(
                 requester: Some(&requester),
                 asked: &change::asked(Some(&selector), &settings),
                 chosen: None,
+                no_checkpoint: false,
             };
             let router = Router::new(context.backends, &settings);
             let json = arguments.json;
             change::answer_or_run(&request, options, json, &router, context, progress)
         }
-        Command::Update { options } => {
+        Command::Update {
+            all: true,
+            no_checkpoint,
+            options,
+        } => {
+            if arguments.environment.is_some() || arguments.scope.is_some() {
+                let message = "`--all` is about every root, so `--env` and `--scope` do not go \
+                               with it";
+                let cause = Cause::Arguments(message.to_owned());
+                return Err(Error::new(cause, Some(Operation::Update)));
+            }
+            let settings = settings(Operation::Update)?;
+            let json = arguments.json;
+            roots::update(options, *no_checkpoint, json, &settings, context, progress)
+        }
+        Command::Update {
+            no_checkpoint,
+            options,
+            ..
+        } => {
             let settings = settings(Operation::Update)?;
             let request = change::Request {
                 change: ChangeRequest::Update,
@@ -639,15 +792,48 @@ fn execute(
                 requester: None,
                 asked: &change::asked(None, &settings),
                 chosen: None,
+                no_checkpoint: *no_checkpoint,
             };
             let router = Router::new(context.backends, &settings);
             let json = arguments.json;
             change::answer_or_run(&request, options, json, &router, context, progress)
         }
+        Command::Repair { options } => {
+            let settings = settings(Operation::Repair)?;
+            let request = change::Request {
+                change: ChangeRequest::Repair,
+                package: None,
+                requester: None,
+                asked: &change::asked(None, &settings),
+                chosen: None,
+                no_checkpoint: false,
+            };
+            let router = Router::new(context.backends, &settings);
+            let json = arguments.json;
+            change::answer_or_run(&request, options, json, &router, context, progress)
+        }
+        Command::Rollback(asked) => {
+            let settings = settings(Operation::Rollback)?;
+            rollback::run(asked, &settings, arguments, context, progress)
+        }
         Command::Sources { command } => {
             let settings = settings(command.operation())?;
             sources::run(command, &settings, arguments.json, context, progress)
         }
+        Command::Inspect {
+            operation,
+            messages,
+        } => inspect::run(
+            operation,
+            *messages,
+            &effective_settings(arguments, context)
+                .map_err(|cause| Error::new(cause, Some(Operation::Inspect)))?,
+            context,
+        ),
+        // That the decisions about sources cannot be read is something for it to find.
+        Command::Doctor => effective_settings(arguments, context)
+            .map(|settings| doctor::run(&settings, context))
+            .map_err(|cause| Error::new(cause, Some(Operation::Doctor))),
         Command::History { id } => change::history(id.as_deref(), context),
         Command::Reconcile => change::reconcile(
             &Router::new(context.backends, &settings(Operation::Reconcile)?),
@@ -801,4 +987,99 @@ fn effective_settings(
     }
     layers.push(LayerSettings::invocation(scope, environment));
     Ok(EffectiveSettings::resolve(layers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The commands of a page: every line of its shell blocks and every piece of code in its text
+    /// that starts with `scud` and has no placeholder.
+    fn commands(page: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for (index, part) in page.split("```").enumerate() {
+            match part.strip_prefix("sh\n") {
+                Some(lines) if index % 2 == 1 => found.extend(lines.lines()),
+                _ => found.extend(part.split('`').skip(1).step_by(2)),
+            }
+        }
+        found.retain(|line| line.starts_with("scud ") && !line.contains(['<', '[', '\u{2026}']));
+        // What the shell does with the output and its comments are no part of the command.
+        let own = |line: &str| {
+            line.split(['|', '>', '#'])
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        found.into_iter().map(own).collect()
+    }
+
+    /// The sources that a command names, with the package if it takes one.
+    fn sources(command: Command) -> Vec<String> {
+        let of = |package: String| {
+            let parsed: Result<PackageSelector, _> = package.parse();
+            let selector = parsed.unwrap_or_else(|error| panic!("`{package}`: {error}"));
+            selector.source.map(|source| source.to_string())
+        };
+        match command {
+            Command::Search { package, filters } => {
+                filters.sources.into_iter().chain(of(package)).collect()
+            }
+            Command::Info { package } | Command::Install { package, .. } => {
+                of(package).into_iter().collect()
+            }
+            Command::Sources { command } => match command {
+                SourcesCommand::List => Vec::new(),
+                SourcesCommand::Refresh { sources } => sources,
+                SourcesCommand::Approve { source, .. }
+                | SourcesCommand::Disable { source, .. }
+                | SourcesCommand::Enable { source } => vec![source],
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// Only the parser, the form of the package and its source are checked. Nothing is run.
+    #[test]
+    fn the_commands_of_the_documentation_exist() {
+        let start = include_str!("../../../README.md");
+        let walk = include_str!("../../../docs/try-scud.md");
+        let reference = include_str!("../../../docs/reference/command-line.md");
+        // The native source, and each one that a page configures.
+        let configured = [walk, reference].into_iter().flat_map(str::lines);
+        let configured = configured.filter_map(|line| line.strip_prefix("id = \""));
+        let known: Vec<_> = configured
+            .filter_map(|id| id.strip_suffix('"'))
+            .chain(["arch"])
+            .collect();
+        for (page, at_least) in [(start, 9), (walk, 18), (reference, 40)] {
+            let found = commands(page);
+            assert!(found.len() >= at_least, "{found:#?}");
+            for line in found {
+                let command = match Arguments::try_parse_from(line.split_whitespace()) {
+                    Ok(parsed) => parsed.command,
+                    Err(error) if error.kind() == ErrorKind::DisplayVersion => continue,
+                    // The reference also speaks of a command by its name alone.
+                    Err(error)
+                        if page == reference
+                            && matches!(
+                                error.kind(),
+                                ErrorKind::MissingRequiredArgument
+                                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => panic!("`{line}`: {error}"),
+                };
+                for source in sources(command) {
+                    assert!(
+                        known.contains(&&*source),
+                        "`{line}`: there is no `{source}`"
+                    );
+                }
+            }
+        }
+    }
 }

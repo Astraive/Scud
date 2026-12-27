@@ -275,6 +275,18 @@ fn a_backend_that_does_not_answer_hides_no_environment() {
     }
     // An environment named by ID and found does not depend on the others.
     search(choose(None, Some("native"))).unwrap();
+
+    // Nor does looking one up by its ID, which otherwise says that it is gone.
+    let settings = choose(None, None);
+    let identify = |backends: &[&dyn Backend], id: &str| {
+        Router::new(backends, &settings).identify(&id.parse().unwrap())
+    };
+    assert!(identify(&backends, "native").unwrap().is_some());
+    assert_eq!(
+        identify(&backends, "absent").unwrap_err().code(),
+        "backend-unavailable"
+    );
+    assert_eq!(identify(&[&lab], "absent").unwrap(), None);
 }
 
 #[test]

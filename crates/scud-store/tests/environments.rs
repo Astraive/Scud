@@ -8,9 +8,9 @@ use std::{
 };
 
 use scud_core::{
-    BaseImage, EnvironmentError, EnvironmentName, EnvironmentState, EnvironmentView, Generation,
-    GuestIdentity, InstallReason, InstalledPackage, Owner, Scope, Share, StorageKind,
-    TargetIdentity, Timestamp, Transition,
+    BaseImage, CheckpointRequester, EnvironmentError, EnvironmentName, EnvironmentState,
+    EnvironmentView, Generation, GuestIdentity, InstallReason, InstalledPackage, Owner, Scope,
+    Share, StorageKind, StoredCheckpoint, TargetIdentity, Timestamp, Transition,
 };
 use scud_store::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot, resolve};
 use tempfile::TempDir;
@@ -47,6 +47,7 @@ fn new_root(request: &str, image: char) -> NewRoot {
             index_digest: digest('e'),
             manifest_digest: digest(image),
         },
+        restored_from: None,
         repositories: Vec::new(),
         shares: Vec::new(),
         backend: "podman".parse().unwrap(),
@@ -225,7 +226,7 @@ fn another_owner_or_runtime_is_refused() {
         as_bob.read(),
         Err(EnvironmentError::OtherAuthority { .. })
     ));
-    fs::write(&path, contents.replace("\"format\":1", "\"format\":2")).unwrap();
+    fs::write(&path, contents.replace("\"format\":2", "\"format\":3")).unwrap();
     assert!(matches!(alice.read(), Err(EnvironmentError::Record(_))));
 }
 
@@ -391,15 +392,17 @@ fn an_interrupted_change_makes_a_root_unavailable() {
     };
     alice.advance(lock, NeedsRepair).unwrap();
     assert!(!usable());
-    for refused in [Running, Updating] {
-        assert_eq!(
-            alice.advance(lock, refused),
-            Err(EnvironmentError::IllegalTransition {
-                from: NeedsRepair,
-                to: refused
-            })
-        );
-    }
+    assert_eq!(
+        alice.advance(lock, Running),
+        Err(EnvironmentError::IllegalTransition {
+            from: NeedsRepair,
+            to: Running
+        })
+    );
+    // A repair is a change like any other, and can be interrupted like one.
+    alice.advance(lock, Updating).unwrap();
+    assert!(!usable());
+    alice.advance(lock, NeedsRepair).unwrap();
     alice.advance(lock, Ready).unwrap();
     assert!(usable());
     let started = alice.begin_removal(lock).unwrap();
@@ -478,7 +481,7 @@ fn the_whole_table_of_steps_is_what_the_design_draws() {
             "ready: running updating superseded archived removing",
             "running: ready",
             "updating: ready needs-repair",
-            "needs-repair: ready superseded removing",
+            "needs-repair: ready updating superseded removing",
             "superseded: removing",
             "archived: removing",
             "removing: removed",
@@ -517,6 +520,20 @@ fn one_request_has_one_root() {
     };
     assert_eq!(alice.allocate(&place, other_release).err(), conflict);
     let as_successor = successor(&find(&alice, "dev").identity());
+    drop(lock);
+    // A rebuild and a way back to a checkpoint are two things.
+    let (lock, _) = allocate(&alice, &as_successor, new_root("r2", 'a'));
+    alice.promote(&lock, guest(), packages("1")).unwrap();
+    let restored = NewRoot {
+        restored_from: Some("cp-1".parse().unwrap()),
+        ..new_root("r2", 'a')
+    };
+    assert_eq!(
+        alice.allocate(&as_successor, restored).err(),
+        Some(EnvironmentError::RequestConflict {
+            request: "r2".parse().unwrap(),
+        })
+    );
     assert_eq!(
         alice.allocate(&as_successor, new_root("r1", 'a')).err(),
         conflict
@@ -612,8 +629,91 @@ fn readers_see_one_complete_generation_whenever_the_writer_dies() {
 
     // What a writer that dies before the rename leaves behind is never read.
     let new = directory.path().join("1000/registry.json.new");
-    fs::write(&new, "{\"format\":1,\"rev").unwrap();
+    fs::write(&new, "{\"format\":2,\"rev").unwrap();
     complete(alice.read().unwrap());
+}
+
+/// The file is one that Scud wrote before there were checkpoints.
+#[test]
+fn the_first_format_is_upgraded_and_its_file_stays() {
+    let old = include_str!("fixtures/registry-format-1.json");
+    let directory = tempfile::tempdir().unwrap();
+    let alice = registry(&directory, ALICE);
+    let path = directory.path().join("1000/registry.json");
+    let backup = directory.path().join("1000/registry.json.format-1");
+    fs::create_dir(directory.path().join("1000")).unwrap();
+    fs::write(&path, old).unwrap();
+
+    let before = alice.read().unwrap();
+    let play = find(&alice, "play");
+    assert_eq!(
+        (play.state, play.environment.current),
+        (EnvironmentState::Ready, Some(Generation(2)))
+    );
+    assert!(play.environment.checkpoints.is_empty());
+    // Neither a look nor a change that is refused writes anything.
+    alice.rename(&play.identity(), &name("work")).unwrap_err();
+    assert_eq!(fs::read_to_string(&path).unwrap(), old);
+    assert!(!backup.exists());
+
+    alice.rename(&play.identity(), &name("game")).unwrap();
+    assert_eq!(fs::read_to_string(&backup).unwrap(), old);
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("\"format\":2"));
+    let after = alice.read().unwrap();
+    for (old, new) in before.views().iter().zip(after.views()) {
+        assert_eq!(old.environment, new.environment);
+    }
+    // The old file is not touched again.
+    alice.rename(&play.identity(), &name("play")).unwrap();
+    assert_eq!(fs::read_to_string(&backup).unwrap(), old);
+    fs::write(&path, old.replacen("\"format\": 1", "\"format\": 0", 1)).unwrap();
+    assert!(matches!(alice.read(), Err(EnvironmentError::Record(_))));
+}
+
+#[test]
+fn an_unfinished_checkpoint_is_found_once_nobody_makes_it_any_more() {
+    let directory = tempfile::tempdir().unwrap();
+    let alice = registry(&directory, ALICE);
+    let dev = create(&alice, "dev", 'a').identity();
+    let lock = alice.claim(&dev).unwrap();
+    let now = || Timestamp::from(std::time::UNIX_EPOCH);
+    let by = CheckpointRequester::Update;
+    let (made, _) = alice
+        .begin_checkpoint(&lock, by, now(), packages("1"))
+        .unwrap();
+    assert_eq!(made.stored, None);
+    // Whoever makes it has the environment.
+    assert!(alice.unfinished_checkpoints().unwrap().is_empty());
+    drop(lock);
+    let [(lock, found)] = &alice.unfinished_checkpoints().unwrap()[..] else {
+        panic!("not one")
+    };
+    assert_eq!((found, lock.environment()), (&made, &dev.environment_id));
+    alice.drop_checkpoint(lock, &made.id).unwrap();
+    assert!(alice.finish_checkpoint(lock, &made.id, stored()).is_err());
+
+    let (kept, _) = alice
+        .begin_checkpoint(lock, by, now(), packages("1"))
+        .unwrap();
+    alice.finish_checkpoint(lock, &kept.id, stored()).unwrap();
+    let snapshot = alice.read().unwrap();
+    let item = snapshot
+        .storage()
+        .into_iter()
+        .find(|one| one.kind == StorageKind::Checkpoint);
+    let item = item.unwrap();
+    assert_eq!(
+        (item.name, item.owner, item.bytes),
+        (kept.image, Some(dev.environment_id), Some(7))
+    );
+}
+
+fn stored() -> StoredCheckpoint {
+    StoredCheckpoint {
+        digest: format!("sha256:{}", "c".repeat(64)).parse().unwrap(),
+        bytes: 7,
+    }
 }
 
 /// Both looked at the shares before either of them was recorded.

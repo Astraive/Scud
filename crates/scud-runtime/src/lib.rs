@@ -5,6 +5,8 @@
 //! approved, the machine has to be able to hold a root, the root is recorded, built, looked at
 //! from inside, and only then becomes the one that its name stands for.
 
+mod checkpoint;
+mod entries;
 mod environments;
 mod exec;
 mod guest;
@@ -15,6 +17,7 @@ mod share;
 
 use environments::random_digits;
 
+pub use checkpoint::{Checkpoints, Taken};
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
 pub use exec::{Ended, Job};
 pub use guest::{PackageManager, dnf};
@@ -26,7 +29,7 @@ pub use share::Sharing;
 
 use std::process::Child;
 
-use scud_core::{BackendId, BaseImage, EnvironmentError, RuntimeReport, Share};
+use scud_core::{BackendId, BaseImage, EnvironmentError, ImageDigest, RuntimeReport, Share};
 
 type Result<T> = std::result::Result<T, EnvironmentError>;
 
@@ -36,11 +39,27 @@ pub struct Container<'a> {
     pub name: &'a str,
     /// What Scud writes on it, so that it later removes only its own.
     pub owner: &'a str,
-    pub image: &'a BaseImage,
+    pub image: RootImage<'a>,
     /// The volume that holds `/home`.
     pub home: Option<&'a str>,
     /// The directories of the user that the root sees. There is nothing else from outside.
     pub shares: &'a [Share],
+}
+
+/// What a container starts from. It is always one exact content and never a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootImage<'a> {
+    Approved(&'a BaseImage),
+    /// What [`Runtime::store`] returned for the same owner.
+    Checkpoint(&'a ImageDigest),
+}
+
+/// What storing the writable part of a container would take.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cost {
+    pub bytes: u64,
+    /// What there is too little of, for people.
+    pub problems: Vec<String>,
 }
 
 /// A program inside a started root. It runs as root there, which is the user outside.
@@ -101,6 +120,19 @@ pub trait Runtime: Sync {
     /// unprivileged, with nothing of the host in it.
     fn create(&self, container: &Container) -> Result<String>;
 
+    /// What [`store`](Self::store) would take, and whether there is room for it.
+    fn measure(&self, name: &str) -> Result<Cost>;
+
+    /// Stores a stopped container as an image with this name and owner, without its volumes and
+    /// the directories of the user. All of it is on the disk when this returns.
+    fn store(&self, name: &str, owner: &str, image: &str) -> Result<ImageDigest>;
+
+    /// Whether an image of this owner with exactly this content is here.
+    fn holds(&self, image: &ImageDigest, owner: &str) -> Result<bool>;
+
+    /// Removes a stored image if it exists and has this owner.
+    fn remove_image(&self, image: &str, owner: &str) -> Result<()>;
+
     /// Starts it, and stops it again if anything of the host can be reached from inside but these
     /// shares. Each of them has to be the directory at its source, with no symbolic link on the
     /// way to it, because a program can have put one there since the last start.
@@ -143,7 +175,8 @@ pub trait Runtime: Sync {
     /// started with this variable, as in `NAME=value`. No program of the container answers this.
     fn find(&self, name: &str, variable: &str) -> Result<Vec<(u32, bool)>>;
 
-    /// The runtime's own word for the container's state, or `absent`.
+    /// The runtime's own word for the container's state, or `absent`. It waits while the container
+    /// is being stored.
     fn state(&self, name: &str) -> Result<String>;
 
     /// Removes a container if it exists and has this owner. The runtime itself refuses one that

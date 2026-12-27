@@ -39,6 +39,15 @@
 | Native candidate | `jq` 1.8.2-1, SHA-256 `b973a5d304f6…`, `trusted-release` |
 | Neighbors | Ubuntu, Debian, Fedora and the host: unchanged |
 
+## The data in `/home`
+
+Of 2026-12-25, from revision `a3271a983ddf79db6c3db8498c0c6f5bd9b18f1d`, on [the runner](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170392262) and in [the Arch VM](https://github.com/Astraive/Scud/actions/runs/51809323311/job/160170391952), a **KVM guest**. A file of two lines in `/home/kept`, with the mode 0640 and the name of the distribution in it, was written when the root was new. Its bytes, owner, mode and time were read again without Scud and were the same each time:
+
+- after `scud install jq`, after `jq` and its dependencies were removed, and after `scud env rebuild kali`, in the new root;
+- after `scud env remove kali`, in the volume itself. That was all that Podman still had of the environment, and only the test deleted it.
+
+Ubuntu's root had a file of its own in the same run.
+
 ## Cleanup
 
 The test removed its environments and volumes; no container or volume of Scud was left. The runner and the VM's disk are thrown away.

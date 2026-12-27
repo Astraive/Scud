@@ -5,6 +5,8 @@ case $3 in
     '') if [ -s "$2" ]; then cat "$2"; else cat "$replies/configuration" 2>/dev/null || echo '[options]'; fi ;;
     LogFile) echo "$replies/pacman.log" ;;
     DBPath) echo "$replies/" ;;
+    RootDir) echo / ;;
+    CacheDir) printf '%s\n' "$replies/cache/" /mnt/cache/ ;;
     --repo-list) printf 'core\nextra\n' ;;
     --repo) cat "$replies/$5.$4" 2>/dev/null || { [ "$5" != Usage ] || echo All; } ;;
     SigLevel) printf 'PackageRequired\nPackageTrustedOnly\nDatabaseOptional\n' ;;

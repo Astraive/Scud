@@ -10,6 +10,7 @@
 
 mod access;
 mod backend;
+mod diagnosis;
 mod digest;
 mod envelope;
 mod environment;
@@ -22,6 +23,7 @@ mod inventory;
 mod placement;
 mod plan;
 mod receipt;
+mod recovery;
 mod reuse;
 mod router;
 mod runtime;
@@ -37,12 +39,18 @@ pub use backend::{
     Backend, BackendFailure, Capability, InstallReason, InstalledPackage, Lookup, Operation,
     PackageCandidate, PackageDetail, PackageIndex, PackageRequest, StateCode,
 };
+pub use diagnosis::{
+    CheckpointNow, Concern, ConcernCode, Diagnosis, Examination, InspectedAction,
+    InspectedApproval, InspectedChange, InspectedOutcome, InspectedPackage, InspectedPlace,
+    InspectedPlan, InspectedRecovery, InspectedStep, InspectedSystem, InspectedText, Inspection,
+    LeftOut, NativeLock, TextKind,
+};
 pub use digest::{Digest, DigestError};
-pub use envelope::{Diagnostic, Envelope, Payload, SCHEMA_VERSION, Severity};
+pub use envelope::{Diagnostic, Envelope, Payload, RootResults, SCHEMA_VERSION, Severity};
 pub use environment::{
     BaseImage, Environment, EnvironmentError, EnvironmentPayload, EnvironmentState,
-    EnvironmentView, GuestIdentity, ImageDigest, Keyring, OwnedStorage, Repository, Retirement,
-    RootGeneration, StorageKind, Transition,
+    EnvironmentView, GuestIdentity, ImageDigest, Keyring, LostOperation, OwnedStorage, Repository,
+    Retirement, RootGeneration, StorageKind, Transition,
 };
 pub use error::{Cause, Domain, Error, Retry};
 pub use export::{
@@ -52,8 +60,8 @@ pub use export::{
 };
 pub use history::{Authority, Event, HistoryError, TransactionState};
 pub use identifier::{
-    BackendId, EnvironmentId, EnvironmentName, ExportId, IdentifierError, PackageName,
-    RepositoryName, RequestId, SourceId,
+    BackendId, CheckpointId, EnvironmentId, EnvironmentName, ExportId, IdentifierError,
+    PackageName, RepositoryName, RequestId, SourceId,
 };
 pub use intent::{
     Dependent, Intent, KeptData, Release, Removal, Requester, RequesterError, Retention,
@@ -70,6 +78,7 @@ pub use plan::{
     PackageChange, Plan, PlanId, PlanIdError, Policy, Proposal, SignatureVerdict, SourceTrust,
 };
 pub use receipt::{Asked, Completion, Ending, Outcome, OutcomeState, Receipt};
+pub use recovery::{Checkpoint, CheckpointRequester, NoRecovery, Recovery, StoredCheckpoint};
 pub use reuse::{EnvironmentFit, EnvironmentProposal, Misfit, ProposedEnvironment};
 pub use router::{Answer, Router};
 pub use runtime::{

@@ -93,8 +93,12 @@ fn unsafe_options(dump: &str) -> Vec<String> {
     dump.lines()
         .filter_map(|line| {
             let (option, value) = line.trim_end_matches(';').split_once(' ')?;
-            // Every file in this list is a package list that belongs to no repository.
-            if option.eq_ignore_ascii_case("APT::Sources::With::") {
+            // Every file in this list is a package list that belongs to no repository. APT also
+            // takes one that has a name or is the value of the list itself.
+            let name = option.to_ascii_lowercase();
+            if name.starts_with("apt::sources::with::")
+                || name == "apt::sources::with" && value != "\"\""
+            {
                 return Some(format!("APT's option {option} adds {value}"));
             }
             let option = UNSAFE_OPTIONS
@@ -161,6 +165,7 @@ fn sources(path: &str, text: &str) -> std::result::Result<Vec<Repository>, Strin
         .collect()
 }
 
+/// Every installed package. Kept configuration files alone are no package.
 pub fn installed(run: Run) -> Result<Vec<InstalledPackage>> {
     let installed = run(&[
         "/usr/bin/dpkg-query",
@@ -173,8 +178,10 @@ pub fn installed(run: Run) -> Result<Vec<InstalledPackage>> {
 
 fn inventory(installed: &str, manual: &str) -> Result<Vec<InstalledPackage>> {
     let manual: BTreeSet<_> = manual.lines().map(str::trim).collect();
+    let is_package = |line: &&str| !line.ends_with("\tconfig-files");
     let packages: Vec<_> = installed
         .lines()
+        .filter(is_package)
         .map(|line| match line.split('\t').collect::<Vec<_>>()[..] {
             [name, version, arch, "installed"] if !name.is_empty() && !version.is_empty() => {
                 let explicit =
@@ -281,13 +288,26 @@ mod tests {
             "Acquire::AllowInsecureRepositories \"true\";\nAcquire::check-valid-until \"no\";\n",
         );
         assert_eq!(found.len(), 2, "{found:?}");
-        let more = "APT::Sources::With \"\";\nAPT::Sources::With:: \"/tmp/Packages\";\n";
-        assert_eq!(unsafe_options(more).len(), 1);
+        // APT reads a package list from each of these, as APT 2.8 showed.
+        for option in [
+            "APT::Sources::With::",
+            "APT::Sources::With::extra",
+            "apt::sources::with::x",
+            "APT::Sources::With",
+        ] {
+            let more = format!("{option} \"/tmp/Packages\";\n");
+            assert_eq!(unsafe_options(&more).len(), 1, "{option}");
+        }
+        assert_eq!(
+            unsafe_options("APT::Sources::With \"\";\n"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
     fn half_installed_packages_are_no_inventory() {
-        let good = "apt\t2.8.3\tamd64\tinstalled\ntzdata\t2025b\tall\tinstalled\n";
+        let good = "apt\t2.8.3\tamd64\tinstalled\ntzdata\t2025b\tall\tinstalled\n\
+            nano\t7.2\tamd64\tconfig-files\n";
         let packages = inventory(good, "apt\n").unwrap();
         let reasons: Vec<_> = packages.iter().map(|package| package.reason).collect();
         assert_eq!(

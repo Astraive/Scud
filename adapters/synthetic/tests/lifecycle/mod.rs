@@ -171,6 +171,17 @@ fn an_approved_plan_is_applied_once_and_its_result_is_observed() {
     let one = shell.json(&format!("history {id}"));
     assert_eq!(one["payload"]["operations"].as_array().unwrap().len(), 1);
     assert_eq!(code(&shell.json("history absent")), "unknown-operation");
+    // There is no way back from it, and a refusal is all that happens.
+    let back = shell.json(&format!("rollback {id} --yes"));
+    assert_eq!(code(&back), "rollback-of-host", "{back}");
+    let answers = back["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(answers.contains("administrator"), "{answers}");
+    assert_eq!(shell.history(), std::slice::from_ref(&receipt));
+    let shown = shell.run(&format!("history {id}")).stdout;
+    assert!(
+        shown.contains("no way back: Scud takes no checkpoint of the host"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -505,7 +516,10 @@ fn an_interrupted_change_stays_unresolved_until_it_is_inspected() {
     assert_eq!(found["outcome"]["state"], "needs-repair");
     assert_eq!(
         found["outcome"]["problems"],
-        json!(["expected oniguruma 6.9.10-1 (dependency), found nothing"])
+        json!([
+            "expected oniguruma 6.9.10-1 (dependency), found nothing",
+            "why it stopped is unknown"
+        ])
     );
     assert_eq!(shell.applied(), 0);
     assert_eq!(shell.json("reconcile")["status"], "unchanged");
@@ -551,7 +565,10 @@ fn an_unheard_end_is_looked_up_in_the_native_log() {
             "last hooks may not have finished: 90-mkinitcpio-install.hook",
         ),
         (logged(&[]), "last hooks may not have finished"),
-        (json!({ "kind": "missing" }), "did not end properly"),
+        (
+            json!({ "kind": "missing" }),
+            "did not end properly, so scripts and hooks may not have run\nwhy it stopped is unknown",
+        ),
     ] {
         let shell = interrupted(ending);
         let inspected = shell.json("reconcile");
@@ -559,10 +576,9 @@ fn an_unheard_end_is_looked_up_in_the_native_log() {
         // The log cannot say that everything ran, so this is never a plain success.
         assert_eq!(code(&inspected), "needs-repair");
         assert_eq!(found["outcome"]["state"], "needs-repair");
-        let [problem] = &found["outcome"]["problems"].as_array().unwrap()[..] else {
-            panic!("one problem: {found}")
-        };
-        assert!(problem.as_str().unwrap().contains(expected), "{problem}");
+        let problems = found["outcome"]["problems"].as_array().unwrap();
+        let problems: Vec<_> = problems.iter().filter_map(Value::as_str).collect();
+        assert!(problems.join("\n").ends_with(expected), "{problems:?}");
         assert_eq!(found["completion"], Value::Null);
     }
 }
@@ -570,8 +586,9 @@ fn an_unheard_end_is_looked_up_in_the_native_log() {
 #[test]
 fn a_beginning_without_an_end_is_not_called_untouched() {
     for (ending, state, problems) in [
-        ("started", "needs-repair", 4),
-        ("missing", "not-applied", 3),
+        ("started", "needs-repair", 5),
+        ("prepared", "needs-repair", 5),
+        ("missing", "not-applied", 4),
     ] {
         let shell = interrupted(json!({ "kind": ending }));
         let shell = shell.with(|e| e["ending"] = json!({ "kind": ending }));
@@ -589,6 +606,19 @@ fn a_beginning_without_an_end_is_not_called_untouched() {
         e["ending"] = json!({ "kind": "started" });
     });
     let outcome = &shell.install()["payload"]["receipt"]["outcome"];
+    assert_eq!(outcome["state"], "needs-repair", "{outcome:#}");
+
+    // And when it saw that, but the packages could be read only later, for example because of a
+    // lock that was left behind.
+    let shell = self::shell(|e| {
+        e["apply"] = json!("pacman-interrupted");
+        e["failureAfter"] = json!("busy");
+    });
+    assert_eq!(code(&shell.install()), "operation-unresolved");
+    let shell = shell.with(|e| e["ending"] = json!({ "kind": "started" }));
+    let inspected = shell.json("reconcile");
+    let outcome = &inspected["payload"]["operations"][0]["outcome"];
+    assert_eq!(outcome["changes"], json!([]));
     assert_eq!(outcome["state"], "needs-repair", "{outcome:#}");
 }
 
