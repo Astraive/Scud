@@ -357,8 +357,8 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
-| `cleanup-failed` | Warning: an unfinished root or checkpoint of an environment could not be removed yet. |
-| `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
+| `cleanup-failed` | Warning: an unfinished root or checkpoint of an environment, or a checkpoint that an update has replaced, could not be removed yet. |
+| `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `oci-runtime-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
 | `package-not-installed` | The environment does not have the package, so nothing can keep or export it. |
 | `intent-unknown` | This requester did not ask for the package there. |
 | `export-unknown` | There is no such export. |

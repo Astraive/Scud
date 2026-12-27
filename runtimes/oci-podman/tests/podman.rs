@@ -14,10 +14,11 @@ use std::{
 };
 
 use scud_core::{
-    EnvironmentError, EnvironmentState, EnvironmentView, InstalledPackage, Owner, Share, Timestamp,
+    CheckpointId, CheckpointRequester, EnvironmentError, EnvironmentState, EnvironmentView,
+    InstalledPackage, Owner, Share, Timestamp,
 };
 use scud_runtime::{
-    ApprovedImages, Built, Container, Environments, Order, RootImage, Runtime, prove,
+    ApprovedImages, Built, Checkpoints, Container, Environments, Order, RootImage, Runtime, prove,
 };
 use scud_runtime_podman::Podman;
 use scud_store::{EnvironmentRegistry, Place};
@@ -76,6 +77,15 @@ impl Lab {
     }
 
     fn build(&self, place: Place, request: &str) -> Result<Built, EnvironmentError> {
+        self.build_from(place, request, None)
+    }
+
+    fn build_from(
+        &self,
+        place: Place,
+        request: &str,
+        restore: Option<CheckpointId>,
+    ) -> Result<Built, EnvironmentError> {
         let order = Order {
             request_id: request.parse().unwrap(),
             place,
@@ -83,7 +93,7 @@ impl Lab {
             release: "24.04".to_owned(),
             arch: env::consts::ARCH.to_owned(),
             shares: Vec::new(),
-            restore: None,
+            restore,
         };
         self.with(|environments| environments.build(&order, &mut |line| println!("{line}")))
     }
@@ -199,6 +209,54 @@ fn a_root_is_built_replaced_and_removed() {
         volume
     );
     podman(&["volume", "rm", volume]);
+}
+
+/// Podman hands the options of a mount on to the program that starts the container, and not every
+/// one accepts the same.
+#[test]
+#[ignore = "needs rootless Podman, crun and runc"]
+fn every_qualified_oci_runtime_starts_a_later_root() {
+    for runtime in ["crun", "runc"] {
+        let mut lab = Lab::new(approved());
+        let settings = lab.directory.path().join("containers.conf");
+        fs::write(&settings, format!("[engine]\nruntime = \"{runtime}\"\n")).unwrap();
+        lab.podman = Podman::default().with_variable("CONTAINERS_CONF", settings);
+        let report = lab.podman.probe();
+        println!("{:?}", report.oci_runtime);
+        assert!(report.oci_runtime.as_ref().unwrap().starts_with(runtime));
+        assert!(report.is_ready(), "{:?}", report.problems);
+
+        let first = lab.create().unwrap().environment;
+        let root = first.environment.root().root.clone();
+        let inside = |root: &str, script: &str| {
+            lab.podman.start(root, &[]).unwrap();
+            let text = lab.podman.run(root, &["/bin/sh", "-c", script]).unwrap();
+            lab.podman.stop(root).unwrap();
+            text
+        };
+        // Ubuntu's image has a directory in `/home`, and only the first root brings it.
+        assert_eq!(inside(&root, "ls /home; rm -rf /home/*"), "ubuntu");
+        let checkpoints = Checkpoints {
+            registry: &lab.registry(),
+            runtime: &lab.podman,
+        };
+        let taken = checkpoints.take(
+            &first.identity(),
+            CheckpointRequester::User,
+            None,
+            Timestamp::from(SystemTime::now()),
+            &mut |line| println!("{line}"),
+        );
+        let checkpoint = taken.unwrap().checkpoint.id;
+        let successor = Place::Successor(first.identity());
+        let second = lab.build(successor, "r2").unwrap().environment;
+        assert_eq!(inside(&second.environment.root().root, "ls -A /home"), "");
+        let successor = Place::Successor(second.identity());
+        let third = lab.build_from(successor, "r3", Some(checkpoint));
+        let third = third.unwrap().environment;
+        assert_eq!(inside(&third.environment.root().root, "ls -A /home"), "");
+        lab.remove(&third);
+    }
 }
 
 #[test]
