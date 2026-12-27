@@ -64,5 +64,6 @@ The Arch root was a copy that was discarded, and the sealed one had the same dig
 
 - **A real loss of power on a physical machine.** Killing QEMU loses what the guest has not written yet, but its disk is a file on a machine that goes on. In the native case the disk was synchronized first, so that every run has the same moment. What pacman had not written then is only in `faults.py`, as an empty record of a package.
 - **A guest that is repaired from a rescue medium with `arch-chroot`.** The repairs in the Arch root ran in a chroot, but not after a power cut.
+- **dpkg or RPM out of room inside a root.** The disk was that of Podman's storage, and both times Podman stopped first. So nobody saw what dpkg itself says then, and the branch of the test for that never ran. On Arch pacman itself ran out of room.
 - **Debian and Kali.** They have the adapter of Ubuntu.
 - **aarch64.**
