@@ -27,6 +27,7 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | 3. Killed between two roots | Containers | Scud was killed with `SIGKILL` after its line `2 of 2`. The first root had the newer package and the second one the old one. The same command with the same request was `unchanged` for the first and `success` for the second, with one operation more in the history. |
 | 4. Nothing left | Containers and VM | Then every root was `unchanged`, and so was the whole, with exit code 3. In the VM these were the two roots and the host. |
 | 4. One that could not be asked | VM | With pacman's lock there and `--wait 0`, the two roots were `unchanged`, the host was `failed` with `backend-busy`, and the whole was `failed` with exit code 7. |
+| Interruption before a change | [Containers](https://github.com/Astraive/Scud/actions/runs/52089507368/job/161064709825) at `1c6490de`, 2026-12-27 | `SIGINT` went to Scud's whole group of processes while Podman took the checkpoint of the first root. Scud said at once that it was interrupted. Both roots were `not-started` with their old packages, the history had no new operation, and Podman had no new checkpoint. |
 | Interruption | Containers | `SIGINT` went to Scud's whole group of processes while the first root changed. That change came to its end as `success`, the second root was `not-started` with its old package, and the whole was `partial`. |
 | The way back | Containers and VM | The preview had a checkpoint for each environment and `native-host` for the host. Afterwards the entry of each updated environment named the one checkpoint that Podman had of it, `lost` had none, and the receipt of the host said `native-host`. |
 | Without a checkpoint | Containers | While `sleep` ran in one root, its entry was `failed` with `checkpoint-failed`, which named `sleep`, and its package was the old one. The preview with `--no-checkpoint` named a command with the same option. With it the root was updated, its entry said `declined`, and it had no new checkpoint. |
@@ -40,6 +41,9 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | Every combination of the ends of three roots has the right status for the whole | `envelope.rs` in `scud-core`, 1,728 combinations |
 | Only a root whose plan is named is changed; a plan of no root is a warning; `--env` and `--scope` do not go with `--all` | `only_a_named_plan_is_carried_out` |
 | After an interruption the rest is `not-started`; before the first turn nothing has changed | `an_interruption_leaves_the_rest_not_started` |
+| An interruption at each of the moments at which Scud looks for one leaves every root either updated or `not-started`, and no checkpoint that nobody needs | `an_interruption_before_a_change_begins_leaves_that_root_too` |
+| An interruption ends the wait for another Scud that has the lock. No operation is recorded, and the entry has the plan. | `an_interruption_ends_the_wait_for_another_scud`, with the real program and a signal in [process.rs](../../adapters/synthetic/tests/process.rs) |
+| A root whose checkpoint fails after the approval still has its plan, and nothing calls that plan outdated | `each_root_shows_its_way_back_and_loses_it_only_on_demand` |
 | On a terminal each root is a question of its own, and Ctrl+C at a question ends the command in order | `on_a_terminal_each_root_is_a_question_of_its_own`; the second one with the real program on a terminal in [process.rs](../../adapters/synthetic/tests/process.rs) |
 | An environment that is not finished, a host that does not answer and a registry that cannot be read are each an entry and no success | `everything_is_up_to_date_only_if_every_root_says_so`, `a_record_of_environments_that_cannot_be_read_is_no_success` |
 | Each root shows its way back in a preview, a refusal and a receipt. A program that runs stops every environment, and `--no-checkpoint` none. Each operation leads back to its own checkpoint. | `each_root_shows_its_way_back_and_loses_it_only_on_demand` |
@@ -52,6 +56,8 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | [Runner](https://github.com/Astraive/Scud/actions/runs/51836365966/job/160256806857) | After the diagnosis, before the interruptions | The test wanted to make a package old that was old already. |
 | [Runner](https://github.com/Astraive/Scud/actions/runs/51837570111/job/160260659293) | `scud doctor` after `scud list` | An error in Scud, see [SCUD-TXN-007](scud-txn-007.md#what-the-runs-found) |
 | [VM](https://github.com/Astraive/Scud/actions/runs/51846899991/job/160290440367) | Before any check | Arch's archive did not answer, so Podman could not be installed in the VM. |
+
+The review of the pull request found three more: an interruption was only noticed between two roots, a plan that was approved and could not be carried out was called outdated, and a record that could not be written after a change looked like a refusal. The first two have the tests above. The third one is corrected too, and its test, with a full disk, comes with SCUD-TXN-002.
 
 ## Cleanup
 
