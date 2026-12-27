@@ -55,4 +55,5 @@ A test puts a marker into every text of an operation and of its root, one after 
 - What the inside of a root would show, such as a damaged file or a missing package list, is not found.
 - A repair of the host with pacman itself is not seen here. `scud repair` finds it in pacman's log and settles the operation without a change.
 - A path with a space in it is replaced up to the space, unless it is a shared directory itself.
+- An address with a password that has a raw `/`, a space or a `<` in it is not valid, and that sign ends its first part. If only digits are before a raw `/`, they look like a port: `http://alice:1234/x@mirror` becomes `http://alice:1234/[...]`, with the user's own name as `[user]`. What is behind a space or a `<` is shown.
 - An address without `://`, such as `mirror.example/repo?token=…` or `git@host:path`, is not recognized.

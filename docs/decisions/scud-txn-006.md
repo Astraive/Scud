@@ -26,7 +26,7 @@ What an earlier run of the same request changed counts as changed. Every status 
 
 ## Approval
 
-An approval counts for one plan of one root. On a terminal each root is a question of its own. Otherwise `--plan` is given once for each root. There is no ID for all plans together: it would be an approval of whatever the roots have in common, and one changed root would make it worthless for the others.
+An approval counts for one plan of one root. On a terminal each root is a question of its own. Otherwise `--plan` is given once for each root. There is no ID for all plans together: it would be an approval of whatever the roots have in common, and one changed root would make it worthless for the others. An approved plan that belongs to no root gets the warning `stale-plan`, but only if every root has shown its plan: as long as one has not, for example because it is `not-started`, nobody knows whether the plan is its own.
 
 Every root that could be planned has its plan or receipt in the result, also if its checkpoint, a download or a lock then stood in the way.
 
