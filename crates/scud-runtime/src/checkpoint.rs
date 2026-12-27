@@ -110,9 +110,11 @@ impl Checkpoints<'_> {
                 })
             }
             Err(error) => {
-                // If this fails too, the next command tries again: the record still says that the
-                // checkpoint is not finished.
-                self.discard(&lock, &checkpoint)?;
+                // The next command tries again: the record still says that the checkpoint is not
+                // finished.
+                if let Err(left) = self.discard(&lock, &checkpoint) {
+                    progress(&format!("{} is still there: {left}", checkpoint.id));
+                }
                 Err(error)
             }
         }
@@ -201,19 +203,24 @@ impl Checkpoints<'_> {
     }
 
     /// Removes the older checkpoints that updates took by themselves. Those that a root still
-    /// needs stay.
-    pub fn keep_newest(&self, target: &TargetIdentity, newest: &CheckpointId) -> Result<()> {
+    /// needs stay. The answer has the ones that could not be removed, and why.
+    pub fn keep_newest(
+        &self,
+        target: &TargetIdentity,
+        newest: &CheckpointId,
+    ) -> Result<Vec<(CheckpointId, EnvironmentError)>> {
         let view = self.registry.read()?.current(target)?;
         let checkpoints = view.environment.checkpoints.iter();
         let older = checkpoints
             .filter(|one| one.requested_by == CheckpointRequester::Update && one.id != *newest);
+        let mut left = Vec::new();
         for checkpoint in older {
             match self.remove(target, &checkpoint.id) {
                 Ok(_) | Err(EnvironmentError::CheckpointInUse { .. }) => {}
-                Err(error) => return Err(error),
+                Err(error) => left.push((checkpoint.id.clone(), error)),
             }
         }
-        Ok(())
+        Ok(left)
     }
 
     /// Removes what is left of checkpoints whose command was killed. The environments themselves
