@@ -332,4 +332,28 @@ fn free_text_is_shown_only_on_demand_and_without_what_is_known() {
         assert!(text.lines().any(|found| found == line), "{line}\n{text}");
     }
     assert!(text.contains("Scripts can print anything"), "{text}");
+
+    // The directories are still known when the environment is gone.
+    let line = format!("inspect {id} --messages");
+    let shown = |line: &str| {
+        let payload = shell.ask(line)["payload"].clone();
+        (payload["messages"].clone(), payload["leftOut"].clone())
+    };
+    let before = shown(&line);
+    let removed = shell.json(&format!("remove {MARKER} --yes"));
+    assert_eq!(removed["status"], "success", "{removed:#}");
+    assert_eq!(shown(&line), before);
+    // Without them, nothing is promised about the messages.
+    let registry = shell.path("user/registry.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
+    record["environments"] = json!([]);
+    record["names"] = json!({});
+    for (broken, expected) in [
+        ("{".to_owned(), "environment-record-unusable"),
+        (record.to_string(), "target-not-configured"),
+    ] {
+        fs::write(&registry, broken).unwrap();
+        assert_eq!(code(&shell.ask(&line)), expected);
+        assert_eq!(shell.ask(&format!("inspect {id}"))["status"], "success");
+    }
 }

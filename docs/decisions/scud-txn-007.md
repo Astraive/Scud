@@ -48,10 +48,11 @@ A test puts a marker into every text of an operation and of its root, one after 
 
 **It is not anonymous.** The packages of a machine say something about its owner, and the ID of an environment is the same in each report. The report says that it has to be read first. Nothing is sent anywhere, and there is no file.
 
-`--messages` adds the messages of the package manager, of its scripts and of Scud. Home directories, shared directories, the user's name and all of an address but its host are replaced. This finds only what Scud knows. A script can print anything, and the output says so. `scud history` stays the complete record.
+`--messages` adds the messages of the package manager, of its scripts and of Scud. Home directories, shared directories, the user's name and all of an address but its host are replaced. An address and a path end only at a space or at `<` and `>`, because most other signs are allowed in them, so sometimes too much is replaced. The shared directories come from the record of the environment, which stays when it is removed. If that record cannot be read, there is no `--messages`. All of this finds only what Scud knows. A script can print anything, and the output says so. `scud history` stays the complete record.
 
 ## Limits
 
 - What the inside of a root would show, such as a damaged file or a missing package list, is not found.
 - A repair of the host by hand is not seen.
 - A path with a space in it is replaced up to the space, unless it is a shared directory itself.
+- An address without `://`, such as `mirror.example/repo?token=…` or `git@host:path`, is not recognized.
