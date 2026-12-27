@@ -479,7 +479,8 @@ impl Doctor<'_> {
             ConcernCode::NeedsRepair,
             format!(
                 "{} did not end as planned: operation {}. Installing the packages again also runs \
-                 their hooks. Scud does not see that, so this goes away with the next change that \
+                 their hooks, and pacman then calls those that were not installed before explicitly \
+                 installed. Scud does not see that, so this goes away with the next change that \
                  succeeds",
                 target.name,
                 ids.join(", ")
