@@ -101,3 +101,4 @@ If Scud has an approved image that could have the package, the preview has a **p
 - **The age is that of the fetch.** A mirror that serves the same old signed file for years stays `fetched`, and the first fetch accepts any old release with a valid signature, because Ubuntu and openSUSE state no end date. `publishedAt` shows how old it is.
 - **Nothing that is signed names the repository of an `rpm` source.** A mirror can serve another repository of the same distribution, signed by the same keys, and its packages then have the configured repository's name. Scud only refuses a list without a package for this architecture.
 - `expired` depends on this machine's clock.
+- **Only configured sources can expire.** The package lists of pacman and of an environment have no age limit. `scud search` and `scud info` show when each was published, and `scud install jq --env work` uses the ones that the environment has.
