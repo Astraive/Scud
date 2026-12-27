@@ -98,7 +98,8 @@ def full_disk(root):
     enter(root, *on_disk, "rm", f"{DISK}/filler")
     preview = lab.scud("repair", "--dry-run", user=on_disk)["payload"]
     expect(first in preview["repairs"] and {(a["effect"], a["name"]) for a in preview["plan"]["actions"]}
-           == {("reinstall", "scud-fill"), ("reinstall", "scud-room")}, "with room, both packages are installed again")
+           == {("reinstall", "scud-fill"), ("reinstall", "scud-room"), ("install", "scud-more")},
+           "with room, both packages are installed again, and the one that somebody had asked for comes after them")
     result = lab.scud("repair", "--plan", preview["plan"]["id"], user=on_disk)
     expect(result["status"] == "success" and first in result["payload"]["receipt"]["repairs"], "and that is a success")
     size = enter(root, *on_disk, "stat", "-c", "%s", f"{DISK}/room").stdout.strip()
