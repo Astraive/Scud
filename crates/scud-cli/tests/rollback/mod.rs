@@ -414,7 +414,8 @@ fn a_checkpoint_that_cannot_be_removed_is_reported_and_keeps_no_other() {
 
     shell.runtime.held().fails_at = None;
     shell.runtime.held().stuck.clear();
-    assert_eq!(codes(&shell.change("update --env work")), [""; 0]);
+    let done = shell.change("update --env work");
+    assert_eq!(done["diagnostics"], json!([]));
     assert_eq!((shell.checkpoints().len(), shell.images()), (1, 1));
 }
 
