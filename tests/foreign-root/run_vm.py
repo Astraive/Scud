@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proof"))
 from run_proof import HERE, SSH_PORT, USER_DATA, Machine, Stop, file_sha256, new_overlay  # noqa: E402
 
 PREPARE = """echo 'Server = {snapshot}/$repo/os/$arch' | sudo tee /etc/pacman.d/mirrorlist
-sudo pacman -Syu --noconfirm --needed podman
+sudo pacman -Syu --noconfirm --needed podman runc
 sudo install -m 755 /tmp/scud /tmp/podman-tests /usr/local/bin/
 """
 
@@ -91,7 +91,7 @@ def main():
         machine.shut_down()
         # The upgrade brought another kernel.
         machine = Machine(work, overlay)
-        packages = machine.operator("uname -r; pacman -Q podman crun linux").splitlines()
+        packages = machine.operator("uname -r; pacman -Q podman crun runc linux").splitlines()
         print(*packages, sep="\n")
         expect(f"podman {target['tools']['podman']}" in packages, "Podman is the pinned one")
 
