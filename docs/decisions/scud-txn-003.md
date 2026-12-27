@@ -42,9 +42,11 @@ In each case the environment is as usable as before, because its state does not 
 
 An update that was made removes the older checkpoints that updates took. One that was refused, or stopped before any change, removes its own instead, so that the way back from the update before is not lost. If nobody knows yet how it ended, or the package manager began and changed no package, both stay until the next update that was made. A checkpoint of the user stays. One that a root was made from stays with that root, because the root is built on it, unless Podman has lost that root.
 
+One that cannot be removed, such as when a container of the user holds it, does not keep the others. The update ends with the warning `cleanup-failed`, and the next one tries again.
+
 ## Going back
 
-A rollback is a rebuild with another base. The new root is recorded first, built, looked at from outside and from inside, and takes the place of the old one in one step. It has the same `/home` volume and the same shared directories, and it is refused if one of those directories is something else now. The packages have to be exactly those of the record, with the reasons why they are installed, and the repositories have to be the ones that were approved for that root. The settings of today still have to permit the source.
+A rollback is a rebuild with another base. The new root is recorded first, built, looked at from outside and from inside, and takes the place of the old one in one step. It has the same `/home` volume, also if that is empty by now, and the same shared directories, and it is refused if one of those directories is something else now. The packages have to be exactly those of the record, with the reasons why they are installed, and the repositories have to be the ones that were approved for that root. The settings of today still have to permit the source.
 
 - **From any state.** The old root does not have to work or to exist.
 - **An open operation first.** After another root is in place, nobody can see any more how a change of the old one ended. So `scud reconcile` comes first, as long as the old root is there. If it is not, the rollback is allowed, and `scud reconcile` later closes the operation with exactly that reason. This also holds after `env rebuild` and `env remove`, which used to leave such an operation open for good.

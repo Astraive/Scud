@@ -257,7 +257,12 @@ impl Backend for AptBackend<'_> {
         roots.checkpoint(target.identity(), plan, taken_at, progress)
     }
 
-    fn settle_checkpoint(&self, target: &Target, id: &CheckpointId, used: bool) -> Result<()> {
+    fn settle_checkpoint(
+        &self,
+        target: &Target,
+        id: &CheckpointId,
+        used: bool,
+    ) -> Result<Vec<String>> {
         self.roots.settle_checkpoint(target.identity(), id, used)
     }
 
