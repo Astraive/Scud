@@ -6,8 +6,8 @@ With `distributions`, only the environments that are not Ubuntu's are checked, a
 the host and an environment have. With `every-root`, only the commands that are about all roots at once, with `recovery`,
 only checkpoints and the way back to them, and with `repair`, only failures and what `scud repair` makes of them.
 
-Needs `scud` on the PATH, rootless Podman, skopeo, strace and sudo. It creates two more users and a small disk, so run
-it only on a machine that is thrown away, such as a GitHub runner.
+Needs `scud` on the PATH, rootless Podman, crun, runc, skopeo, strace and sudo. It creates two more users and a small
+disk, so run it only on a machine that is thrown away, such as a GitHub runner.
 """
 import hashlib
 import json
@@ -20,7 +20,7 @@ from every_root import MARKER, check_every_root
 from exports import check_exports, check_fedora_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
-from recovery import check_recovery
+from recovery import check_recovery, check_runc
 from repair import check_repair
 from routing import check_routing
 from slice import check_slice
@@ -178,6 +178,7 @@ def main():
         return
     if sys.argv[1:] == ["recovery"]:
         check_recovery(lab)
+        check_runc(lab)
         return
     if sys.argv[1:] == ["repair"]:
         def small():

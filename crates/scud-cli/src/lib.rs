@@ -15,7 +15,8 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::SystemTime,
+    thread,
+    time::{Duration, SystemTime},
 };
 
 use clap::{Parser, Subcommand, ValueEnum, error::ErrorKind};
@@ -300,7 +301,7 @@ pub struct Context<'a> {
     /// Where commands and desktop entries belong. Absent without a home directory.
     pub places: Option<Places>,
     /// Whether the user has interrupted Scud. After the first call, an interruption is only
-    /// noticed here, and a second one ends the process.
+    /// noticed, and a second one ends the process.
     pub interrupted: &'a dyn Fn() -> bool,
 }
 
@@ -408,23 +409,51 @@ impl End {
     }
 }
 
+const NOTICED: &[u8] =
+    b"\nInterrupted. A change that has begun comes to its end, and no other one \
+    starts. Interrupt again to end Scud at once.\n";
+
 /// Signals that ask this process to end, once it watches for them.
 #[derive(Default)]
-struct Interruption(OnceCell<Arc<AtomicBool>>);
+struct Interruption(OnceCell<Arc<Noticed>>);
+
+#[derive(Default)]
+struct Noticed {
+    signal: Arc<AtomicBool>,
+    is_said: AtomicBool,
+}
+
+impl Noticed {
+    fn look(&self) -> bool {
+        let noticed = self.signal.load(Ordering::Relaxed);
+        if noticed && !self.is_said.swap(true, Ordering::Relaxed) {
+            // Not through the standard library, because the result has its lock.
+            let _ = rustix::io::write(io::stderr(), NOTICED);
+        }
+        noticed
+    }
+}
 
 impl Interruption {
     fn watch(&self) -> bool {
         let noticed = self.0.get_or_init(|| {
-            let noticed = Arc::<AtomicBool>::default();
+            let noticed = Arc::<Noticed>::default();
             for signal in [SIGHUP, SIGINT, SIGTERM] {
                 // In this order the first signal is noticed and the second one ends the process.
                 // Without a handler, the first one does.
-                let _ = flag::register_conditional_default(signal, noticed.clone())
-                    .and_then(|_| flag::register(signal, noticed.clone()));
+                let _ = flag::register_conditional_default(signal, noticed.signal.clone())
+                    .and_then(|_| flag::register(signal, noticed.signal.clone()));
             }
+            // The rest of Scud can be busy for a long time.
+            let watcher = noticed.clone();
+            thread::spawn(move || {
+                while !watcher.look() {
+                    thread::sleep(Duration::from_millis(100));
+                }
+            });
             noticed
         });
-        noticed.load(Ordering::Relaxed)
+        noticed.look()
     }
 
     /// Whether there is something to read before an interruption. Without a watch, the

@@ -73,17 +73,7 @@ impl Shell {
 
     /// The plans that a preview of everything shows, by their root.
     fn plans(&self) -> Vec<(String, String)> {
-        let preview = self.ask("update --all --dry-run");
-        let roots = preview["payload"]["roots"].as_array().unwrap().iter();
-        roots
-            .map(|root| {
-                let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-                (
-                    text(&root["target"]["environmentId"]),
-                    text(&root["payload"]["plan"]["id"]),
-                )
-            })
-            .collect()
+        plans_of(&self.ask("update --all --dry-run"))
     }
 
     fn all(&self, options: &str) -> String {
@@ -101,6 +91,20 @@ fn ends(result: &Value) -> Vec<(String, &str, &str)> {
             let id = root["target"]["environmentId"].as_str().unwrap_or("-");
             let code = root["diagnostics"][0]["code"].as_str().unwrap_or("none");
             (id.to_owned(), root["status"].as_str().unwrap(), code)
+        })
+        .collect()
+}
+
+/// The plan of each entry, by its root.
+fn plans_of(result: &Value) -> Vec<(String, String)> {
+    let roots = result["payload"]["roots"].as_array().unwrap().iter();
+    roots
+        .map(|root| {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            (
+                text(&root["target"]["environmentId"]),
+                text(&root["payload"]["plan"]["id"]),
+            )
         })
         .collect()
 }
@@ -198,8 +202,8 @@ fn an_interruption_leaves_the_rest_not_started() {
     let mut shell = Shell::with_updates();
     let [first, second] = shell.turns();
     let line = shell.all("");
-    let asked = Arc::new(AtomicUsize::new(0));
-    shell.interrupted = Box::new(move || asked.fetch_add(1, Relaxed) >= 1);
+    let updated = shell.world().applied.clone();
+    shell.interrupted = Box::new(move || updated.load(Relaxed) >= 1);
     let result = shell.ask(&line);
     assert_eq!(
         ends(&result),
@@ -224,13 +228,73 @@ fn an_interruption_leaves_the_rest_not_started() {
 }
 
 #[test]
+fn an_interruption_before_a_change_begins_leaves_that_root_too() {
+    for looks in 0.. {
+        let mut shell = Shell::with_updates();
+        let [first, second] = shell.turns();
+        let line = shell.all("");
+        let asked = Arc::new(AtomicUsize::new(0));
+        shell.interrupted = Box::new(move || asked.fetch_add(1, Relaxed) >= looks);
+        let result = shell.ask(&line);
+        let found = ends(&result);
+        let done = found.iter().filter(|(_, end, _)| *end == "success").count();
+        let expected = |id: &String, turn: usize| match turn < done {
+            true => (id.clone(), "success", "none"),
+            false => (id.clone(), "rejected", "not-started"),
+        };
+        assert_eq!(found[..2], [expected(&first, 0), expected(&second, 1)]);
+        // What did not begin left no checkpoint.
+        assert_eq!(
+            (shell.updated(), shell.runtime.held().images.len()),
+            (done, done),
+            "{looks}"
+        );
+        let operations = shell.ask("history")["payload"]["operations"].clone();
+        let states = operations.as_array().unwrap().iter().skip(2 + done);
+        let states: Vec<_> = states.map(|one| &one["outcome"]["state"]).collect();
+        // Only the very last look comes after the record with which a change begins.
+        let last = json!("not-applied");
+        assert!(
+            states.is_empty() || states == [&last],
+            "{looks}: {states:?}"
+        );
+        if done == 2 {
+            assert!(looks > 10, "only {looks} looks");
+            break;
+        }
+    }
+}
+
+#[test]
+fn an_interruption_ends_the_wait_for_another_scud() {
+    let mut shell = Shell::with_updates();
+    let [first, second] = shell.turns();
+    let line = shell.all("--wait 600");
+    let lock = fs::File::create(shell.path("user-operations/lock")).unwrap();
+    lock.lock().unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let until = 40;
+    let looks = asked.clone();
+    shell.interrupted = Box::new(move || looks.fetch_add(1, Relaxed) >= until);
+    let result = shell.ask(&line);
+    let not_started = |id| (id, "rejected", "not-started");
+    let expected = [first, second, "native".to_owned()].map(not_started);
+    assert_eq!(ends(&result), expected);
+    assert!(asked.load(Relaxed) > until);
+    // The entry says which plan was about to be carried out.
+    let plan = &result["payload"]["roots"][0]["payload"]["plan"]["id"];
+    assert!(line.contains(plan.as_str().unwrap()));
+    assert_eq!(shell.updated(), 0);
+}
+
+#[test]
 fn after_a_kill_the_same_request_goes_on_with_the_others() {
     let mut shell = Shell::with_updates();
     let [first, second] = shell.turns();
     let line = shell.all("--request monthly");
-    let asked = Arc::new(AtomicUsize::new(0));
+    let updated = shell.world().applied.clone();
     shell.interrupted = Box::new(move || {
-        assert!(asked.fetch_add(1, Relaxed) == 0, "Scud was killed");
+        assert!(updated.load(Relaxed) == 0, "Scud was killed");
         false
     });
     let killed = panic::catch_unwind(panic::AssertUnwindSafe(|| shell.ask(&line)));
@@ -409,6 +473,9 @@ fn each_root_shows_its_way_back_and_loses_it_only_on_demand() {
         ]
     );
     assert_eq!(shell.updated(), 0);
+    // The plans are the ones that were approved.
+    assert_eq!(refused["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(plans_of(&refused), shell.plans());
     let done = shell.ask(&shell.all("--no-checkpoint"));
     assert_eq!(recoveries(&done), declined);
     assert_eq!((shell.updated(), shell.runtime.held().images.len()), (2, 0));

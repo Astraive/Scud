@@ -213,6 +213,12 @@ impl Podman {
         }
     }
 
+    /// Whether Podman would put the files of the next image into a volume that is empty by then.
+    /// 4.9 fills a volume once. It also hands `nocopy` on to the OCI runtime, and `runc` refuses it.
+    fn fills_again(&self) -> Result<bool> {
+        Ok(!self.version()?.starts_with("4."))
+    }
+
     fn exists(&self, kind: &str, name: &str) -> Result<bool> {
         self.podman([kind, "exists", name])?.yes_or_no()
     }
@@ -319,8 +325,11 @@ impl Runtime for Podman {
                     self.podman(["volume", "create", "--label", &label, home])?
                         .success()?;
                 }
-                // Podman would put the image's own files into it if it is empty by now.
-                Some(owner) if owner.as_deref() == Some(container.owner) => options = ":nocopy",
+                Some(owner) if owner.as_deref() == Some(container.owner) => {
+                    if self.fills_again()? {
+                        options = ":nocopy";
+                    }
+                }
                 Some(_) => return Err(not_ours(home)),
             }
         }

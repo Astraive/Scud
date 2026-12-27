@@ -8,11 +8,11 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use scud_core::{
     Action, Approval, Asked, Cause, CheckpointId, CheckpointNow, Completion, EffectiveSettings,
-    Envelope, Error, Event, InspectedAction, InspectedApproval, InspectedChange, InspectedOutcome,
-    InspectedPackage, InspectedPlace, InspectedPlan, InspectedRecovery, InspectedStep,
-    InspectedSystem, InspectedText, Inspection, InstalledPackage, LeftOut, Leftovers, Operation,
-    Outcome, Owner, PackageSelector, Payload, Plan, Proposal, Receipt, Recovery, Repository,
-    Requester, RootGeneration, TargetIdentity, TextKind,
+    Envelope, EnvironmentError, Error, Event, InspectedAction, InspectedApproval, InspectedChange,
+    InspectedOutcome, InspectedPackage, InspectedPlace, InspectedPlan, InspectedRecovery,
+    InspectedStep, InspectedSystem, InspectedText, Inspection, InstalledPackage, LeftOut,
+    Leftovers, Operation, Outcome, Owner, PackageSelector, Payload, Plan, Proposal, Receipt,
+    Recovery, Repository, Requester, RootGeneration, TargetIdentity, TextKind,
 };
 
 use crate::{Context, VERSION, change, doctor, environments, human, roots};
@@ -51,10 +51,15 @@ pub fn run(
         })
     })?;
     let target = &receipt.plan.target;
-    let views = roots::environments(context).unwrap_or_default();
-    let mut views = views.iter().map(|view| &view.environment);
+    let recorded = roots::recorded(context);
+    let mut views = recorded.iter().flatten().map(|view| &view.environment);
     let environment = views.find(|one| one.environment_id == target.environment_id);
     let root = environment.and_then(|one| one.generation(target.generation?));
+    // The messages can name directories that only this record has.
+    if with_messages && root.is_none() && target.owner != Owner::System {
+        let unknown = EnvironmentError::Unknown(target.environment_id.to_string());
+        return Err(failed(recorded.err().unwrap_or(unknown).into()));
+    }
     let mut inspection = inspect(&receipt, root);
     let findings = doctor::findings(settings, context);
     let own = findings
@@ -483,10 +488,16 @@ struct Private {
     users: Vec<String>,
 }
 
-/// What ends a path or an address in a sentence.
-const ENDS: &[char] = &[
-    ' ', '\t', '\n', '\r', '"', '\'', '`', '<', '>', '(', ')', '[', ']', '{', '}', ',', ';', '|',
-];
+/// What can stand after a path or an address in a sentence. All of it is also allowed inside of
+/// one, so only at the very end it is taken for a part of the sentence.
+const AFTER: &[char] = &['"', '\'', '`', '(', ')', '[', ']', '{', '}', ',', ';', '|'];
+
+/// Where a path or an address ends at the latest. That can be too much, and never too little.
+fn end(text: &str) -> usize {
+    let is_end = |c: char| c.is_whitespace() || "<>".contains(c);
+    let word = &text[..text.find(is_end).unwrap_or(text.len())];
+    word.trim_end_matches(AFTER).len()
+}
 
 impl Private {
     fn of(receipt: &Receipt, root: Option<&RootGeneration>, context: &Context) -> Self {
@@ -556,7 +567,7 @@ fn without_path(text: &str, path: &str, instead: &str) -> String {
             || !after.starts_with(|c: char| c.is_alphanumeric() || "._-".contains(c));
         if is_whole {
             result += instead;
-            rest = &after[after.find(ENDS).unwrap_or(after.len())..];
+            rest = &after[end(after)..];
         } else {
             result += path;
             rest = after;
@@ -572,19 +583,34 @@ fn without_addresses(text: &str) -> String {
     while let Some(start) = rest.find("://") {
         let (before, found) = rest.split_at(start + 3);
         result += before;
-        let end = found.find(ENDS).unwrap_or(found.len());
-        let (address, after) = found.split_at(end);
+        let (address, after) = found.split_at(end(found));
         let (authority, path) =
             address.split_at(address.find(['/', '?', '#']).unwrap_or(address.len()));
         let host = authority.rsplit('@').next().unwrap_or_default();
         if host.len() < authority.len() {
             result += "[...]@";
         }
-        result += host;
+        result += if is_host(host) { host } else { "[...]" };
         result += if path.len() > 1 { "/[...]" } else { path };
         rest = after;
     }
     result + rest
+}
+
+/// `mirror.example:8080` or `[fd00::1]:8080`. Anything else could be a user with a password.
+fn is_host(text: &str) -> bool {
+    let (name, port, others) = match text.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((name, port)) => (name, port.strip_prefix(':').unwrap_or(port), ":.%"),
+            None => return false,
+        },
+        None => {
+            let (name, port) = text.split_once(':').unwrap_or((text, ""));
+            (name, port, "-._")
+        }
+    };
+    let is_known = |c: char| c.is_alphanumeric() || others.contains(c);
+    name.chars().all(is_known) && port.chars().all(|c| c.is_ascii_digit())
 }
 
 fn without_word(text: &str, word: &str, instead: &str) -> String {
@@ -787,6 +813,47 @@ mod tests {
             ),
             ("file:///home/alice/lists done", "file:///[...] done"),
             ("a://b://c/d", "a://b:/[...]"),
+            // Every one of these signs is allowed in an address.
+            (
+                "http://alice:pa,secret@mirror.example/repo?token=secret",
+                "http://[...]@mirror.example/[...]",
+            ),
+            (
+                "at http://[fd00::1]:8080/secret/repo?token=secret now",
+                "at http://[fd00::1]:8080/[...] now",
+            ),
+            (
+                "https://mirror.example/a;jsessionid=secret/b",
+                "https://mirror.example/[...]",
+            ),
+            (
+                "https://mirror.example/a(secret)/b",
+                "https://mirror.example/[...]",
+            ),
+            (
+                "https://mirror.example/a's/secret",
+                "https://mirror.example/[...]",
+            ),
+            (
+                "https://mirror.example/a[]=secret",
+                "https://mirror.example/[...]",
+            ),
+            ("https://alice:secret/b", "https://[...]/[...]"),
+            ("https://[secret/b", "https://[...]/[...]"),
+            // And these end a sentence more often than an address.
+            (
+                "(see 'https://mirror.example/a').",
+                "(see 'https://mirror.example/[...]",
+            ),
+            (
+                "<https://mirror.example/a>, b",
+                "<https://mirror.example/[...]>, b",
+            ),
+            (
+                "[https://mirror.example/a]",
+                "[https://mirror.example/[...]]",
+            ),
+            ("/srv/secret/a,secret/b, c", "[shared directory], c"),
             ("", ""),
         ] {
             assert_eq!(private.replaced(text), expected, "{text}");

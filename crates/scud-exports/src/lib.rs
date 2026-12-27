@@ -108,6 +108,12 @@ struct Contents {
     mode: u32,
 }
 
+/// A file that the plan allows, and what was at that path before the claim was recorded.
+struct Planned {
+    file: Contents,
+    observed: Option<Digest>,
+}
+
 /// A file that a call has put in place, and what it took the place of.
 struct Placed {
     file: ManagedFile,
@@ -189,7 +195,7 @@ impl<'a> Exports<'a> {
         let mut placed = Vec::new();
         let written = contents
             .iter()
-            .try_for_each(|file| self.write(file, old, &mut placed))
+            .try_for_each(|one| self.write(&one.file, one.observed.as_ref(), &mut placed))
             .and_then(|()| {
                 record(&mut held.records, &export);
                 Ok(held.save()?)
@@ -258,7 +264,7 @@ impl<'a> Exports<'a> {
     }
 
     /// The export and the files that it needs, if its name is free.
-    fn plan(&self, all: &[Export], draft: &Draft) -> Result<(Export, Vec<Contents>)> {
+    fn plan(&self, all: &[Export], draft: &Draft) -> Result<(Export, Vec<Planned>)> {
         let named = |known: &&Export| {
             // One that waits has no claim to the name.
             known.name == draft.name && known.state != ExportState::Pending
@@ -298,21 +304,23 @@ impl<'a> Exports<'a> {
                 self.places,
             )],
         };
-        for file in &contents {
+        let mut planned = Vec::new();
+        for file in contents {
             let own = file.managed();
             // The file of this export as Scud wrote it before, which `create` replaces.
             let is_before = |found: &Digest| {
                 let mut files = existing.iter().flat_map(|known| &known.files);
                 files.any(|known| known.path == own.path && known.sha256 == *found)
             };
-            match digest(&file.path) {
-                Ok(None) => {}
-                // Only Scud writes these bytes to this place: they have the ID of the export in
-                // them, or the name of an icon is made from them. Two entries can share an icon.
-                Ok(Some(found)) if found == own.sha256 => {}
-                Ok(Some(found)) if is_before(&found) => {}
+            let observed = match digest(&file.path) {
+                Ok(None) => None,
+                // Two entries can share an icon that the registry already claims. Identical bytes
+                // at an unclaimed path are not evidence that Scud wrote the file.
+                Ok(Some(found)) if found == own.sha256 && is_used(all, &own) => Some(found),
+                Ok(Some(found)) if is_before(&found) => Some(found),
                 _ => return Err(ExportError::Occupied(file.path.clone()).into()),
-            }
+            };
+            planned.push(Planned { file, observed });
         }
         let export = Export {
             id,
@@ -325,10 +333,10 @@ impl<'a> Exports<'a> {
             checked_at: draft.now.clone(),
             state: ExportState::Active,
             reason: None,
-            files: contents.iter().map(Contents::managed).collect(),
+            files: planned.iter().map(|one| one.file.managed()).collect(),
             defaults: existing.map_or_else(Vec::new, |known| known.defaults.clone()),
         };
-        Ok((export, contents))
+        Ok((export, planned))
     }
 
     fn waiting(&self, all: &[Export], draft: &Draft, reason: &ExportError) -> Result<Export> {
@@ -462,7 +470,7 @@ impl<'a> Exports<'a> {
                 ExportKind::DesktopEntry => 0o644,
             };
             let path = file.path.clone();
-            self.write(&Contents { path, bytes, mode }, &[], &mut Vec::new())?;
+            self.write(&Contents { path, bytes, mode }, None, &mut Vec::new())?;
             effect = ExportEffect::Updated;
         }
         Ok(change(effect, export.clone()))
@@ -588,20 +596,26 @@ impl<'a> Exports<'a> {
         self.places.records.join("files").join(sha256.as_str())
     }
 
-    /// Puts a file in its place, if it is not there yet, and notes that in `placed`. Of the files
-    /// that are there it replaces only one of `old`, as Scud wrote it.
-    fn write(&self, file: &Contents, old: &[ManagedFile], placed: &mut Vec<Placed>) -> Result<()> {
+    /// Puts a planned file in its place and notes what it writes in `placed`. A path that was
+    /// absent must still be free, even if another file with matching bytes has appeared.
+    fn write(
+        &self,
+        file: &Contents,
+        observed: Option<&Digest>,
+        placed: &mut Vec<Placed>,
+    ) -> Result<()> {
         let sha256 = Digest::of(&file.bytes);
         let copy = self.copy_of(&sha256);
         if digest(&copy).map_err(files)?.as_ref() != Some(&sha256) {
             place(&copy, &file.bytes, 0o600, RenameFlags::empty()).map_err(files)?;
         }
-        let found = digest(&file.path).ok().flatten();
-        if found.as_ref() == Some(&sha256) {
+        let before = match digest(&file.path) {
+            Ok(found) if found.as_ref() == observed => found,
+            _ => return Err(ExportError::Occupied(file.path.clone()).into()),
+        };
+        if before.as_ref() == Some(&sha256) {
             return Ok(());
         }
-        let mut old = old.iter().filter(|old| old.path == file.path);
-        let before = found.filter(|found| old.any(|old| old.sha256 == *found));
         let flags = match before {
             Some(_) => RenameFlags::empty(),
             None => RenameFlags::NOREPLACE,
@@ -736,4 +750,222 @@ fn place(path: &Path, bytes: &[u8], mode: u32, flags: RenameFlags) -> io::Result
 
 fn files(error: io::Error) -> Problem {
     ExportError::Files(error.to_string()).into()
+}
+
+#[cfg(test)]
+mod icon_ownership {
+    use super::*;
+    use std::{
+        os::unix::fs::{MetadataExt, symlink},
+        time::SystemTime,
+    };
+
+    fn places(home: &Path) -> Places {
+        Places {
+            commands: home.join("bin"),
+            applications: home.join("applications"),
+            system_applications: Vec::new(),
+            icons: home.join("icons"),
+            handlers: home.join("mimeapps.list"),
+            system_handlers: Vec::new(),
+            search: Vec::new(),
+            launcher: home.join("scud"),
+            records: home.join("exports"),
+        }
+    }
+
+    fn picture() -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend([48u32.to_be_bytes(), 48u32.to_be_bytes()].concat());
+        bytes.extend(b"\0\0\0\0IEND\xaeB`\x82");
+        bytes
+    }
+
+    fn desktop() -> DesktopFile {
+        DesktopFile::read(
+            "viewer.desktop",
+            "[Desktop Entry]\nType=Application\nName=Viewer\nExec=view\nIcon=viewer\nTerminal=true\n",
+        )
+        .unwrap()
+        .with(Icon::new(picture()))
+    }
+
+    fn draft<'a>(name: &str, desktop: &'a DesktopFile) -> Draft<'a> {
+        Draft {
+            kind: ExportKind::DesktopEntry,
+            name: name.to_owned(),
+            provider: Provider {
+                environment_id: "env-1".parse().unwrap(),
+                generation: None,
+                source_id: "ubuntu".parse().unwrap(),
+                package: "view".to_owned(),
+                arch: "amd64".to_owned(),
+                version_raw: "1.0-1".to_owned(),
+                executable: "/usr/bin/view".to_owned(),
+            },
+            now: Timestamp::from(SystemTime::now()),
+            overrides: false,
+            may_wait: false,
+            desktop: Some(desktop),
+        }
+    }
+
+    fn icon_path(places: &Places) -> PathBuf {
+        let sha = Digest::of(picture());
+        places.icons.join(format!(
+            "hicolor/48x48/apps/scud-{}.png",
+            &sha.as_str()[..16]
+        ))
+    }
+
+    fn write_icon(path: &Path, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn occupied(result: Result<ExportChange>, path: &Path) {
+        assert!(matches!(
+            result,
+            Err(Problem::Export(ExportError::Occupied(found))) if found == path
+        ));
+    }
+
+    #[test]
+    fn an_unowned_icon_is_not_claimed_even_when_its_bytes_match() {
+        for bytes in [picture(), b"somebody else's icon".to_vec()] {
+            let home = tempfile::tempdir().unwrap();
+            let places = places(home.path());
+            let path = icon_path(&places);
+            write_icon(&path, &bytes);
+            let inode = fs::metadata(&path).unwrap().ino();
+            let exports = Exports::new(&places, Owner::User { uid: 1000 }, "test");
+            let desktop = desktop();
+            let mut draft = draft("test-view", &desktop);
+            occupied(exports.propose(&draft), &path);
+            occupied(exports.create(&draft), &path);
+            assert!(exports.all().unwrap().is_empty());
+            assert!(!places.applications.join("test-view.desktop").exists());
+            draft.may_wait = true;
+            let change = exports.create(&draft).unwrap();
+            assert_eq!(change.effect, ExportEffect::Pending);
+            assert!(change.export.files.is_empty());
+            exports.retire("test-view").unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        }
+    }
+
+    #[test]
+    fn two_recorded_exports_can_share_an_intact_icon_until_the_last_retires() {
+        let home = tempfile::tempdir().unwrap();
+        let places = places(home.path());
+        let exports = Exports::new(&places, Owner::User { uid: 1000 }, "test");
+        let desktop = desktop();
+        let a = draft("first-view", &desktop);
+        let b = draft("second-view", &desktop);
+        let path = icon_path(&places);
+        let first = exports.create(&a).unwrap().export;
+        let inode = fs::metadata(&path).unwrap().ino();
+        let second = exports.create(&b).unwrap().export;
+        let managed_icon = |one: &Export| {
+            one.files
+                .iter()
+                .any(|file| file.path == path && file.sha256 == Digest::of(picture()))
+        };
+        assert!(managed_icon(&first));
+        assert!(managed_icon(&second));
+        assert_eq!(exports.create(&a).unwrap().effect, ExportEffect::Unchanged);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        exports.retire("first-view").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), picture());
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        exports.retire("second-view").unwrap();
+        assert!(!path.exists());
+        assert!(exports.all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn recorded_entry_updates_and_missing_icon_repair_still_work() {
+        let home = tempfile::tempdir().unwrap();
+        let places = places(home.path());
+        let exports = Exports::new(&places, Owner::User { uid: 1000 }, "test");
+        let desktop = desktop();
+        let first = exports
+            .create(&draft("test-view", &desktop))
+            .unwrap()
+            .export;
+        let path = icon_path(&places);
+        let inode = fs::metadata(&path).unwrap().ino();
+        let entry = places.applications.join("test-view.desktop");
+        let before = fs::read(&entry).unwrap();
+        let desktop = desktop.labeled(None, "work");
+        let updated = exports.create(&draft("test-view", &desktop)).unwrap();
+        assert_eq!(updated.effect, ExportEffect::Updated);
+        assert_eq!(updated.export.id, first.id);
+        assert_ne!(fs::read(&entry).unwrap(), before);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            exports.repair("test-view").unwrap().effect,
+            ExportEffect::Updated
+        );
+        assert_eq!(fs::read(&path).unwrap(), picture());
+        assert_eq!(exports.findings(&updated.export), []);
+        exports.retire("test-view").unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn retirement_keeps_an_edited_icon_or_a_link() {
+        for link in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let places = places(home.path());
+            let exports = Exports::new(&places, Owner::User { uid: 1000 }, "test");
+            let desktop = desktop();
+            let draft = draft("test-view", &desktop);
+            let path = icon_path(&places);
+            exports.create(&draft).unwrap();
+            let replacement = home.path().join("replacement");
+            if link {
+                fs::remove_file(&path).unwrap();
+                fs::write(&replacement, picture()).unwrap();
+                symlink(&replacement, &path).unwrap();
+            } else {
+                fs::write(&path, b"changed icon").unwrap();
+            }
+            occupied(exports.create(&draft), &path);
+            let retired = exports.retire("test-view").unwrap();
+            assert!(retired.kept_files.contains(&path));
+            if link {
+                assert_eq!(fs::read_link(&path).unwrap(), replacement);
+                assert_eq!(fs::read(&replacement).unwrap(), picture());
+            } else {
+                assert_eq!(fs::read(&path).unwrap(), b"changed icon");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_appearing_after_planning_absence_is_never_adopted() {
+        let home = tempfile::tempdir().unwrap();
+        let places = places(home.path());
+        let exports = Exports::new(&places, Owner::User { uid: 1000 }, "test");
+        let desktop = desktop();
+        let draft = draft("test-view", &desktop);
+        let (_, contents) = exports.plan(&[], &draft).unwrap();
+        let path = icon_path(&places);
+        let planned = contents.iter().find(|one| one.file.path == path).unwrap();
+        assert!(planned.observed.is_none());
+        assert!(!path.exists());
+        write_icon(&path, &picture());
+        let inode = fs::metadata(&path).unwrap().ino();
+        let mut placed = Vec::new();
+        let error = exports
+            .write(&planned.file, planned.observed.as_ref(), &mut placed)
+            .unwrap_err();
+        assert!(matches!(error, Problem::Export(ExportError::Occupied(found)) if found == path));
+        assert!(placed.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), picture());
+        assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    }
 }
