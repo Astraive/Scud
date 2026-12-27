@@ -28,7 +28,7 @@
 - **A lock is never called stale.** Scud sees processes with the name of pacman, and another program can hold the lock. So the next command finds out whether somebody has the file open, and the message says what that means.
 - **The record of environments is not to be moved away**, unlike the others. Without it Scud does not know its own roots. The finding names a command that lists them in Podman.
 
-A change of the host that needs repair stays a finding until `scud repair` has finished it. A later change that succeeds is not enough, because it leaves alone what it is not about. Scud cannot see that somebody has repaired it with pacman itself. For an environment its state decides, which `scud reconcile` brings up to date.
+A change of the host that needs repair stays a finding until `scud repair` has finished it. A later change that succeeds is not enough, because it leaves alone what it is not about. `scud doctor` does not see that somebody has repaired it with pacman itself. For an environment its state decides, which `scud reconcile` brings up to date.
 
 ## `scud inspect`
 
@@ -53,6 +53,6 @@ A test puts a marker into every text of an operation and of its root, one after 
 ## Limits
 
 - What the inside of a root would show, such as a damaged file or a missing package list, is not found.
-- A repair of the host with pacman itself is not seen. `scud repair` then installs the packages once more.
+- A repair of the host with pacman itself is not seen here. `scud repair` finds it in pacman's log and settles the operation without a change.
 - A path with a space in it is replaced up to the space, unless it is a shared directory itself.
 - An address without `://`, such as `mirror.example/repo?token=…` or `git@host:path`, is not recognized.

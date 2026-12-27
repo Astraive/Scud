@@ -455,7 +455,8 @@ impl Doctor<'_> {
             ConcernCode::NeedsRepair,
             format!(
                 "{} did not end as planned: operation {}. A repair installs the packages again, \
-                 with their hooks. Scud does not see what somebody has done with pacman itself",
+                 with their hooks. If somebody has done that with pacman itself, a repair finds it \
+                 out and settles the operation",
                 target.name,
                 ids.join(", ")
             ),

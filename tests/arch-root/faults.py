@@ -450,8 +450,9 @@ def nothing_left(root):
     lab.newer()
     lab.refresh()
     # pacman deletes the old record before it makes the directory of the new one.
-    full = ("strace", "-f", "-qq", "-o", "/dev/null", "-P", "/var/lib/pacman/local/scud-lib-2-1", "-e", "trace=mkdir",
-            "-e", "inject=mkdir:error=ENOSPC")
+    record = "/var/lib/pacman/local/scud-lib-2-1"
+    full = ("strace", "-f", "-qq", "-o", "/dev/null", "-P", record, "-P", f"{record}/", "-e", "trace=mkdir", "-e",
+            "inject=mkdir:error=ENOSPC")
     result = lab.scud("update", "--plan", lab.preview()["id"], user=full)
     show(result)
     left = result["payload"]["receipt"]
