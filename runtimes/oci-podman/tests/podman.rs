@@ -232,7 +232,7 @@ fn every_qualified_oci_runtime_starts_a_later_root() {
             lab.podman.start(root, &[]).unwrap();
             let text = lab.podman.run(root, &["/bin/sh", "-c", script]).unwrap();
             lab.podman.stop(root).unwrap();
-            text
+            text.trim_end().to_owned()
         };
         // Ubuntu's image has a directory in `/home`, and only the first root brings it.
         assert_eq!(inside(&root, "ls /home; rm -rf /home/*"), "ubuntu");
