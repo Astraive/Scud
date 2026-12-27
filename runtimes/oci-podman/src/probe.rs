@@ -13,6 +13,9 @@ use crate::{Podman, Result, command::json, storage};
 /// The releases, as major and minor version, whose answers this adapter was tested with.
 const QUALIFIED: [(u32, u32); 2] = [(4, 9), (6, 2)];
 
+/// The programs that start containers for Podman and with which a root was built and replaced.
+const QUALIFIED_RUNTIMES: [&str; 2] = ["crun", "runc"];
+
 /// The architectures on which a root was really built.
 const QUALIFIED_ARCHITECTURES: [&str; 1] = ["x86_64"];
 
@@ -114,12 +117,21 @@ impl Podman {
             ));
         }
         report.mapping = Some(mapping);
-        let info: Info = self
-            .podman(["info", "--format", "json"])
-            .and_then(|reply| json(&reply.success()?))
+        let info = self
+            .info()
             .map_err(|error| problem("runtime-unusable", error.to_string()))?;
         let runtime = &info.host.oci_runtime;
         report.oci_runtime = Some(first_line(&runtime.name, &runtime.version));
+        if !QUALIFIED_RUNTIMES.contains(&runtime.name.as_str()) {
+            report.problems.push(problem(
+                "oci-runtime-unqualified",
+                format!(
+                    "Podman starts containers with {}, which was not tested; {} were",
+                    runtime.name,
+                    QUALIFIED_RUNTIMES.join(" and ")
+                ),
+            ));
+        }
         if info.host.service_is_remote || !info.host.security.rootless {
             report.problems.push(problem(
                 "runtime-not-rootless",
@@ -143,7 +155,16 @@ impl Podman {
         Ok(())
     }
 
-    fn version(&self) -> Result<String> {
+    fn info(&self) -> Result<Info> {
+        json(&self.podman(["info", "--format", "json"])?.success()?)
+    }
+
+    /// Where Podman keeps its images and containers.
+    pub(crate) fn store(&self) -> Result<storage::Store> {
+        Ok(self.info()?.store)
+    }
+
+    pub(crate) fn version(&self) -> Result<String> {
         let text = self.podman(["--version"])?.success()?;
         Ok(text
             .trim()

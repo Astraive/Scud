@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Approval, Effect, EnvironmentId, Event, Evidence, InstallReason, InstalledPackage, Plan,
-    Proposal, Requester, Scope, Timestamp,
+    Proposal, Recovery, Requester, Scope, Timestamp,
     inventory::{Difference, differences},
 };
 
@@ -108,6 +108,9 @@ pub struct Receipt {
     /// `None` when nothing had to change, so nobody was asked.
     pub approval: Option<Approval>,
     pub evidence: Vec<Evidence>,
+    /// The way back, or why there is none. `None` in older records.
+    #[serde(default)]
+    pub recovery: Option<Recovery>,
     pub started_at: Timestamp,
     /// `None` while the native package manager has not reported back.
     pub completion: Option<Completion>,
