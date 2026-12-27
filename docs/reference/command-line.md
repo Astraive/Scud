@@ -182,12 +182,13 @@ sudo scud repair       # the same, with the question whether to do it
 ```
 
 - **It is a change like any other**, with a plan, an approval and a receipt. The preview and the receipt name the operations that it finishes.
-- **What it does.** On Arch and in Fedora it installs the packages of these operations again, with their scripts and hooks, and makes the rest of an interrupted update. In Ubuntu, Debian and Kali, dpkg knows how far it came, so only what is incomplete or damaged is done again, and `scud update` makes the rest.
+- **What it does.** On Arch and in Fedora it installs the packages of these operations again, with their scripts and hooks, and makes the rest of an interrupted update or the installation that somebody had asked for. A package that pacman lost on the way is installed again too. In Ubuntu, Debian and Kali, dpkg knows how far it came, so only what is incomplete or damaged is done again, and `scud update` makes the rest.
 - **Nothing left to do** ends with exit code 3, so repeating it is safe. A repair that is interrupted is repaired in the same way.
 - **What it never does.** It removes no lock, overwrites no file, removes no package to make others fit, and repairs neither a damaged package database nor a boot loader. If something like that is in the way, nothing changes, and the answer names it and a way on.
 - **pacman's lock after a power failure.** Scud blocks the plan with `lock-left-behind` and leaves the file where it is. Make sure that no package manager runs, delete it, and repeat the command.
 - **An Arch machine that does not start any more.** While pacman updates the kernel, there is none in `/boot`. If the power fails then, start a rescue system, change into the installed one with `arch-chroot`, and run these commands there.
-- **Repeating an interrupted installation** is still up to you if its package had not had its turn: a repair completes what was begun.
+- **Repeating an interrupted installation** in Ubuntu, Debian and Kali is still up to you if its package had not had its turn: a repair completes what was begun, and says so.
+- **An interrupted removal.** If the package is still there, a repair installs it again, so that it is whole. If it is gone and pacman was stopped in its last hook, no repair can run that hook, and the answer says how you can.
 
 ### A report for somebody else
 
