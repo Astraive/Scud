@@ -39,6 +39,18 @@ Decision: [failures and repair](../../docs/decisions/scud-txn-002.md) · Issues 
 | 3. A file that is missing | Arch root and runner | `backend-unavailable` with its name, for Ubuntu without a network. No package changed. |
 | 4. Repeating and interrupting | All | Each repair was followed by a second one, which was `unchanged`. On Arch, in Ubuntu and in Fedora a repair was itself interrupted or failed: `needs-repair`, and the next one named both operations and finished them. |
 
+## Later runs, 2026-12-27
+
+The review of the pull request found repairs that ended without a complete system, and a failure that was called "did not begin". These runs have the corrections.
+
+| Statement | Where | Observed |
+| --- | --- | --- |
+| pacman loses a package during an update | [Arch root](https://github.com/Astraive/Scud/actions/runs/52097298351/job/161089830958) at `99b9603b`. `strace` refused the directory of the new record of `scud-lib` with `ENOSPC`. | The old record was deleted by then, so the package was not installed any more: `needs-repair` with `found nothing`. The plan of the repair had it as an installation, and it was there afterwards with the version of the update and still as a dependency. |
+| pacman was killed in the last hook of a removal | The same job | The repair was `plan-blocked` with `incomplete`, and the operation stayed open. After the test had installed and removed the package with pacman itself, the hook had run to its end, and the repair was `unchanged` and settled the operation. |
+| pacman was killed in a hook before its first package | The same job | `needs-repair` without a changed package. The repair installed the package that was asked for. |
+| pacman gives up by itself | The same job | One hook did its work, and the next one failed with `AbortOnFail`. No transaction was started and no package changed, and the outcome was `needs-repair` and not `not-applied`. Without that hook the repair succeeded. |
+| dpkg gives up by itself | [Runner](https://github.com/Astraive/Scud/actions/runs/52089513543/job/161064729939) at `fda41717`, Ubuntu 24.04 | The script before the removal of `nano` made a file and failed. dpkg called every package complete. The outcome was `needs-repair`, with dpkg's own message. The repair found nothing left and settled the operation. |
+
 ## Fixtures
 
 With a stand-in for the package managers, but Scud's real records:
@@ -46,6 +58,8 @@ With a stand-in for the package managers, but Scud's real records:
 | Statement | Test |
 | --- | --- |
 | An operation is `not-applied` only if the package manager's log has no beginning, also if somebody looks later | `a_beginning_without_an_end_is_not_called_untouched` |
+| A repair asks for what is gone, gives it its old reason, is blocked if no repository has it or if only a removal is left, and believes a later complete transaction in pacman's log | `a_repair_asks_for_what_is_gone_and_never_counts_a_removal_as_finished` in [replies.rs](../../adapters/pacman/tests/replies.rs) |
+| dpkg has begun once its own log names a package since the start of the operation | `dpkg_has_begun_once_it_names_a_package` in [change.rs](../../adapters/apt/src/change.rs) |
 | A repair names its operations, needs an approval, and leaves the records of the others as they are | [repair/mod.rs](../../crates/scud-cli/tests/repair/mod.rs) |
 | `scud doctor` names `scud repair`, and the finding goes away with it | `a_root_that_needs_repair_is_finished_with_its_own_package_manager`, `a_change_of_the_host_stays_open_until_it_is_repaired`. With real packages in `every_root.py`. |
 
