@@ -95,6 +95,12 @@ fn ends(result: &Value) -> Vec<(String, &str, &str)> {
         .collect()
 }
 
+/// The codes about the whole.
+fn codes(result: &Value) -> Vec<&str> {
+    let all = result["diagnostics"].as_array().unwrap().iter();
+    all.map(|one| one["code"].as_str().unwrap()).collect()
+}
+
 /// The plan of each entry, by its root.
 fn plans_of(result: &Value) -> Vec<(String, String)> {
     let roots = result["payload"]["roots"].as_array().unwrap().iter();
@@ -217,6 +223,8 @@ fn an_interruption_leaves_the_rest_not_started() {
         (result["status"].as_str(), shell.updated()),
         (Some("partial"), 1)
     );
+    // The other two approved plans can still be the current ones.
+    assert_eq!(codes(&result), ["not-every-root"]);
 
     // Before the first turn, nothing at all has changed.
     shell.interrupted = Box::new(|| true);
@@ -225,6 +233,15 @@ fn an_interruption_leaves_the_rest_not_started() {
         (result["status"].as_str(), shell.updated()),
         (Some("rejected"), 1)
     );
+    assert_eq!(codes(&result), ["not-every-root"]);
+
+    // Once every root has shown its plan, the one that is left over is nobody's.
+    shell.interrupted = Box::new(|| false);
+    let result = shell.ask(&line);
+    assert_eq!(shell.updated(), 2);
+    let old = result["payload"]["roots"][0]["payload"]["receipt"]["plan"]["id"].clone();
+    assert!(!line.contains(old.as_str().unwrap()), "it has a new plan");
+    assert_eq!(codes(&result), ["not-every-root", "stale-plan"]);
 }
 
 #[test]
@@ -263,6 +280,40 @@ fn an_interruption_before_a_change_begins_leaves_that_root_too() {
             break;
         }
     }
+}
+
+/// Each of the two looks right before a change has a test that only it can pass.
+#[test]
+fn the_last_looks_before_a_change_are_both_there() {
+    // While the packages are compared for the last time, before the record is written.
+    let mut shell = Shell::with_updates();
+    let [first, _] = shell.turns();
+    let line = shell.all("");
+    // The plan is made again, and then somebody looks at the packages once more.
+    let (looks, last) = (shell.world().looks.clone(), 2);
+    looks.store(0, Relaxed);
+    shell.interrupted = Box::new(move || looks.load(Relaxed) >= last);
+    let result = shell.ask(&line);
+    assert_eq!(ends(&result)[0], (first.clone(), "rejected", "not-started"));
+    assert_eq!((shell.updated(), shell.operations().len()), (0, 2));
+
+    // While the record is written, before the package manager is started.
+    let mut shell = Shell::with_updates();
+    let [first, _] = shell.turns();
+    let line = shell.all("");
+    let records = shell.path("user-operations");
+    let count = move || {
+        let files = fs::read_dir(&records).unwrap().flatten();
+        let is_record = |file: &fs::DirEntry| file.path().extension() == Some("json".as_ref());
+        files.filter(is_record).count()
+    };
+    let before = count();
+    shell.interrupted = Box::new(move || count() > before);
+    let result = shell.ask(&line);
+    assert_eq!(ends(&result)[0], (first, "rejected", "not-started"));
+    let operations = shell.operations();
+    assert_eq!((shell.updated(), operations.len()), (0, 3));
+    assert_eq!(operations[2]["outcome"]["state"], "not-applied");
 }
 
 #[test]

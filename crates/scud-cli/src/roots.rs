@@ -199,10 +199,13 @@ fn plan_of(root: &Envelope) -> Option<&PlanId> {
     }
 }
 
-/// Plans that the command named and no root has now.
+/// Plans that the command named and no root has now. As long as one root has shown no plan, for
+/// example because its turn did not come, they can be its own, and nobody knows whether they are
+/// still current. The entry of that root says why.
 fn unmatched(plans: &[PlanId], results: &RootResults) -> impl Iterator<Item = Diagnostic> {
-    let known: Vec<_> = results.roots.iter().filter_map(plan_of).collect();
-    let others = plans.iter().filter(move |plan| !known.contains(plan));
+    let known: Option<Vec<_>> = results.roots.iter().map(plan_of).collect();
+    let is_other = move |plan: &&PlanId| known.as_ref().is_some_and(|known| !known.contains(plan));
+    let others = plans.iter().filter(is_other);
     others.map(|plan| Diagnostic {
         severity: Severity::Warning,
         code: "stale-plan".to_owned(),
