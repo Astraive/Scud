@@ -8,13 +8,14 @@ use std::{
     cmp::Ordering,
     collections::BTreeSet,
     fmt,
+    path::PathBuf,
 };
 
 use scud_core::{
     AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, Completion, Digest, Ending,
-    EnvironmentRecord, Evidence, InstalledPackage, Lookup, PackageCandidate, PackageChange,
-    PackageDetail, PackageIndex, PackageRequest, Plan, Proposal, Relation, SourceId, StateCode,
-    Target, TargetIdentity, VersionConstraint,
+    EnvironmentRecord, Evidence, Examination, InstalledPackage, Lookup, NativeLock,
+    PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, Proposal,
+    Relation, SourceId, StateCode, Target, TargetIdentity, VersionConstraint,
 };
 use serde::Deserialize;
 
@@ -60,6 +61,20 @@ struct Environment {
     installed_after: Option<Vec<InstalledPackage>>,
     /// Makes every lookup answer with this native state once an apply has started.
     failure_after: Option<String>,
+    /// What can be seen from outside. Nothing by default.
+    #[serde(default)]
+    examination: Outside,
+}
+
+/// The parts of an [`Examination`].
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Outside {
+    lock: Option<PathBuf>,
+    #[serde(default)]
+    processes: Vec<u32>,
+    #[serde(default)]
+    places: Vec<PathBuf>,
 }
 
 /// One dispatched operation.
@@ -324,6 +339,22 @@ impl Backend for SyntheticBackend {
         self.record(Capability::Reconcile, target, CallResult::Answered);
         let ending = self.environment(target).ending.clone();
         Ok(ending.unwrap_or(Ending::Missing))
+    }
+
+    fn examine(&self, target: &Target) -> Result<Examination, BackendFailure> {
+        let environment = self.environment(target);
+        if let Some(state) = &environment.failure {
+            return Err(failure(state));
+        }
+        let outside = &environment.examination;
+        Ok(Examination {
+            lock: outside.lock.as_ref().map(|path| NativeLock {
+                path: path.clone(),
+                processes: outside.processes.clone(),
+                predates_boot: false,
+            }),
+            places: outside.places.clone(),
+        })
     }
 
     fn apply(

@@ -127,6 +127,7 @@ impl AptBackend<'_> {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            indexes: index.described(&root.record.distribution),
         };
         if !root.state.is_usable() {
             proposal.blockers.push(blocker(

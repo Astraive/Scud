@@ -40,7 +40,7 @@ In each case the environment is as usable as before, because its state does not 
 
 ## How many there are
 
-An update that was made removes the older checkpoints that updates took. One that was refused, or stopped before any change, removes its own instead, so that the way back from the update before is not lost. If nobody knows yet how it ended, or the package manager began and changed no package, both stay until the next update that was made. A checkpoint of the user stays. One that a root was made from stays with that root, because the root is built on it.
+An update that was made removes the older checkpoints that updates took. One that was refused, or stopped before any change, removes its own instead, so that the way back from the update before is not lost. If nobody knows yet how it ended, or the package manager began and changed no package, both stay until the next update that was made. A checkpoint of the user stays. One that a root was made from stays with that root, because the root is built on it, unless Podman has lost that root.
 
 One that cannot be removed, such as when a container of the user holds it, does not keep the others. The update ends with the warning `cleanup-failed`, and the next one tries again.
 
