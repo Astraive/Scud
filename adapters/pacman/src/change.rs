@@ -22,6 +22,7 @@ use crate::{
     PacmanBackend,
     command::{Progress, malformed, read_failure, unknown},
     dialogue::{self, Listed, Reply, Transcript},
+    log::lines,
     repair,
 };
 
@@ -604,21 +605,19 @@ impl PacmanBackend {
     pub(crate) fn logged_ending(&self, operation_id: &str) -> Result<Ending, BackendFailure> {
         let log = self.log()?;
         let mark = mark(operation_id);
-        let starts = |line: &&str| line.contains(" [PACMAN] Running '");
         // Without that command line, Scud ended before it could start pacman.
-        let lines = log
-            .lines()
-            .skip_while(|line| !(starts(line) && line.contains(&mark)))
+        let lines = lines(&log)
+            .skip_while(|line| !line.is_start_of(&mark))
             .skip(1)
-            .take_while(|line| !starts(line));
+            .take_while(|line| !line.is_start());
         let mut ending = Ending::Missing;
-        for line in lines {
-            let hook = line.split_once(" [ALPM] running '");
-            if line.ends_with(" [ALPM] transaction started") {
+        for event in lines.filter_map(|line| line.event()) {
+            let hook = event.strip_prefix("running '");
+            if event == "transaction started" {
                 ending = Ending::Started;
-            } else if line.ends_with(" [ALPM] transaction completed") {
+            } else if event == "transaction completed" {
                 ending = Ending::Logged { hooks: Vec::new() };
-            } else if let Some(hook) = hook.and_then(|(_, hook)| hook.strip_suffix("'...")) {
+            } else if let Some(hook) = hook.and_then(|hook| hook.strip_suffix("'...")) {
                 match &mut ending {
                     Ending::Logged { hooks } => hooks.push(hook.to_owned()),
                     Ending::Missing => ending = Ending::Prepared,
@@ -695,6 +694,7 @@ impl PacmanBackend {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            left_open: Vec::new(),
             indexes: match lists {
                 Some(lists) => self.described(lists, progress)?,
                 None => Vec::new(),

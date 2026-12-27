@@ -24,6 +24,7 @@ use scud_core::{
 mod change;
 mod command;
 mod dialogue;
+mod log;
 mod repair;
 mod sync;
 

@@ -260,6 +260,10 @@ pub struct Proposal {
     /// which lists they are. Empty when the change uses none, and in older records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<PackageIndex>,
+    /// The operations that a repair leaves as they are, because this is not what finishes them.
+    /// The remarks say what does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_open: Vec<String>,
 }
 
 /// The policy that a plan was made under.
@@ -436,6 +440,7 @@ impl Plan {
             synchronizes,
             remarks: _,
             indexes: _,
+            left_open,
         } = &self.proposal;
         let approved = (
             (self.change, &self.package, &self.target, &self.policy),
@@ -449,7 +454,12 @@ impl Plan {
                 synchronizes,
             ),
         );
-        PlanId::new(inputs, &Digest::of_value(&approved))
+        // Plans without any keep the ID that they have in older records.
+        let digest = match &left_open[..] {
+            [] => Digest::of_value(&approved),
+            left => Digest::of_value(&(approved, left)),
+        };
+        PlanId::new(inputs, &digest)
     }
 
     /// The same plan with more reasons against it. They are part of what is approved.

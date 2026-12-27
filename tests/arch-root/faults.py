@@ -514,4 +514,122 @@ def nothing_left(root):
            and "scud-other" in lab.installed(), "without the hook that refuses, a repair finishes it")
 
 
-STEPS = (full_disk, lost_network, repaired, killed, nothing_left)
+# It ends pacman once, at the moment that the test has written down. Scripts and hooks call it.
+STOPS = """#!/bin/sh
+[ "$(cat /root/stop 2> /dev/null)" = "$*" ] || exit 0
+rm /root/stop
+pkill -9 -x pacman
+"""
+FUNCTIONS = ("pre_install", "post_install", "pre_upgrade", "post_upgrade", "pre_remove", "post_remove")
+FIRST, LAST = "before every package", "after every package"
+CHANGED = {"scud-aa": ("2-1", "explicit"), "scud-heir": ("2-1", "explicit"), "scud-zz": ("2-1", "dependency")}
+# Each change with the moments at which it is stopped, and the packages of a repair at the end.
+MOMENTS = (
+    (("update",), CHANGED,
+     (FIRST, "scud-gone pre_remove", "scud-gone post_remove", "scud-aa pre_upgrade", "scud-aa post_upgrade",
+      "scud-heir pre_install", "scud-heir post_install", "scud-zz post_upgrade", LAST)),
+    (("install", "scud-app"), CHANGED | {"scud-app": ("1-1", "explicit"), "scud-dep": ("1-1", "dependency")},
+     (FIRST, "scud-dep pre_install", "scud-dep post_install", "scud-app pre_install", "scud-app post_install", LAST)),
+    # What pacman did not take away is installed again, so that it is whole.
+    (("remove", "scud-cc"), CHANGED,
+     (FIRST, "scud-cc pre_remove", "scud-cc post_remove", LAST)),
+)
+
+
+class Stopped(Mirror):
+    """The packages of one update, one installation and two removals. `scud-heir` takes the place of `scud-gone`."""
+
+    def __init__(self, root):
+        Lab.__init__(self, root)
+        program = root / "root/stops"
+        program.write_text(STOPS)
+        program.chmod(0o755)
+        for name, when, moment in (("00-first", "PreTransaction", FIRST), ("zz-last", "PostTransaction", LAST)):
+            path = hook(root, name, when, f"/root/stops {moment}")
+            path.write_text(path.read_text().replace("Operation = Install", "Operation = Install\nOperation = Upgrade", 1))
+        for name in ("scud-aa", "scud-gone", "scud-zz"):
+            self.own(name, "1-1")
+        self.sh("mkdir /srv/first; mv /srv/lab/scud-aa-* /srv/lab/scud-gone-* /srv/lab/scud-zz-* /srv/first")
+        for name, fields in (("scud-cc", ()), ("scud-dd", ()), ("scud-dep", ()), ("scud-app", ("depend = scud-dep",))):
+            self.own(name, "1-1", *fields)
+        self.own("scud-aa", "2-1")
+        self.own("scud-heir", "2-1", "replaces = scud-gone", "conflict = scud-gone", "depend = scud-aa>=2")
+        self.own("scud-zz", "2-1", "depend = scud-heir")
+        self.publish()
+        self.refresh()
+
+    def own(self, name, version, *fields):
+        script = "".join(f"{one}() {{\n  /root/stops {name} {one}\n}}\n" for one in FUNCTIONS)
+        self.package(name, version, *fields, script=script)
+
+    def again(self, change):
+        """The packages of before, with pacman alone."""
+        self.sh("own=$(pacman -Qq | grep '^scud-' || true); [ -z \"$own\" ] || pacman -Rdd --noconfirm $own; pacman "
+                + ("-U --noconfirm /srv/first/*.zst; pacman -D --asdeps scud-zz" if change == "update"
+                   else "-S --noconfirm scud-heir scud-zz; pacman -D --asexplicit scud-aa; pacman -D --asdeps scud-zz")
+                + "; pacman -S --noconfirm scud-cc scud-dd")
+
+    def stop(self, moment, *words):
+        """Has pacman end at this moment, and looks at what is left."""
+        shown = self.scud(*words, "--dry-run")
+        (self.root / "root/stop").write_text(moment)
+        left = cut_off(self, BY_ITSELF, *words, "--plan", shown["payload"]["plan"]["id"])
+        expect(not (self.root / "root/stop").exists() and left["outcome"]["state"] == "needs-repair",
+               f"pacman was stopped {moment if moment in (FIRST, LAST) else 'in ' + moment}: {' '.join(words)}")
+        return left["operationId"]
+
+    def own_packages(self):
+        return {name: found for name, found in self.installed().items() if name.startswith("scud-")}
+
+
+def finished_with_pacman(lab, names, is_rotated):
+    """Follows the advice of a repair that is blocked by removals."""
+    result = lab.scud("repair")
+    [blocker] = result["payload"]["plan"]["blockers"]
+    expect((result["code"], blocker["code"]) == ("plan-blocked", "incomplete") and ", ".join(names) in blocker["message"],
+           f"the removal stays open: {blocker['message']}")
+    lab.pacman("-S", *names)
+    if is_rotated:
+        (lab.root / "var/log/pacman.log").unlink()
+    plan = lab.scud("repair")["payload"]
+    plan = plan.get("plan") or plan["receipt"]["plan"]
+    done = lab.scud("repair", "--plan", plan["id"])
+    expect(done["status"] == ("success" if is_rotated else "unchanged"),
+           f"with the package back, a repair ends it{', also without the log of before' if is_rotated else ''}")
+    lab.pacman("-R", *names)
+
+
+def wherever(root):
+    """Every kind of moment at which pacman can end, alone and beside a removal that ended in its last hook."""
+    lab = Stopped(root)
+    heading("Repair: wherever pacman was stopped")
+    count = 0
+    for words, whole, moments in MOMENTS:
+        for index, moment in enumerate(moments):
+            for other in (None, "after" if index % 2 else "before"):
+                count += 1
+                print(f"  -- {count}. {' '.join(words)}, {moment}, {f'{other} another removal' if other else 'alone'}", flush=True)
+                lab.again(words[0])
+                # Two operations are open, and a repair can finish one of them.
+                second = [lab.stop(LAST, "remove", "scud-dd")] if other == "before" else []
+                first = [lab.stop(moment, *words)]
+                second += [lab.stop(LAST, "remove", "scud-dd")] if other == "after" else []
+                expected = whole | {"scud-cc": ("1-1", "explicit")} | ({} if other else {"scud-dd": ("1-1", "explicit")})
+                removed = ["scud-dd"] if other else []
+                if (words[0], moment) == ("remove", LAST):
+                    del expected["scud-cc"]
+                    removed.insert(0, "scud-cc")
+                else:
+                    shown = lab.scud("repair", "--dry-run")["payload"]
+                    expect((shown["repairs"], shown["plan"].get("leftOpen", [])) == (first, second),
+                           "the plan names what it finishes and what stays open")
+                    result = lab.scud("repair", "--plan", shown["plan"]["id"])
+                    expect(result["status"] == "success" and result["payload"]["receipt"]["repairs"] == first, "it succeeds")
+                expect(lab.own_packages() == expected, f"pacman has {', '.join(sorted(expected))}, each with its reason")
+                complete(lab, list(expected))
+                if removed:
+                    finished_with_pacman(lab, removed, is_rotated=index % 4 > 1)
+                expect("repairs" not in lab.scud("repair")["payload"]["receipt"], "no operation is open any more")
+
+
+STEPS = (full_disk, lost_network, repaired, killed, nothing_left, wherever)

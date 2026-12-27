@@ -16,6 +16,8 @@ use scud_core::{
 };
 use tempfile::TempDir;
 
+mod repair;
+
 const SEARCH: &str = "\
 core/jq 1.8.1-1 (tools) [installed]
     Command-line JSON processor
@@ -748,7 +750,8 @@ fn a_repair_installs_what_was_changed_again_and_updates_the_rest() {
             ("zlib", Effect::Install, &ActionCause::Dependency),
         ]
     );
-    // `old` is still installed and in no repository any more. Its successor takes it away.
+    // `old` is still installed and in no repository any more. Its successor takes it away, so
+    // pacman is asked for that one by its name.
     assert_eq!(
         plan.proposal.remarks,
         ["warning: held: ignoring package upgrade"]
@@ -759,7 +762,7 @@ fn a_repair_installs_what_was_changed_again_and_updates_the_rest() {
         .lines()
         .rfind(|line| line.contains(" -Su "))
         .unwrap();
-    assert!(asked.ends_with(" -Su -- glibc"), "{asked}");
+    assert!(asked.ends_with(" -Su -- glibc new"), "{asked}");
 
     // pacman gets the same request, and says at the end which files are missing.
     replies.copy("-Su.out", "-Su.then");
@@ -843,7 +846,8 @@ fn a_repair_asks_for_what_is_gone_and_never_counts_a_removal_as_finished() {
         format!(
             "{first}[time] [ALPM] transaction started\n[time] [ALPM] upgraded glibc (1 -> 2)\n\
              {second}[time] [ALPM] transaction started\n\
-             [time] [ALPM] reinstalled glibc (2-1)\n[time] [ALPM] installed lost (2-1)\n{last}"
+             [time] [ALPM] reinstalled glibc (2-1)\n[time] [ALPM] installed lost (2-1)\n\
+             [time] [ALPM] removed old (1-1)\n[time] [ALPM] installed new (1-1)\n{last}"
         )
     };
     replies.set("pacman.log", &log(""));
@@ -864,6 +868,10 @@ fn a_repair_asks_for_what_is_gone_and_never_counts_a_removal_as_finished() {
         reason: InstallReason::Explicit,
         artifact: None,
     }];
+    removal.outcome.as_mut().unwrap().changes = vec![Difference {
+        before: Some(package("jq", InstallReason::Explicit)),
+        after: None,
+    }];
     let proposal = repair(&removal);
     assert!(!proposal.nothing_to_do && proposal.actions.is_empty());
     let message = &proposal.blockers[0].message;
@@ -881,6 +889,8 @@ fn a_repair_asks_for_what_is_gone_and_never_counts_a_removal_as_finished() {
     replies.set("pacman.log", "");
     let mut installation = removal;
     installation.plan.change = ChangeRequest::Install;
+    installation.outcome.as_mut().unwrap().changes.clear();
+    installation.plan.proposal.actions[0].before_version_raw = None;
     installation.plan.proposal.actions[0].effect = Effect::Install;
     installation.plan.proposal.actions[0].after_version_raw = Some("1-1".to_owned());
     replies.set("-Slq.out", "jq\n");
