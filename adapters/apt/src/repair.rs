@@ -108,6 +108,21 @@ pub fn plan(
         .map(|one| one.name.as_str())
         .filter(|name| touched.contains(name));
     let damaged = damaged(&root.script(CHANGED, &touched.collect::<Vec<_>>(), progress)?);
+    let absent: Vec<_> = open
+        .iter()
+        .flat_map(|receipt| &receipt.plan.proposal.actions)
+        .filter(|action| action.cause == ActionCause::Requested && action.effect == Effect::Install)
+        .map(|action| action.name.as_str())
+        .filter(|name| installed.iter().all(|one| one.name != *name))
+        .collect();
+
+    if !absent.is_empty() {
+        proposal.remarks.push(format!(
+            "asked for and not installed, because its turn had not come: {}. A repair only finishes \
+             what dpkg has begun, so install it again after that",
+            absent.join(", ")
+        ));
+    }
     if incomplete.is_empty() && damaged.is_empty() {
         proposal.nothing_to_do = has_ended(root, progress)?;
         if !proposal.nothing_to_do {
