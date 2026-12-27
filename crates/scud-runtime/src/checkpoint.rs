@@ -18,7 +18,7 @@ use scud_store::{EnvironmentRegistry, RootLock, Unused};
 
 use crate::{ApprovedImage, Leftover, Result, Runtime, guest};
 
-/// How long a short look at the root by another Scud may take.
+/// How long another Scud may take that only has a short look at the root or at its record.
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// A checkpoint that is complete and recorded.
@@ -185,7 +185,15 @@ impl Checkpoints<'_> {
 
     /// Removes one checkpoint. A root that was made from it needs it.
     pub fn remove(&self, target: &TargetIdentity, id: &CheckpointId) -> Result<Transition> {
-        let lock = self.registry.claim(target)?;
+        let started = Instant::now();
+        let lock = loop {
+            match self.registry.claim(target) {
+                Err(EnvironmentError::Busy(_)) if started.elapsed() < PATIENCE => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                claimed => break claimed?,
+            }
+        };
         let view = self.registry.read()?.current(target)?;
         let checkpoint = view.environment.checkpoint(id);
         let checkpoint = checkpoint.ok_or_else(|| EnvironmentError::CheckpointGone(id.clone()))?;
