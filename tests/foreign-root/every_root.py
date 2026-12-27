@@ -390,7 +390,7 @@ def pacman(lab):
 def age_host(lab):
     """The host's own record calls jq older than it is, so that the pinned repository has an update for it."""
     done = lab.operator("""set -e
-        sudo pacman -S --noconfirm --needed jq > /dev/null 2>&1
+        sudo pacman -S --noconfirm --needed jq > /dev/null
         sudo scud sources refresh > /dev/null
         cd /var/lib/pacman/local
         old=$(echo jq-[0-9]*)
