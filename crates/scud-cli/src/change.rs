@@ -16,13 +16,15 @@ use scud_core::{
     PackageIndex, PackageSelector, Payload, Plan, PlanId, Receipt, Recovery, RequestId, Requester,
     Retry, Router, Severity, Status, TargetIdentity, Timestamp, TransactionState,
 };
-use scud_store::{Entry, Journal, Ledger, StoreError};
+use scud_store::{Entry, Journal, JournalWriter, Ledger, StoreError};
 
 use crate::{Context, VERSION, environments, exports, human, intents as requests};
 
 type Progress<'p> = &'p mut dyn FnMut(&str);
 
 const DEFAULT_WAIT: u16 = 10;
+/// Between two looks at something that others are working on, and at an interruption.
+const PAUSE: Duration = Duration::from_millis(200);
 /// The same for a command that has no option for it.
 pub const PATIENCE: Duration = Duration::from_secs(DEFAULT_WAIT as u64);
 
@@ -34,16 +36,31 @@ pub struct ChangeOptions {
     /// Apply the plan with this ID without asking. If it is not the current plan any more,
     /// nothing changes.
     #[arg(long, value_name = "ID")]
-    plan: Option<PlanId>,
+    plan: Vec<PlanId>,
     /// How long to wait for another package manager to finish.
     #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_WAIT)]
     wait: u16,
     /// Repeating a command with the same ID shows what became of it and changes nothing again.
     #[arg(long, value_name = "ID")]
     request: Option<RequestId>,
+    /// Whether this is one of several roots. The plans can be those of others then.
+    #[arg(skip)]
+    is_one_of_several: bool,
 }
 
 impl ChangeOptions {
+    /// The same for one of several roots.
+    pub fn of_several(&self) -> Self {
+        Self {
+            is_one_of_several: true,
+            ..self.clone()
+        }
+    }
+
+    pub fn plans(&self) -> &[PlanId] {
+        &self.plan
+    }
+
     /// The same request with at least this patience.
     pub fn waiting(&self, seconds: u16) -> Self {
         Self {
@@ -56,9 +73,18 @@ impl ChangeOptions {
         Instant::now() + Duration::from_secs(self.wait.into())
     }
 
+    /// Among several roots, an interruption is an answer like the others. Anywhere else it ends the
+    /// process.
+    fn go_on(&self, operation: Operation, context: &Context) -> Result<(), Error> {
+        match self.is_one_of_several && (context.interrupted)() {
+            true => Err(Error::new(Cause::NotStarted, Some(operation))),
+            false => Ok(()),
+        }
+    }
+
     /// Whether only the plan was asked for. Whoever reads JSON is no person who could answer.
     pub fn is_preview(&self, json: bool) -> bool {
-        self.dry_run || json && self.plan.is_none()
+        self.dry_run || json && self.plan.is_empty()
     }
 }
 
@@ -176,6 +202,32 @@ pub fn run(
     context: &Context,
     progress: Progress,
 ) -> Result<Envelope, Error> {
+    let mut known = None;
+    let result = carry_out(
+        request, options, json, router, context, &mut known, progress,
+    );
+    let Some(plan) = known.filter(|_| options.is_one_of_several) else {
+        return result;
+    };
+    // Among several results, each one has its plan, also if something fails after the approval.
+    let mut envelope = result.unwrap_or_else(|error| Envelope::failure(&error));
+    envelope.target.get_or_insert_with(|| plan.target.clone());
+    envelope
+        .payload
+        .get_or_insert_with(|| plan_payload(plan, request.requester));
+    Ok(envelope)
+}
+
+/// `known` is the plan, once there is one.
+fn carry_out(
+    request: &Request,
+    options: &ChangeOptions,
+    json: bool,
+    router: &Router,
+    context: &Context,
+    known: &mut Option<Plan>,
+    progress: Progress,
+) -> Result<Envelope, Error> {
     let &Request {
         change,
         package,
@@ -190,6 +242,7 @@ pub fn run(
         _ => Some(NoRecovery::OnlyBeforeUpdates),
     };
     let operation = Operation::from(change);
+    let go_on = || options.go_on(operation, context);
     let deadline = || options.deadline();
     let mut until = deadline();
     let now = || Timestamp::from((context.now)());
@@ -212,7 +265,8 @@ pub fn run(
             _ => Ok(plan),
         }
     };
-    let plan = patiently(until, progress, |progress| prepare(progress))?;
+    let plan = patiently(until, &go_on, progress, |progress| prepare(progress))?;
+    *known = Some(plan.clone());
     let plan_target = plan.target.clone();
     let target = Some(plan.target.clone());
     let failed = |cause: Cause| Error {
@@ -235,7 +289,7 @@ pub fn run(
             return Err(failed(Cause::RootRequired));
         }
         if !preview && is_writable {
-            let writer = journal.lock(until).map_err(unusable)?;
+            let writer = turn(&journal, until, &go_on)?.map_err(unusable)?;
             if let Some(receipt) = earlier(request, options, router, context).map_err(failed)? {
                 return Ok(repeated(operation, receipt));
             }
@@ -262,11 +316,22 @@ pub fn run(
     if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
         return Ok(refused(plan, requester, &failed(cause)));
     }
-    if let Some(approved) = &options.plan {
-        let stale = approved.stale(&plan.id);
-        if !stale.is_empty() {
-            return Ok(refused(plan, requester, &failed(Cause::StalePlan(stale))));
+    // Whoever has yet to approve it sees the way back too.
+    let undecided = |plan: Plan, cause: Cause, progress: Progress| {
+        let way_back = router.recovery(&plan, without, progress).ok();
+        let mut envelope = refused(plan, requester, &failed(cause));
+        if let Some(Payload::Plan { recovery, .. }) = &mut envelope.payload {
+            *recovery = way_back;
         }
+        envelope
+    };
+    let is_named = options.plan.contains(&plan.id);
+    if let [approved] = &options.plan[..]
+        && !options.is_one_of_several
+        && !is_named
+    {
+        let stale = Cause::StalePlan(approved.stale(&plan.id));
+        return Ok(undecided(plan, stale, progress));
     }
     if !plan.is_applicable() {
         let blocked = failed(Cause::PlanBlocked(plan.proposal.blockers.clone()));
@@ -289,16 +354,22 @@ pub fn run(
         ));
     }
     if plan.proposal.requires_root && !is_root {
-        return Ok(refused(plan, requester, &failed(Cause::RootRequired)));
+        return Ok(undecided(plan, Cause::RootRequired, progress));
     }
-    let method = match (&options.plan, context.ask) {
-        (Some(_), _) => ApprovalMethod::PlanId,
-        (None, None) => return Ok(refused(plan, requester, &failed(Cause::NotApproved))),
-        (None, Some(ask)) => {
+    // Whoever names plans is not asked about the others.
+    let method = match context.ask.filter(|_| options.plan.is_empty()) {
+        _ if is_named => ApprovalMethod::PlanId,
+        None => return Ok(undecided(plan, Cause::NotApproved, progress)),
+        Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
             let recovery = router.recovery(&plan, without, progress)?;
             if !ask(&human::question(&plan, removal.as_deref(), &recovery)) {
-                return Err(failed(Cause::NotApproved));
+                go_on()?;
+                // Among several results, the plan says what the answer was about.
+                return match options.is_one_of_several {
+                    true => Ok(undecided(plan, Cause::NotApproved, progress)),
+                    false => Err(failed(Cause::NotApproved)),
+                };
             }
             // Reading the plan does not count as waiting.
             until = deadline();
@@ -313,15 +384,21 @@ pub fn run(
     };
 
     let journal = records_of(&plan_target, context).journal;
-    let writer = journal.lock(until).map_err(unusable)?;
+    let writer = turn(&journal, until, &go_on)?.map_err(unusable)?;
     if let Some(receipt) = earlier(request, options, router, context).map_err(failed)? {
         return Ok(repeated(operation, receipt));
     }
-    if let Some(open) = unresolved(&journal).map_err(unusable)?.into_iter().next() {
-        return Err(failed(Cause::Unresolved(open.0)));
+    // What nobody knows about one root does not stop the others.
+    let mut open = unresolved(&journal).map_err(unusable)?.into_iter();
+    let is_here = |target: &TargetIdentity| {
+        target.environment_id == plan_target.environment_id
+            && !environments::has_moved_on(target, context)
+    };
+    if let Some((open, _)) = open.find(|(_, entry)| is_here(&entry.receipt.plan.target)) {
+        return Err(failed(Cause::Unresolved(open)));
     }
     // Before anything is downloaded, so that the packages are not in it.
-    let recovery = patiently(until, progress, |progress| {
+    let recovery = patiently(until, &go_on, progress, |progress| {
         router.checkpoint(&plan, without, &now(), progress)
     })?;
     // That can take a while and does not count as waiting.
@@ -346,14 +423,19 @@ pub fn run(
     let stopped = |error| Box::new(Err(error));
     let ready = (|| -> Result<_, Box<Result<Envelope, Error>>> {
         let evidence = if plan.proposal.actions.iter().any(|a| a.artifact.is_some()) {
-            patiently(until, progress, |progress| router.verify(&plan, progress))
-                .map_err(stopped)?
+            patiently(until, &go_on, progress, |progress| {
+                router.verify(&plan, progress)
+            })
+            .map_err(stopped)?
         } else {
             Vec::new()
         };
         // Downloading takes time, and so does an answer. Look again at everything.
-        let current = patiently(until, progress, |progress| prepare(progress)).map_err(stopped)?;
-        let baseline = patiently(until, progress, |progress| router.observe(&plan, progress));
+        let current =
+            patiently(until, &go_on, progress, |progress| prepare(progress)).map_err(stopped)?;
+        let baseline = patiently(until, &go_on, progress, |progress| {
+            router.observe(&plan, progress)
+        });
         let baseline = baseline.map_err(stopped)?;
         let authorized = match AuthorizedPlan::new(current.clone(), &approval, &evidence) {
             Ok(_) if Digest::of_inventory(&baseline) != current.proposal.inputs.installed => {
@@ -369,6 +451,8 @@ pub fn run(
             });
             Box::new(Ok(refused(current.clone(), requester, &error)))
         })?;
+        // The last look before the change begins.
+        go_on().map_err(stopped)?;
         Ok((evidence, current, baseline, authorized))
     })();
     let (evidence, current, baseline, authorized) = match ready {
@@ -409,14 +493,19 @@ pub fn run(
     if let Err(error) = writer.write(&id, &entry) {
         return stopped_with(Envelope::failure(&unusable(error)));
     }
-    let applied = patiently(until, progress, |progress| {
+    let applied = patiently(until, &|| Ok(()), progress, |progress| {
+        // Also while another package manager has its turn, nothing has begun. An error of this one
+        // is another matter: an interruption does not explain it.
+        go_on()?;
         router.apply(&authorized, &id, progress)
     });
     let untouched = matches!(
         &applied,
         Err(error) if matches!(
             &*error.cause,
-            Cause::StalePlan(_) | Cause::Backend { failure: BackendFailure::Busy, .. }
+            Cause::StalePlan(_)
+                | Cause::NotStarted
+                | Cause::Backend { failure: BackendFailure::Busy, .. }
         )
     );
     entry.receipt.completion = Some(match &applied {
@@ -433,7 +522,9 @@ pub fn run(
     receipt
         .advance(TransactionState::Applied, applied_at, backend())
         .map_err(broken)?;
-    writer.write(&id, &entry).map_err(unusable)?;
+    if let Err(error) = writer.write(&id, &entry) {
+        return Ok(unrecorded(operation, entry.receipt, &error));
+    }
     let mut seen = None;
     if untouched {
         // The adapter vouches that the native package manager was stopped before any change.
@@ -466,7 +557,9 @@ pub fn run(
     // at it again does this again.
     let packages = seen.unwrap_or_default();
     let (exports, warnings) = settle(&entry.receipt, &packages, router, context, progress);
-    writer.write(&id, &entry).map_err(unusable)?;
+    if let Err(error) = writer.write(&id, &entry) {
+        return Ok(unrecorded(operation, entry.receipt, &error));
+    }
     let left = match &entry.receipt.outcome {
         Some(_) if untouched => settled(false),
         Some(outcome) if outcome.state != OutcomeState::NotApplied => settled(true),
@@ -621,6 +714,24 @@ fn unresolved(journal: &Journal) -> Result<Vec<(String, Entry)>, StoreError> {
         .collect())
 }
 
+/// The answer when the package manager has worked and nobody could write down what became of it.
+/// On the disk the operation is still open, so this must not say more.
+fn unrecorded(operation: Operation, mut receipt: Receipt, error: &StoreError) -> Envelope {
+    let known = [
+        TransactionState::Planned,
+        TransactionState::Verified,
+        TransactionState::Applied,
+    ];
+    receipt.outcome = None;
+    receipt.events.retain(|event| known.contains(&event.state));
+    let mut envelope = finished(operation, receipt, Vec::new(), None);
+    let cause = journal_cause(error);
+    envelope
+        .diagnostics
+        .push(Diagnostic::new(Severity::Error, &cause));
+    envelope
+}
+
 fn own() -> Authority {
     Authority::Scud {
         revision: VERSION.to_owned(),
@@ -654,13 +765,14 @@ pub fn answered(
     let operation = Operation::from(request.change);
     let failed = |cause| Error::new(cause, Some(operation));
     let until = options.deadline();
+    let go_on = || options.go_on(operation, context);
     // Whoever carries out the same request right now has it until the outcome is known.
     let records = records(context);
     let writers = records
         .iter()
         .filter(|records| records.is_writable && records.journal.exists())
-        .map(|records| records.journal.lock(until))
-        .collect::<Result<Vec<_>, _>>();
+        .map(|records| turn(&records.journal, until, &go_on))
+        .collect::<Result<Result<Vec<_>, _>, _>>()?;
     let _writers = writers.map_err(|error| failed(journal_cause(&error)))?;
     let receipt = earlier(request, options, router, context).map_err(failed)?;
     Ok(receipt.map(|receipt| repeated(operation, receipt)))
@@ -824,14 +936,18 @@ fn settle(
 /// A refusal that shows the plan that counts now.
 fn refused(plan: Plan, requester: Option<&Requester>, error: &Error) -> Envelope {
     Envelope {
-        payload: Some(Payload::Plan {
-            plan: Box::new(plan),
-            routing: None,
-            requester: requester.cloned(),
-            removal: None,
-            recovery: None,
-        }),
+        payload: Some(plan_payload(plan, requester)),
         ..Envelope::failure(error)
+    }
+}
+
+fn plan_payload(plan: Plan, requester: Option<&Requester>) -> Payload {
+    Payload::Plan {
+        plan: Box::new(plan),
+        routing: None,
+        requester: requester.cloned(),
+        removal: None,
+        recovery: None,
     }
 }
 
@@ -898,13 +1014,17 @@ fn not_as_planned(receipt: &Receipt) -> impl Iterator<Item = Cause> {
 
 /// Repeats a step while another program holds the native lock, up to the deadline. The step has
 /// not changed anything then.
+///
+/// `go_on` is an error once somebody has interrupted Scud. What ends after that ends because of it.
 fn patiently<T>(
     deadline: Instant,
+    go_on: &dyn Fn() -> Result<(), Error>,
     progress: Progress,
     mut step: impl FnMut(Progress) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let mut last = String::new();
     loop {
+        go_on()?;
         let result = step(&mut |message| {
             if message != last {
                 message.clone_into(&mut last);
@@ -919,8 +1039,27 @@ fn patiently<T>(
             )
         );
         if !busy || Instant::now() >= deadline {
+            if result.is_err() {
+                go_on()?;
+            }
             return result;
         }
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(PAUSE);
+    }
+}
+
+/// Waits for the lock of a journal like [`patiently`].
+fn turn<'j>(
+    journal: &'j Journal,
+    deadline: Instant,
+    go_on: &dyn Fn() -> Result<(), Error>,
+) -> Result<Result<JournalWriter<'j>, StoreError>, Error> {
+    loop {
+        go_on()?;
+        let now = Instant::now();
+        match journal.lock(deadline.min(now + PAUSE)) {
+            Err(StoreError::Busy) if now < deadline => {}
+            done => return Ok(done),
+        }
     }
 }
