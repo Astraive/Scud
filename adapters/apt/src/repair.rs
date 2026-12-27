@@ -1,8 +1,9 @@
 //! Finishes what an operation left behind, with APT and dpkg.
 //!
 //! dpkg writes down how far it came with each package, so what is left is known. APT finishes the
-//! last steps of what is unpacked and installs again what is only half installed. The same goes for
-//! a file that is not what its package says: the images of Debian and Ubuntu tell dpkg not to
+//! last steps of what is unpacked and installs again what is only half installed, or what dpkg was
+//! just working on: that has the flag `reinstreq`, and dpkg configures no such package. The same goes
+//! for a file that is not what its package says: the images of Debian and Ubuntu tell dpkg not to
 //! wait for the disk, so a power cut can leave an empty file in a complete package. If one of them
 //! needs a package that the operation did not come to, that one is installed too. APT is asked for
 //! each of these packages by name and never to fix what it likes, because it could remove some.
@@ -17,7 +18,7 @@ use scud_core::{
 use crate::{
     change::additions,
     index::Index,
-    root::{Progress, Root, has_ended},
+    root::{Progress, Root, has_ended, lacks_files},
 };
 
 type Result<T> = std::result::Result<T, BackendFailure>;
@@ -141,7 +142,7 @@ pub fn plan(
         .filter(|action| action.after_version_raw.is_some())
         .map(|action| (action.name.as_str(), action))
         .collect();
-    let half = |one: &&&InstalledPackage| one.incomplete.as_deref() == Some("half-installed");
+    let half = |one: &&&InstalledPackage| one.incomplete.as_deref().is_some_and(lacks_files);
     let mut names: BTreeSet<_> = incomplete
         .iter()
         .filter(half)
@@ -267,13 +268,28 @@ mod tests {
             reason: InstallReason::Explicit,
             incomplete: state.map(str::to_owned),
         };
-        let installed = [
-            ("nano", Some("half-configured")),
-            ("jq", Some("half-installed")),
-            ("hello", None),
+        // What APT does with a package in each state, asked with 2.8.4: with `reinstreq` it
+        // installs it again, and dpkg refuses to configure it. Without that flag it announces the
+        // same of the second and the third one and stops with an internal error.
+        let states = [
+            (None, false, false),
+            (Some("unpacked"), false, true),
+            (Some("half-configured"), false, true),
+            (Some("half-installed"), true, false),
+            (Some("half-installed, reinstreq"), true, false),
+            (Some("unpacked, reinstreq"), true, false),
+            (Some("half-configured, reinstreq"), true, false),
+            (Some("triggers-pending, reinstreq"), true, false),
+            (Some("installed, reinstreq"), true, false),
+            (Some("triggers-pending"), false, false),
         ];
-        let actions = installed.map(|(name, _)| action(name));
-        let request = request(&actions, &installed.map(package));
-        assert_eq!(request, ["install", "--reinstall", "jq=1", "hello=1"]);
+        for (state, lacks, stuck) in states {
+            let (action, installed) = (action("nano"), [package(("nano", state))]);
+            assert_eq!(state.is_some_and(lacks_files), lacks, "{state:?}");
+            assert_eq!(is_stuck(&action, &installed), stuck, "{state:?}");
+            let own: &[&str] = if stuck { &[] } else { &["nano=1"] };
+            let expected = [&["install", "--reinstall"], own].concat();
+            assert_eq!(request(&[action], &installed), expected, "{state:?}");
+        }
     }
 }
