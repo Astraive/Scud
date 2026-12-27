@@ -242,18 +242,23 @@ def stopped(subject):
 def every_state(subject):
     """dpkg's own list is edited, because nobody can stop it at a chosen step between two scripts."""
     heading(f"{subject.name}: dpkg was stopped while it put new files in their places")
+    # The installation that was stopped above may not have come to all of them.
+    if subject.scud("install build-essential --dry-run")["status"] != "unchanged":
+        subject.change("install build-essential")
+    packages = subject.installed()
+    reasons = {name: packages[name]["reason"] for name in STATES}
     # A run has met this by chance.
-    left_in(subject, ["make"], [], {})
+    left_in(subject, {"make": reasons["make"]}, [], {})
     heading(f"{subject.name}: the same in every state of dpkg, beside a removal that was stopped")
     subject.holds_up("remove", "nano")
     subject.cut_off("remove nano", "test -e /root/waits")
     operation = subject.settled()
     subject.inside("touch /root/go")
-    left_in(subject, list(STATES), [operation["operationId"]], {"nano": "configure"})
+    left_in(subject, reasons, [operation["operationId"]], {"nano": "configure"})
 
 
 def left_in(subject, names, operations, others):
-    reasons = {name: subject.installed()[name]["reason"] for name in names}
+    """`names` are the packages with the reasons that they have to keep."""
     subject.inside("; ".join(f"sed -i '/^Package: {name}$/,/^$/s/^Status: .*/Status: {STATES[name][0]}/' /var/lib/dpkg/status"
                              for name in names))
     found = subject.inside(f"dpkg-query -W -f '${{Package}} ${{Status}}\\n' {' '.join(names)}").splitlines()
@@ -265,7 +270,8 @@ def left_in(subject, names, operations, others):
     expect({action["name"]: action["effect"] for action in plan["actions"]} == expected,
            "the plan unpacks what lacks files, configures the rest, and has nothing else")
     subject.repair(operations)
-    expect({name: subject.installed()[name]["reason"] for name in names} == reasons, "each has its reason of before")
+    packages = subject.installed()
+    expect({name: packages[name]["reason"] for name in names} == names, "each has its reason of before")
 
 
 def without_files(subject):
