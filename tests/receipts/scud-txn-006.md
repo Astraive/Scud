@@ -40,8 +40,9 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | --- | --- |
 | Every combination of the ends of three roots has the right status for the whole | `envelope.rs` in `scud-core`, 1,728 combinations |
 | Only a root whose plan is named is changed; a plan of no root is a warning; `--env` and `--scope` do not go with `--all` | `only_a_named_plan_is_carried_out` |
-| After an interruption the rest is `not-started`; before the first turn nothing has changed | `an_interruption_leaves_the_rest_not_started` |
+| After an interruption the rest is `not-started`, and no approved plan is called outdated; before the first turn nothing has changed | `an_interruption_leaves_the_rest_not_started` |
 | An interruption at each of the moments at which Scud looks for one leaves every root either updated or `not-started`, and no checkpoint that nobody needs | `an_interruption_before_a_change_begins_leaves_that_root_too` |
+| Scud looks for an interruption right before it writes the record with which a change begins, and once more before it starts the package manager. Without either look the test fails | `the_last_looks_before_a_change_are_both_there` |
 | An interruption ends the wait for another Scud that has the lock. No operation is recorded, and the entry has the plan. | `an_interruption_ends_the_wait_for_another_scud`, with the real program and a signal in [process.rs](../../adapters/synthetic/tests/process.rs) |
 | A root whose checkpoint fails after the approval still has its plan, and nothing calls that plan outdated | `each_root_shows_its_way_back_and_loses_it_only_on_demand` |
 | On a terminal each root is a question of its own, and Ctrl+C at a question ends the command in order | `on_a_terminal_each_root_is_a_question_of_its_own`; the second one with the real program on a terminal in [process.rs](../../adapters/synthetic/tests/process.rs) |
