@@ -299,6 +299,15 @@ def check_interruptions(lab, *roots):
     # A key on the terminal interrupts the whole group of processes, while the first root changes.
     for root in (first, second):
         root.age()
+    # Before that, nothing begins at all.
+    kept, count = first.checkpoints(), len(json.loads(lab.text("scud history --json"))["payload"]["operations"])
+    code, printed = background(lab, plans(lab, first.name, second.name), "Taking a checkpoint", "kill -INT -- -$scud")
+    result = json.loads(printed)
+    expect(ends(result) == {root.name: ("rejected", "not-started") for root in (first, second)},
+           f"an interruption while the first checkpoint is taken leaves both roots: {ends(result)}")
+    expect(all(root.version() == root.old for root in (first, second)) and first.checkpoints() == kept
+           and len(json.loads(lab.text("scud history --json"))["payload"]["operations"]) == count,
+           "with their packages, and without an operation or a checkpoint that nobody needs")
     code, printed = background(lab, plans(lab, first.name, second.name), "Changing the packages",
                                "kill -INT -- -$scud")
     result = json.loads(printed)
