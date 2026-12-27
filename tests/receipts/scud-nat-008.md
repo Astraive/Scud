@@ -20,7 +20,7 @@
 | Field | Value |
 | --- | --- |
 | Synchronization boundary | Looking at the mirrors writes only `/var/lib/scud/lists`. pacman's lists change only in the pacman run that makes an approved update. |
-| Repository cohort | All repositories of `pacman.conf` together, each list by SHA-256 in the plan. In the guest: 2026-12-15 to 2026-12-20. **No owner has approved this cohort or these targets.** |
+| Repository cohort | All repositories of `pacman.conf` together, each list by SHA-256 in the plan. In the guest: 2026-12-15 to 2026-12-20. **No owner has approved this cohort or the guest.** The Arch root has an [approval](https://github.com/Astraive/Scud/issues/35#issuecomment-8123076532) of 27 December 2026. |
 | Unresolved interventions | In the guest: none. In the root: a foreign package and a provider choice, which block, and a `.pacnew` file and a failed hook, which stay in the receipt. |
 | Recovery | The root is an overlay on a sealed directory, and the guest an overlay on the pinned image. Both were thrown away, and the originals kept their fingerprints. Scud has no way back of its own. |
 

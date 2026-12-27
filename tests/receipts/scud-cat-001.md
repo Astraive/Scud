@@ -16,7 +16,7 @@
 | Clock | The tests set it, starting at 2026-12-23T04:26:40Z. The Arch root has the runner's. |
 | Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
 
-No owner has approved these targets or sources. In the Arch root, the fingerprints were compared with those written into `catalog.py`.
+No owner has approved the sources of Ubuntu and openSUSE or the environments. The Arch root has an [approval](https://github.com/Astraive/Scud/issues/35#issuecomment-8123076532) of 27 December 2026. In the Arch root, the fingerprints were compared with those written into `catalog.py`.
 
 ## Identity and versions
 
