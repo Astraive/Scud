@@ -426,4 +426,90 @@ def killed(root):
            "with the record it is settled as usual")
 
 
-STEPS = (full_disk, lost_network, repaired, killed)
+def hook(root, name, when, program, *lines):
+    """A hook of pacman for every package of the test."""
+    text = LAST_HOOK.replace("Operation = Install", "Operation = Install\nOperation = Remove")
+    text = text.replace("PostTransaction", when).replace("/root/last-hook", program)
+    path = root / f"etc/pacman.d/hooks/{name}.hook"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text + "".join(f"{line}\n" for line in lines))
+    return path
+
+
+def settled_as_is(lab, operation):
+    """Applies a repair that has nothing left to do."""
+    plan = lab.scud("repair")["payload"]["receipt"]["plan"]
+    result = lab.scud("repair", "--plan", plan["id"])
+    return (result["status"], result["payload"]["receipt"]["repairs"]) == ("unchanged", [operation["operationId"]])
+
+
+def nothing_left(root):
+    heading("Repair: a package whose record pacman could not write again")
+    lab = Mirror(root)
+    lab.newer()
+    lab.refresh()
+    # pacman deletes the old record before it makes the directory of the new one.
+    full = ("strace", "-f", "-qq", "-o", "/dev/null", "-P", "/var/lib/pacman/local/scud-lib-2-1", "-e", "trace=mkdir",
+            "-e", "inject=mkdir:error=ENOSPC")
+    result = lab.scud("update", "--plan", lab.preview()["id"], user=full)
+    show(result)
+    left = result["payload"]["receipt"]
+    expect(result["code"] == "needs-repair" and "scud-lib" not in lab.installed(), "it is not installed any more")
+    result = repair(lab)
+    receipt = result["payload"]["receipt"]
+    print(json.dumps(sorted(actions(receipt["plan"])), indent=2, default=str))
+    expect(result["status"] == "success" and receipt["repairs"] == [left["operationId"]]
+           and ("install", "scud-lib", None, "2-1", "dependency") in actions(receipt["plan"]), "a repair installs it again")
+    expect(lab.installed()["scud-lib"] == ("2-1", "dependency"), "and pacman has the reason that it had before")
+    complete(lab, [a["name"] for a in receipt["plan"]["actions"] if a["artifact"]])
+
+    program = root / "root/last-hook"
+    program.write_text(f"#!/bin/sh\n{WAIT}touch /root/hook-finished\n")
+    program.chmod(0o755)
+    stop = IN_A_SCRIPT + "; pkill -9 last-hook"
+
+    heading("Repair: pacman was killed in the last hook of a removal")
+    last = hook(root, "zz-last", "PostTransaction", "/root/last-hook")
+    left = cut_off(lab, stop, "remove", "scud-unrelated", "--plan", lab.plan("remove", "scud-unrelated")["id"])
+    expect(left["outcome"]["state"] == "needs-repair" and "scud-unrelated" not in lab.installed(), "the package is gone")
+    result = lab.scud("repair")
+    [blocker] = result["payload"]["plan"]["blockers"]
+    expect((result["code"], blocker["code"]) == ("plan-blocked", "incomplete"), blocker["message"])
+    expect(not (root / "root/hook-finished").exists(), "the hook has not run to its end, and nothing says that it has")
+    lab.pacman("-S", "scud-unrelated")
+    expect(lab.scud("repair", "--dry-run")["code"] is None, "with the package back, nothing is left to do")
+    lab.pacman("-R", "scud-unrelated")
+    expect((root / "root/hook-finished").exists() and settled_as_is(lab, left),
+           "after another removal that came to its end, the repair finds nothing left and settles the operation")
+    last.unlink()
+
+    heading("Repair: pacman was killed in a hook before its first package")
+    first = hook(root, "zz-first", "PreTransaction", "/root/last-hook")
+    left = cut_off(lab, stop, "install", "scud-unrelated", "--plan", lab.plan("install", "scud-unrelated")["id"])
+    expect((left["outcome"]["state"], left["outcome"]["changes"]) == ("needs-repair", []), "no package shows that it began")
+    result = repair(lab)
+    receipt = result["payload"]["receipt"]
+    expect(result["status"] == "success" and actions(receipt["plan"]) == [("install", "scud-unrelated", None, "1-1", "explicit")],
+           "a repair makes the installation that somebody had asked for")
+    first.unlink()
+
+    heading("Repair: pacman gives up by itself after its first hook")
+    half = root / "root/half-hook"
+    half.write_text("#!/bin/sh\ntouch /root/half-done\n")
+    half.chmod(0o755)
+    hook(root, "60-half", "PreTransaction", "/root/half-hook")
+    refuses = hook(root, "70-refuses", "PreTransaction", "/usr/bin/false", "AbortOnFail")
+    watched = Watched(lab)
+    result = lab.approve("install", "scud-other")
+    show(result)
+    left = result["payload"]["receipt"]
+    watched.untouched("no transaction was started")
+    expect((root / "root/half-done").exists() and result["code"] == "needs-repair",
+           "but a hook has done its work, so Scud does not say that nothing happened")
+    refuses.unlink()
+    result = repair(lab)
+    expect(result["status"] == "success" and result["payload"]["receipt"]["repairs"] == [left["operationId"]]
+           and "scud-other" in lab.installed(), "without the hook that refuses, a repair finishes it")
+
+
+STEPS = (full_disk, lost_network, repaired, killed, nothing_left)
