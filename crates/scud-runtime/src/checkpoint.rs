@@ -18,7 +18,7 @@ use scud_store::{EnvironmentRegistry, RootLock, Unused};
 
 use crate::{ApprovedImage, Leftover, Result, Runtime, guest};
 
-/// How long a short look at the root by another Scud may take.
+/// How long another Scud may take that only has a short look at the root or at its record.
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// A checkpoint that is complete and recorded.
@@ -110,9 +110,11 @@ impl Checkpoints<'_> {
                 })
             }
             Err(error) => {
-                // If this fails too, the next command tries again: the record still says that the
-                // checkpoint is not finished.
-                self.discard(&lock, &checkpoint)?;
+                // The next command tries again: the record still says that the checkpoint is not
+                // finished.
+                if let Err(left) = self.discard(&lock, &checkpoint) {
+                    progress(&format!("{} is still there: {left}", checkpoint.id));
+                }
                 Err(error)
             }
         }
@@ -183,7 +185,15 @@ impl Checkpoints<'_> {
 
     /// Removes one checkpoint. A root that was made from it needs it.
     pub fn remove(&self, target: &TargetIdentity, id: &CheckpointId) -> Result<Transition> {
-        let lock = self.registry.claim(target)?;
+        let started = Instant::now();
+        let lock = loop {
+            match self.registry.claim(target) {
+                Err(EnvironmentError::Busy(_)) if started.elapsed() < PATIENCE => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                claimed => break claimed?,
+            }
+        };
         let view = self.registry.read()?.current(target)?;
         let checkpoint = view.environment.checkpoint(id);
         let checkpoint = checkpoint.ok_or_else(|| EnvironmentError::CheckpointGone(id.clone()))?;
@@ -201,19 +211,24 @@ impl Checkpoints<'_> {
     }
 
     /// Removes the older checkpoints that updates took by themselves. Those that a root still
-    /// needs stay.
-    pub fn keep_newest(&self, target: &TargetIdentity, newest: &CheckpointId) -> Result<()> {
+    /// needs stay. The answer has the ones that could not be removed, and why.
+    pub fn keep_newest(
+        &self,
+        target: &TargetIdentity,
+        newest: &CheckpointId,
+    ) -> Result<Vec<(CheckpointId, EnvironmentError)>> {
         let view = self.registry.read()?.current(target)?;
         let checkpoints = view.environment.checkpoints.iter();
         let older = checkpoints
             .filter(|one| one.requested_by == CheckpointRequester::Update && one.id != *newest);
+        let mut left = Vec::new();
         for checkpoint in older {
             match self.remove(target, &checkpoint.id) {
                 Ok(_) | Err(EnvironmentError::CheckpointInUse { .. }) => {}
-                Err(error) => return Err(error),
+                Err(error) => left.push((checkpoint.id.clone(), error)),
             }
         }
-        Ok(())
+        Ok(left)
     }
 
     /// Removes what is left of checkpoints whose command was killed. The environments themselves

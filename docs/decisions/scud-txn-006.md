@@ -19,6 +19,7 @@ Package managers of several distributions cannot commit together, and an update 
 | All had nothing to do | `unchanged` |
 | All were updated or had nothing to do | `success` |
 | One is not as asked, and something changed or may have changed | `partial` |
+| The package manager worked in one, and its record could not be written | `partial`, because something may have changed |
 | One is not as asked, and nothing changed | The gravest reason, such as `failed` before `rejected` |
 
 What an earlier run of the same request changed counts as changed. Every status that is no success comes with `not-every-root`, which names the roots.
@@ -26,6 +27,8 @@ What an earlier run of the same request changed counts as changed. Every status 
 ## Approval
 
 An approval counts for one plan of one root. On a terminal each root is a question of its own. Otherwise `--plan` is given once for each root. There is no ID for all plans together: it would be an approval of whatever the roots have in common, and one changed root would make it worthless for the others.
+
+Every root that could be planned has its plan or receipt in the result, also if its checkpoint, a download or a lock then stood in the way.
 
 A root whose plan is not named is not changed, with `not-approved` and its plan. A named plan that no root has is a warning, because nobody can say for which root it was meant.
 
@@ -45,7 +48,7 @@ Each environment has [its own checkpoint](scud-txn-003.md) before its update, an
 
 - A root that fails does not stop the others. An operation without a known outcome blocks its own root only. Before, it blocked every environment of the user.
 - An operation in a root that a rebuild replaced blocks nothing any more. Nobody can find out how it ended, and `scud reconcile` [closes it with that reason](scud-txn-003.md#going-back).
-- The first `SIGINT`, `SIGTERM` or `SIGHUP` lets the change that has begun come to its end. The other roots are `not-started`. A second one ends Scud at once, as before. A key on the terminal reaches every process of the terminal, so the programs that Scud runs in a container are in a group of their own.
+- The first `SIGINT`, `SIGTERM` or `SIGHUP` lets the change that has begun come to its end. The other roots are `not-started`. So is a root that is still being planned, waits for another Scud, or has its checkpoint taken or its packages downloaded: Scud looks once more right before it writes the record with which a change begins, and removes a checkpoint that nobody needs. It ends the step that it is in, says at once on standard error that it was interrupted, and a second signal ends it, as before. A key on the terminal reaches every process of the terminal, so the programs that Scud runs in a container are in a group of their own.
 - With `--request`, the same command answers for the roots that were done and goes on with the others. This follows from [one operation for each request and environment](scud-txn-001.md#requests).
 
 ## Limits

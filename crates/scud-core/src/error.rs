@@ -150,7 +150,7 @@ pub enum Cause {
     Unverified(Vec<String>),
     #[error("nobody approved the plan")]
     NotApproved,
-    /// Somebody interrupted Scud before the turn of this root.
+    /// Somebody interrupted Scud before the change of this root began.
     #[error("this was not started, because Scud was interrupted before; nothing changed here")]
     NotStarted,
     #[error("this change needs root; run the same command as root")]

@@ -105,7 +105,7 @@ fn every_missing_prerequisite_has_its_own_code() {
         return;
     }
     type Change = fn(&Lab);
-    let cases: [(&str, Change); 12] = [
+    let cases: [(&str, Change); 13] = [
         ("runtime-missing", |lab| {
             fs::remove_file(lab.path("podman")).unwrap()
         }),
@@ -133,6 +133,9 @@ fn every_missing_prerequisite_has_its_own_code() {
         }),
         ("cgroups-unqualified", |lab| {
             lab.change_info("\"cgroupVersion\": \"v2\"", "\"cgroupVersion\": \"v1\"");
+        }),
+        ("oci-runtime-unqualified", |lab| {
+            lab.change_info("\"name\": \"crun\"", "\"name\": \"youki\"");
         }),
         ("storage-driver-unqualified", |lab| {
             lab.change_info(

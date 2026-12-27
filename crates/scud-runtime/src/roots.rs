@@ -228,23 +228,31 @@ impl<'a> Roots<'a> {
         })
     }
 
-    /// Keeps the checkpoint of an update that is going to be made in place of the older ones, and
-    /// removes that of any other.
+    /// Keeps the checkpoint of an update that was made in place of the older ones, and removes that
+    /// of any other. The answer says which could not be removed, and why.
     pub fn settle_checkpoint(
         &self,
         target: &TargetIdentity,
         id: &CheckpointId,
         used: bool,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let target = self.of_runtime(target);
-        let settled = match used {
+        let left = match used {
             true => self.checkpoints().keep_newest(&target, id),
-            false => self.checkpoints().remove(&target, id).map(drop),
+            false => {
+                let removed = self.checkpoints().remove(&target, id);
+                Ok(removed
+                    .err()
+                    .map(|error| (id.clone(), error))
+                    .into_iter()
+                    .collect())
+            }
         };
-        settled.map_err(|error| match error {
-            EnvironmentError::Busy(_) => BackendFailure::Busy,
-            _ => unknown("checkpoint-not-removed"),
-        })
+        let left = left.map_err(|_| unknown("environment-record-unusable"))?;
+        Ok(left
+            .iter()
+            .map(|(id, error)| format!("{id}: {error}"))
+            .collect())
     }
 
     /// Lets `run` change the packages of a root, if they still are those of the plan. The record

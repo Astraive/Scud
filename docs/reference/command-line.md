@@ -151,7 +151,7 @@ With `--request <ID>`, repeating the command is safe, for example in a script th
 - **Its own way back.** Each entry names [the checkpoint](#checkpoints-and-the-way-back) that was taken of this root first, or says why there is none. `--no-checkpoint` counts for all of them. An environment in which a program runs is not updated without that option, and the others are.
 - **As a user** you get your environments updated, and the entry of the host has its plan and `permission-denied`. `sudo scud update --all` updates the host. It has no environments of yours: only those of the user who runs it are in the result.
 - **Not one success for all.** The command only succeeds if every root was updated or had nothing to do. If something changed and something else is not as asked, it is `partial`. `not-every-root` names the roots.
-- **Interrupted.** The first `Ctrl+C` lets the change that has begun come to its end, and the rest is `not-started`. A second one ends Scud. With `--request <ID>`, the same command goes on with the roots that are left.
+- **Interrupted.** The first `Ctrl+C` lets the change that has begun come to its end, and the rest is `not-started`, also a root that is still being planned or downloads its packages. A second one ends Scud. With `--request <ID>`, the same command goes on with the roots that are left.
 - **Old lists.** Each entry has the dates of the package lists that it used. Nothing is fetched: run `scud sources refresh` first, with `--env` for an environment.
 - `--env` and `--scope` do not go with it.
 
@@ -405,8 +405,8 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `image-mismatch` | Podman has something else than the approved image. |
 | `guest-mismatch` | The root is another system than the approved one, or uses other repositories. |
 | `runtime-failed` | Podman ended with an error, or its settings give containers something of the host. |
-| `cleanup-failed` | Warning: an unfinished root or checkpoint of an environment could not be removed yet. |
-| `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
+| `cleanup-failed` | Warning: an unfinished root or checkpoint of an environment, or a checkpoint that an update has replaced, could not be removed yet. |
+| `runtime-…`, `storage-…`, `user-namespace-unavailable`, `id-mapping-too-small`, `cgroups-unqualified`, `oci-runtime-unqualified`, `architecture-unqualified` | [What the machine lacks](../decisions/scud-runtime-001.md#what-a-machine-needs) |
 | `package-not-installed` | The environment does not have the package, so nothing can keep or export it. |
 | `intent-unknown` | This requester did not ask for the package there. |
 | `export-unknown` | There is no such export. |
@@ -431,7 +431,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `host-only` | The package is a kernel, a driver, firmware or a part of the boot process. Those belong to the host. |
 | `plan-blocked` | Something in the plan has to be settled first. |
 | `not-approved` | The answer was no, or nobody could be asked. With `--all`, the plan of this root was not named. |
-| `not-started` | Scud was interrupted before the turn of this root. Nothing changed there. |
+| `not-started` | Scud was interrupted before the change of this root began. Nothing changed there. |
 | `not-every-root` | Some roots are not as asked. The message names them with their reasons. |
 | `not-applied` | Nothing changed, although pacman reported a success or was started. |
 | `needs-repair` | The packages are not as planned, or it is not known whether every script and hook has finished. |
