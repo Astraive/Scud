@@ -3,6 +3,8 @@ use std::{
     io::ErrorKind,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use rustix::rand::{GetRandomFlags, getrandom};
@@ -347,7 +349,7 @@ impl EnvironmentRegistry {
     /// `None` when somebody uses the root through Scud.
     pub fn unused(&self, root: &str) -> Result<Option<Unused>, EnvironmentError> {
         let file = self.open(&format!("{root}.lease"))?;
-        match file.try_lock() {
+        match try_lock(&file) {
             Ok(()) => Ok(Some(Unused { _file: file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(self.unusable(&error)),
@@ -696,8 +698,22 @@ fn changed(transition: Option<Transition>) -> Transition {
     transition.expect("this change always writes")
 }
 
+/// Tries for a moment. While another program is started, it has the open files of its parent until
+/// it runs, and so also a lock that its parent has given back in the meantime.
+fn try_lock(file: &File) -> Result<(), TryLockError> {
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if started.elapsed() < Duration::from_millis(100) => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
 fn take(file: &File, id: &EnvironmentId) -> Result<(), EnvironmentError> {
-    file.try_lock().map_err(|error| match error {
+    try_lock(file).map_err(|error| match error {
         TryLockError::WouldBlock => EnvironmentError::Busy(id.clone()),
         TryLockError::Error(error) => EnvironmentError::Record(error.to_string()),
     })
