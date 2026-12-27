@@ -261,7 +261,6 @@ fn carry_out(
         let ids = receipts.iter().filter_map(|one| one.operation_id.clone());
         ids.collect()
     };
-    let repairs = ids(&repaired);
     // The requests of others are a part of the plan, like everything else that stands in its way.
     let prepare = |progress: Progress| {
         let plan = match change {
@@ -279,6 +278,8 @@ fn carry_out(
     };
     let plan = patiently(until, &go_on, progress, |progress| prepare(progress))?;
     *known = Some(plan.clone());
+    let mut repairs = ids(&repaired);
+    repairs.retain(|id| !plan.proposal.left_open.contains(id));
     let plan_target = plan.target.clone();
     let target = Some(plan.target.clone());
     let failed = |cause: Cause| Error {
@@ -422,7 +423,7 @@ fn carry_out(
     if let Some((open, _)) = open.find(|(_, entry)| is_here(&entry.receipt.plan.target)) {
         return Err(failed(Cause::Unresolved(open)));
     }
-    if change == ChangeRequest::Repair && ids(&to_repair(router, context)?) != repairs {
+    if change == ChangeRequest::Repair && ids(&to_repair(router, context)?) != ids(&repaired) {
         // Another one has finished some of it in the meantime.
         return Err(failed(Cause::StalePlan(vec![Component::Proposal])));
     }

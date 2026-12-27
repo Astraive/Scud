@@ -1677,6 +1677,12 @@
           "description": "The backend's own remarks, for people. An approval does not include them.",
           "type": "array",
           "items": { "type": "string" }
+        },
+        "leftOpen": {
+          "description": "The operations that a repair leaves as they are, because it is not what finishes them. The remarks say what does. Absent when there is none.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
         }
       }
     },

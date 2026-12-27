@@ -185,6 +185,7 @@ fn inspect(receipt: &Receipt, root: Option<&RootGeneration>) -> Inspection {
         synchronizes: _,
         remarks: _,
         indexes,
+        left_open: _,
     } = proposal;
     hidden
         .names

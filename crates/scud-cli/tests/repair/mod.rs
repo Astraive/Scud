@@ -98,6 +98,40 @@ fn a_repair_that_was_interrupted_can_be_repaired() {
 }
 
 #[test]
+fn an_operation_that_a_repair_does_not_finish_stays_open() {
+    let shell = Shell::with_half_an_update(Accident::Failed);
+    shell.interrupted("repair --env work", Accident::Failed);
+    let ids: Vec<_> = shell.operations()[1..]
+        .iter()
+        .map(|one| one["operationId"].as_str().unwrap().to_owned())
+        .collect();
+    let [first, second] = &ids[..] else {
+        panic!("{ids:?}")
+    };
+    let whole = shell.ask("repair --env work --dry-run");
+    *shell.world().leaves_open.write().unwrap() = vec![second.clone()];
+    let shown = shell.ask("repair --env work --dry-run");
+    let plan = &shown["payload"]["plan"];
+    assert_eq!(shown["payload"]["repairs"], json!([first]), "{shown:#}");
+    assert_eq!(plan["leftOpen"], json!([second]));
+    // Whoever approves the one has not approved the other.
+    assert_ne!(plan["id"], whole["payload"]["plan"]["id"]);
+    let text = shell.text("repair --env work");
+    assert!(
+        text.contains(&format!("finishes operation {first}"))
+            && !text.contains(&format!("finishes operation {second}")),
+        "{text}"
+    );
+    let done = shell.change("repair --env work");
+    assert_eq!(done["payload"]["receipt"]["repairs"], json!([first]));
+
+    // The next repair is about the other one.
+    shell.world().leaves_open.write().unwrap().clear();
+    let shown = shell.ask("repair --env work --dry-run");
+    assert_eq!(shown["payload"]["repairs"], json!([second]), "{shown:#}");
+}
+
+#[test]
 fn a_new_root_has_nothing_to_repair_of_the_old_one() {
     let shell = Shell::with_half_an_update(Accident::Failed);
     assert_eq!(shell.ask("env rebuild work")["status"], "success");

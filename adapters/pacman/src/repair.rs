@@ -16,8 +16,8 @@ use std::{
 };
 
 use scud_core::{
-    Action, ActionCause, BackendFailure, Blocker, BlockerCode, ChangeRequest, Effect,
-    InstallReason, InstalledPackage, Proposal, Receipt,
+    Action, ActionCause, BackendFailure, Blocker, BlockerCode, Effect, InstallReason, Proposal,
+    Receipt, Timestamp,
 };
 
 use crate::{
@@ -25,70 +25,133 @@ use crate::{
     change::{blocker, mark, view},
     command::Progress,
     is_held, left_behind,
+    log::{Line, lines},
 };
 
-/// What is left of some operations.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Left<'r> {
-    /// Installed, and nobody knows whether it is whole.
-    doubtful: BTreeSet<&'r str>,
-    /// Not installed, although it was before or was asked for, with the reason that it had or was
-    /// to get.
-    missing: BTreeMap<&'r str, InstallReason>,
-    /// Removed as planned, without a sign that the scripts and hooks of that have finished.
-    removed: BTreeSet<&'r str>,
+/// What some operations left of one package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    /// It is installed, and nobody knows whether it is whole.
+    Doubtful,
+    /// It is not installed, although it was before or was to be, with the reason that it had or
+    /// was to get.
+    Missing(InstallReason),
+    /// It was removed as asked, without a sign that the scripts and hooks of that have finished.
+    Removed,
 }
 
-impl<'r> Left<'r> {
-    /// `is_done_again` says whether a later transaction was about the package and came to its end.
-    fn add(
-        &mut self,
-        receipt: &'r Receipt,
-        installed: &[InstalledPackage],
-        is_done_again: impl Fn(&str) -> bool,
-    ) {
-        let planned = &receipt.plan.proposal.actions;
+/// What pacman has and what it can get.
+struct Seen<'s> {
+    installed: BTreeSet<&'s str>,
+    offered: BTreeSet<&'s str>,
+}
+
+/// What `open`, oldest first, left of each package, and which of them did. The last one that says
+/// something about it counts.
+fn left<'r>(open: &'r [Receipt], seen: &Seen, log: &str) -> BTreeMap<&'r str, (Left, &'r Receipt)> {
+    let mut all = BTreeMap::new();
+    for receipt in open {
+        let again = done_again(log, receipt);
         for name in receipt.packages() {
-            if is_done_again(name) {
-                continue;
-            }
-            let plan = planned.iter().find(|action| action.name == name);
-            let is_installed = installed.iter().any(|one| one.name == name);
-            match plan.filter(|action| action.effect == Effect::Remove) {
-                // Its successor takes it away, and is a part of the plan itself.
-                Some(gone) if gone.cause != ActionCause::Requested => {}
-                Some(_) if !is_installed => drop(self.removed.insert(name)),
-                _ if is_installed => drop(self.doubtful.insert(name)),
-                _ => {
-                    let changes = receipt.outcome.iter().flat_map(|one| &one.changes);
-                    let mut before = changes.filter_map(|change| change.before.as_ref());
-                    let before = before.find(|one| one.name == name).map(|one| one.reason);
-                    let wanted = plan.filter(|action| {
-                        [ActionCause::Requested, ActionCause::Repair].contains(&action.cause)
-                    });
-                    // A dependency whose turn had not come belongs to one of the others.
-                    if let Some(reason) = before.or(wanted.map(|action| action.reason)) {
-                        self.missing.insert(name, reason);
-                    }
-                }
+            match found(receipt, name, seen, &again) {
+                Found::Left(left) => drop(all.insert(name, (left, receipt))),
+                Found::Settled => drop(all.remove(name)),
+                Found::Nothing => {}
             }
         }
     }
+    all
 }
 
-/// The packages that the log has in complete transactions after the run of this operation.
-fn done_again<'l>(log: &'l str, mark: &str) -> BTreeSet<&'l str> {
-    let starts = |line: &&str| line.contains(" [PACMAN] Running '");
-    let later = log
-        .lines()
-        .skip_while(|line| !(starts(line) && line.contains(mark)))
-        .skip(1)
-        .skip_while(|line| !starts(line));
-    let (mut done, mut now) = (BTreeSet::new(), Vec::new());
-    for line in later {
-        let Some((_, event)) = line.split_once(" [ALPM] ") else {
-            continue;
+/// What one operation says about one of its packages.
+enum Found {
+    Left(Left),
+    /// Whatever was left of it before is not any more.
+    Settled,
+    Nothing,
+}
+
+fn found(receipt: &Receipt, name: &str, seen: &Seen, again: &BTreeSet<&str>) -> Found {
+    if again.contains(name) {
+        return Found::Settled;
+    }
+    let actions = &receipt.plan.proposal.actions;
+    let plan = actions.iter().find(|action| action.name == name);
+    let is_installed = seen.installed.contains(name);
+    let removal = plan.filter(|action| action.effect == Effect::Remove);
+    if let Some(ActionCause::ReplacedBy { name: new }) = removal.map(|action| &action.cause) {
+        // pacman may have stopped in the middle of its files. Its successor takes it away, and
+        // without one it has to be whole.
+        return match is_installed && !seen.offered.contains(new.as_str()) {
+            true => Found::Left(Left::Doubtful),
+            false => Found::Settled,
         };
+    }
+    if is_installed {
+        return Found::Left(Left::Doubtful);
+    }
+    let mut changes = receipt.outcome.iter().flat_map(|outcome| &outcome.changes);
+    let change = changes.find(|change| {
+        let own = change.after.as_ref().or(change.before.as_ref());
+        own.is_some_and(|package| package.name == name)
+    });
+    let was_there = match change {
+        Some(change) => change.after.is_some(),
+        None => plan.is_some_and(|action| action.before_version_raw.is_some()),
+    };
+    // Somebody has removed it since the end of the operation.
+    if was_there {
+        return Found::Settled;
+    }
+    if removal.is_some() {
+        return Found::Left(Left::Removed);
+    }
+    if let Some(before) = change.and_then(|change| change.before.as_ref()) {
+        return Found::Left(Left::Missing(before.reason));
+    }
+    let Some(plan) = plan else {
+        return Found::Nothing;
+    };
+    let wanted = Found::Left(Left::Missing(plan.reason));
+    if [ActionCause::Requested, ActionCause::Repair].contains(&plan.cause) {
+        return wanted;
+    }
+    // pacman removes the old package long before it comes to the new one. Any other new package
+    // whose turn had not come belongs to one that has a place here.
+    let replaced = ActionCause::ReplacedBy {
+        name: name.to_owned(),
+    };
+    let old = actions.iter().filter(|action| action.cause == replaced);
+    let mut old = old.map(|action| action.name.as_str());
+    let has_lost = |old: &str| {
+        !again.contains(old) && (!seen.installed.contains(old) || seen.offered.contains(name))
+    };
+    match old.any(has_lost) {
+        true => wanted,
+        false => Found::Nothing,
+    }
+}
+
+/// The packages that the log has in complete transactions after the run of this operation. If the
+/// log does not go back that far, what counts is later than the look at its outcome.
+fn done_again<'l>(log: &'l str, receipt: &Receipt) -> BTreeSet<&'l str> {
+    let mark = mark(receipt.operation_id.as_deref().unwrap_or_default());
+    let is_later = |line: &Line| {
+        let outcome = receipt.outcome.as_ref();
+        let time = Timestamp::with_offset(line.time);
+        time.zip(outcome)
+            .is_some_and(|(time, outcome)| time > outcome.observed_at)
+    };
+    let later: Vec<_> = match lines(log).any(|line| line.is_start_of(&mark)) {
+        true => lines(log)
+            .skip_while(|line| !line.is_start_of(&mark))
+            .skip(1)
+            .skip_while(|line| !line.is_start())
+            .collect(),
+        false => lines(log).skip_while(|line| !is_later(line)).collect(),
+    };
+    let (mut done, mut now) = (BTreeSet::new(), Vec::new());
+    for event in later.iter().filter_map(Line::event) {
         let words: Vec<_> = event.splitn(3, ' ').collect();
         match words[..] {
             ["transaction", "started"] => now.clear(),
@@ -102,6 +165,21 @@ fn done_again<'l>(log: &'l str, mark: &str) -> BTreeSet<&'l str> {
         }
     }
     done
+}
+
+/// Why some removals stay open, and what ends that. Asking for the repair while the packages are
+/// installed needs nothing but them, even if the log does not go back that far any more.
+fn stays_open(removed: &[&str]) -> String {
+    let (was, it) = match removed.len() {
+        1 => ("was", "it"),
+        _ => ("were", "them"),
+    };
+    let removed = removed.join(", ");
+    format!(
+        "{removed} {was} removed, and nothing shows that the scripts and hooks of that have \
+         finished. A repair can only install packages again. To run them, install {it} once more, \
+         with Scud or with pacman, then ask for the repair, and remove {it} after that"
+    )
 }
 
 /// The packages that pacman was asked for by name.
@@ -148,22 +226,25 @@ impl PacmanBackend {
         }
         // Without it, nothing shows that somebody has finished any of it.
         let log = self.log().unwrap_or_default();
-        let mut left = Left::default();
-        for receipt in open {
-            let id = receipt.operation_id.as_deref().unwrap_or_default();
-            let again = done_again(&log, &mark(id));
-            left.add(receipt, &installed, |name| again.contains(name));
-        }
         let offered = self.programs.pacman(["-Slq"])?.complete(progress)?;
-        let offered: BTreeSet<_> = offered.lines().collect();
-        let names = left.doubtful.iter().chain(left.missing.keys()).copied();
-        let (names, lost): (Vec<_>, Vec<_>) = names.partition(|name| offered.contains(name));
+        let seen = Seen {
+            installed: installed.iter().map(|one| one.name.as_str()).collect(),
+            offered: offered.lines().collect(),
+        };
+        let left = left(open, &seen, &log);
+        let (removed, names): (Vec<_>, Vec<_>) = left
+            .keys()
+            .copied()
+            .partition(|name| left[name].0 == Left::Removed);
+        let (names, lost): (Vec<_>, Vec<_>) = names
+            .into_iter()
+            .partition(|name| seen.offered.contains(name));
         let mut blockers: Vec<_> = lost
             .iter()
             .map(|name| {
-                let state = match left.missing.contains_key(name) {
-                    true => format!("{name} is missing"),
-                    false => format!("nobody knows whether {name} is complete"),
+                let state = match left[name].0 {
+                    Left::Missing(_) => format!("{name} is missing"),
+                    _ => format!("nobody knows whether {name} is complete"),
                 };
                 let message = format!(
                     "{state}, and no repository has it. Install it again from its own source, for \
@@ -172,35 +253,47 @@ impl PacmanBackend {
                 blocker(BlockerCode::Incomplete, message)
             })
             .collect();
-        let removed = left.removed.iter().copied().collect::<Vec<_>>().join(", ");
         if names.is_empty() {
             if blockers.is_empty() && !removed.is_empty() {
-                let message = format!(
-                    "{removed} was removed, and nothing shows that the scripts and hooks of that \
-                     have finished. A repair can only install packages again. To run them, install \
-                     and remove it once more, with Scud or with pacman, and ask for the repair then"
-                );
-                blockers.push(blocker(BlockerCode::Incomplete, message));
+                blockers.push(blocker(BlockerCode::Incomplete, stays_open(&removed)));
             }
             proposal.nothing_to_do = blockers.is_empty();
             proposal.blockers = blockers;
             return Ok(proposal);
         }
-        for receipt in open
+        if !removed.is_empty() {
+            let ids = removed.iter().map(|name| &left[name].1.operation_id);
+            proposal.left_open = ids.flatten().cloned().collect();
+            proposal.remarks.push(format!(
+                "operation {} stays open: {}",
+                proposal.left_open.join(", "),
+                stays_open(&removed)
+            ));
+        }
+        let was_to_go = |name: &&str| {
+            let mut planned = left[name].1.plan.proposal.actions.iter();
+            planned.any(|action| action.name == *name && action.effect == Effect::Remove)
+        };
+        let still: Vec<_> = names.iter().copied().filter(was_to_go).collect();
+        if !still.is_empty() {
+            proposal.remarks.push(format!(
+                "installed again and not removed: {}. Remove it after the repair",
+                still.join(", ")
+            ));
+        }
+        let planned = open
             .iter()
-            .filter(|receipt| receipt.plan.change == ChangeRequest::Remove)
-        {
-            let is_left = |name: &&str| left.doubtful.contains(name);
-            let still: Vec<_> = receipt.packages().into_iter().filter(is_left).collect();
-            if !still.is_empty() {
+            .flat_map(|receipt| &receipt.plan.proposal.actions);
+        for gone in planned {
+            let is_gone = !seen.installed.contains(gone.name.as_str());
+            if let ActionCause::ReplacedBy { name: new } = &gone.cause
+                && is_gone
+                && names.contains(&new.as_str())
+            {
                 proposal.remarks.push(format!(
-                    "installed again and not removed: {}. Remove it after the repair",
-                    still.join(", ")
-                ));
-            }
-            if !removed.is_empty() {
-                proposal.remarks.push(format!(
-                    "the scripts and hooks of the removal of {removed} are not run again"
+                    "the scripts and hooks of the removal of {}, in whose place {new} comes, are \
+                     not run again",
+                    gone.name
                 ));
             }
         }
@@ -221,7 +314,7 @@ impl PacmanBackend {
         for action in &mut proposal.actions {
             if action.effect != Effect::Remove && names.contains(&action.name.as_str()) {
                 action.cause = ActionCause::Repair;
-                if let Some(reason) = left.missing.get(action.name.as_str()) {
+                if let Some((Left::Missing(reason), _)) = left.get(action.name.as_str()) {
                     action.reason = *reason;
                 }
             }

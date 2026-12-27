@@ -151,6 +151,7 @@ impl DnfBackend<'_> {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            left_open: Vec::new(),
             indexes: indexes
                 .iter()
                 .map(|index| index.described(&root.record.distribution))

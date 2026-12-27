@@ -64,10 +64,16 @@ pub struct World {
     installed: Packages,
     pub version: RwLock<String>,
     pub applied: Arc<AtomicUsize>,
+    /// How often somebody has asked for the packages between the check of the files and the
+    /// change.
+    pub looks: Arc<AtomicUsize>,
+    is_verified: AtomicBool,
     /// The next change ends with an error and changes nothing.
     pub fails: AtomicBool,
     /// The next change begins and ends like this, and leaves its environment unfinished.
     pub accident: RwLock<Option<Accident>>,
+    /// The operations that a repair does not finish.
+    pub leaves_open: RwLock<Vec<String>>,
     /// The operations in this directory cannot be written any more after the next change.
     pub full: RwLock<Option<PathBuf>>,
     /// The step, `verify` or `apply`, that is refused before anything is changed.
@@ -106,8 +112,11 @@ impl World {
             uid,
             version: "1.0-1".to_owned().into(),
             applied: Arc::default(),
+            looks: Arc::default(),
+            is_verified: AtomicBool::new(false),
             fails: AtomicBool::new(false),
             accident: RwLock::default(),
+            leaves_open: RwLock::default(),
             full: RwLock::default(),
             refuses: RwLock::default(),
             is_silent: AtomicBool::new(false),
@@ -221,6 +230,8 @@ impl Backend for World {
     }
 
     fn inventory(&self, target: &Target, _: Progress) -> Result<Vec<InstalledPackage>> {
+        self.looks
+            .fetch_add(self.is_verified.load(Relaxed).into(), Relaxed);
         let all = self.installed.read().unwrap();
         let base = vec![InstalledPackage {
             version_raw: "1.22.6ubuntu6.5".to_owned(),
@@ -346,6 +357,7 @@ impl Backend for World {
             leftovers: None,
             synchronizes: false,
             remarks: Vec::new(),
+            left_open: Vec::new(),
             indexes: Vec::new(),
         };
         let mut add = |name: &str, cause: ActionCause| {
@@ -386,6 +398,8 @@ impl Backend for World {
                 }
             }
             PackageChange::Repair(open) => {
+                let left = self.leaves_open.read().unwrap();
+                proposal.left_open.clone_from(&left);
                 let planned = open.iter().flat_map(|one| &one.plan.proposal.actions);
                 proposal.actions = planned
                     .map(|action| Action {
@@ -473,6 +487,8 @@ impl Backend for World {
         if *self.refuses.read().unwrap() == Some("verify") {
             return Err(BackendFailure::VerificationFailed);
         }
+        self.is_verified.store(true, Relaxed);
+        self.looks.store(0, Relaxed);
         let actions = plan.proposal.actions.iter();
         Ok(actions
             .filter_map(|action| action.artifact.as_ref())
@@ -494,6 +510,7 @@ impl Backend for World {
         if *self.refuses.read().unwrap() == Some("apply") {
             return Err(BackendFailure::Stale(vec![Component::Proposal]));
         }
+        self.is_verified.store(false, Relaxed);
         self.applied.fetch_add(1, Relaxed);
         if self.fails.swap(false, Relaxed) {
             return Err(BackendFailure::Unknown(scud_core::StateCode::new("failed")));
