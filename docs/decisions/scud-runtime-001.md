@@ -20,6 +20,8 @@ Both gave the same version, rootless mode and storage, and the same ID, digests 
 | 4.9.3 | Ubuntu 24.04, a GitHub `ubuntu-24.04` runner |
 | 6.2.1 | Arch Linux of 2026-12-15, a KVM guest on such a runner |
 
+On both, the adapter's tests build, store and replace a root with `crun` and with `runc`. Podman takes `crun` where it finds both, and a machine with Docker's packages can have only `runc`.
+
 Patch releases of 4.9 and 6.2 count as the same interface. An answer without an expected field is an error, so a difference stops Scud instead of misleading it.
 
 ## What a machine needs
@@ -36,6 +38,7 @@ Patch releases of 4.9 and 6.2 count as the same interface. An answer without an 
 | `user-namespace-unavailable` | Podman cannot enter a user namespace |
 | `id-mapping-too-small` | Fewer than 65,536 user or group IDs in `/proc/self/uid_map` and `gid_map`, read **inside** the namespace, not from `/etc/subuid` |
 | `cgroups-unqualified` | Anything but cgroups v2 |
+| `oci-runtime-unqualified` | Podman starts containers with something other than `crun` or `runc` |
 | `storage-driver-unqualified` | Something other than `overlay` on a file system that names file types |
 | `storage-filesystem-unqualified` | Something other than ext4 or Btrfs under Podman's storage |
 | `storage-bytes-low`, `storage-inodes-low` | Less than 2 GiB or room for less than 50,000 more files. Files run out on their own, also with much space left. Btrfs has no such limit. |

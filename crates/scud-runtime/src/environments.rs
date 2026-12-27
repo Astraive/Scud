@@ -1,12 +1,15 @@
 use rustix::rand::{GetRandomFlags, getrandom};
 use scud_core::{
-    ContainerCycle, EnvironmentError, EnvironmentId, EnvironmentState, EnvironmentView, IdMapping,
-    ObservedRoot, RequestId, Retirement, RootGeneration, RootState, Share, SourceId,
-    TargetIdentity, Timestamp, Transition,
+    Checkpoint, CheckpointId, ContainerCycle, EnvironmentError, EnvironmentId, EnvironmentState,
+    EnvironmentView, IdMapping, ObservedRoot, RequestId, Retirement, RootGeneration, RootState,
+    Share, SourceId, TargetIdentity, Timestamp, Transition,
 };
 use scud_store::{Allocation, EnvironmentRegistry, NewRoot, Place, RootLock, Snapshot};
 
-use crate::{ApprovedImage, ApprovedImages, Container, Result, Runtime, guest};
+use crate::{
+    ApprovedImage, ApprovedImages, Checkpoints, Container, Result, RootImage, Runtime,
+    checkpoint::expected_of, guest,
+};
 
 /// The environments of one user in one runtime.
 pub struct Environments<'a> {
@@ -25,6 +28,8 @@ pub struct Order {
     pub release: String,
     pub arch: String,
     pub shares: Vec<Share>,
+    /// Starts from this checkpoint of the environment instead of the approved image.
+    pub restore: Option<CheckpointId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +41,7 @@ pub struct Built {
     pub leftovers: Vec<Leftover>,
 }
 
-/// An unfinished root that could not be removed. The next command tries again.
+/// An unfinished root or checkpoint that could not be removed. The next command tries again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leftover {
     pub environment: EnvironmentId,
@@ -59,7 +64,8 @@ impl Environments<'_> {
     /// the runtime's storage. Whatever fails, nobody ever sees an unfinished root, and what was
     /// built of it is removed.
     pub fn build(&self, order: &Order, progress: &mut dyn FnMut(&str)) -> Result<Built> {
-        let approved = self
+        // Also what a checkpoint has inside is only used as long as its release is approved.
+        let mut approved = self
             .images
             .select(&order.distribution, &order.release, &order.arch)?;
         let own = match &order.place {
@@ -77,6 +83,14 @@ impl Environments<'_> {
         let Some(version) = report.version.clone().filter(|_| report.is_ready()) else {
             return Err(EnvironmentError::RuntimeNotReady(Box::new(report)));
         };
+        let checkpoint = match (&order.restore, &order.place) {
+            (Some(checkpoint), Place::Successor(target)) => {
+                let checkpoint = self.restorable(&target.environment_id, checkpoint)?;
+                approved = checkpoint.0;
+                Some(checkpoint.1)
+            }
+            _ => None,
+        };
         let root = NewRoot {
             request_id: order.request_id.clone(),
             created_at: (self.now)(),
@@ -84,6 +98,7 @@ impl Environments<'_> {
             release: approved.release.clone(),
             arch: approved.arch.clone(),
             image: approved.image.clone(),
+            restored_from: order.restore.clone(),
             repositories: approved.repositories.clone(),
             backend: self.runtime.backend(),
             backend_version: version,
@@ -95,7 +110,7 @@ impl Environments<'_> {
                 return self.earlier(&id, &order.request_id, leftovers);
             }
         };
-        match self.fill(&lock, &approved, progress) {
+        match self.fill(&lock, &approved, checkpoint.as_ref(), progress) {
             Ok(promoted) => Ok(Built {
                 environment: self.view(lock.environment())?,
                 transitions: vec![allocated, promoted],
@@ -115,6 +130,7 @@ impl Environments<'_> {
         &self,
         lock: &RootLock,
         approved: &ApprovedImage,
+        checkpoint: Option<&Checkpoint>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transition> {
         let view = self.view(lock.environment())?;
@@ -122,20 +138,52 @@ impl Environments<'_> {
         let root = environment
             .generation(lock.generation())
             .ok_or_else(|| EnvironmentError::Unknown(environment.environment_id.to_string()))?;
-        self.runtime.acquire(&approved.image, progress)?;
+        let stored = checkpoint.and_then(|checkpoint| checkpoint.stored.as_ref());
+        let image = match stored {
+            Some(stored) => RootImage::Checkpoint(&stored.digest),
+            None => {
+                self.runtime.acquire(&approved.image, progress)?;
+                RootImage::Approved(&approved.image)
+            }
+        };
         progress("Building the root");
         self.runtime.create(&Container {
             name: &root.root,
             owner: environment.environment_id.as_str(),
-            image: &approved.image,
+            image,
             home: environment.data_volumes.first().map(String::as_str),
             shares: &root.shares,
         })?;
         self.runtime.start(&root.root, &root.shares)?;
         progress("Looking at it from inside");
-        let (guest, inventory) = guest::observe(self.runtime, &root.root, approved)?;
+        let (guest, mut inventory) = guest::observe(self.runtime, &root.root, approved)?;
         self.runtime.stop(&root.root)?;
+        inventory.sort();
+        if checkpoint.is_some_and(|checkpoint| checkpoint.inventory != inventory) {
+            let problem = "its packages are not the ones that the checkpoint was recorded with";
+            return Err(EnvironmentError::GuestMismatch(vec![problem.to_owned()]));
+        }
         self.registry.promote(lock, guest, inventory)
+    }
+
+    /// A checkpoint that somebody can go back to, and what has to be found in the new root.
+    pub fn restorable(
+        &self,
+        environment: &EnvironmentId,
+        id: &CheckpointId,
+    ) -> Result<(ApprovedImage, Checkpoint)> {
+        let view = self.view(environment)?;
+        let checkpoint = view.environment.checkpoint(id);
+        let checkpoint = checkpoint.ok_or_else(|| EnvironmentError::CheckpointGone(id.clone()))?;
+        let Some(stored) = &checkpoint.stored else {
+            return Err(EnvironmentError::CheckpointUnfinished(id.clone()));
+        };
+        if !self.runtime.holds(&stored.digest, environment.as_str())? {
+            return Err(EnvironmentError::CheckpointMissing(id.clone()));
+        }
+        let root = view.environment.generation(checkpoint.generation);
+        let root = root.ok_or_else(|| EnvironmentError::Unknown(environment.to_string()))?;
+        Ok((expected_of(root), checkpoint.clone()))
     }
 
     /// Removes everything that belongs only to a root under construction and records the failure.
@@ -161,7 +209,11 @@ impl Environments<'_> {
         own: Option<&EnvironmentId>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<Leftover>> {
-        let mut leftovers = Vec::new();
+        let checkpoints = Checkpoints {
+            registry: self.registry,
+            runtime: self.runtime,
+        };
+        let mut leftovers = checkpoints.settle(progress)?;
         for (lock, state) in self.registry.interrupted()? {
             let id = lock.environment();
             let settled = if state == EnvironmentState::Provisioning {
@@ -184,7 +236,7 @@ impl Environments<'_> {
     }
 
     /// The result of an earlier command with the same request. If that one still runs, this waits.
-    fn earlier(
+    pub fn earlier(
         &self,
         id: &EnvironmentId,
         request: &RequestId,
@@ -245,6 +297,12 @@ impl Environments<'_> {
                     _ => error,
                 });
             }
+        }
+        // The newest first: a later one can have been taken of a root that an older one was made to.
+        let snapshot = self.registry.read()?;
+        for checkpoint in snapshot.environment(id)?.checkpoints.iter().rev() {
+            progress(&format!("Removing the checkpoint {}", checkpoint.id));
+            self.runtime.remove_image(&checkpoint.image, id.as_str())?;
         }
         let finished = self.registry.finish_removal(&lock)?;
         Ok(Removed {
@@ -313,7 +371,7 @@ pub fn prove(
         let container_id = runtime.create(&Container {
             name: &name,
             owner: CYCLE,
-            image: &approved.image,
+            image: RootImage::Approved(&approved.image),
             home: None,
             shares: &[],
         })?;
