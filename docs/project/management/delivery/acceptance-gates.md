@@ -30,3 +30,15 @@ Use the [per-run stop and evidence procedure](m0-run-stop-and-evidence.md) to re
 Use the [testing matrix](../../../architecture/package-management-architecture.md#22-testing-observability-and-performance) and [compatibility limits](../../../architecture/environment-architecture.md#17-compatibility-limits). Report discovery, installability, execution, removal and recovery separately for each backend. Include plan and receipt IDs, per-root outcomes, export ownership and repair behavior where applicable. A partial update must not be summarized as global success.
 
 For portability, distinguish a declarative manifest from a resolved lock, an offline artifact set and a data backup. A reproducible offline claim needs the actual verified, redistributable artifacts and a successful offline run. Availability and licensing gaps stay explicit. No gate authorizes release publication by itself.
+
+## Reviews
+
+Each page is the review of an independent AI agent, not of a person, and only a recommendation. No gate has been decided. A gate counts only after the ones before it, and M0 has no result of its graphical run yet. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
+
+| Gate | Recommendation on 27 December 2026 |
+| --- | --- |
+| [M1](../../../decisions/scud-qa-m1.md) | Pass for an Arch host with pacman 7.1 |
+| [M2](../../../decisions/scud-qa-m2.md) | Pass for Ubuntu 24.04, Debian 13, Fedora 45 and Kali 2026.4 on x86_64 |
+| [M3](../../../decisions/scud-qa-m3.md) | Pass, with limits on the age of lists and on RPM sources |
+| [M4](../../../decisions/scud-qa-m4.md) | Pass for commands and programs in a terminal, once programs with windows have a recorded disposition |
+| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: two rows and criteria 2 and 3 are not met |

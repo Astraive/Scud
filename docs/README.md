@@ -4,6 +4,8 @@ Nothing here has been released. The first two pages are about what `main` does. 
 
 - [Try Scud](try-scud.md): from a build to one package of Ubuntu and back
 - [Command line reference](reference/command-line.md) for the commands on `main`
+- [Support matrix](reference/support-matrix.md): what was tested, where, and what is not supported
+- [Reviews of the gates M1 to M5](project/management/delivery/acceptance-gates.md#reviews) by an independent AI agent
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
 - [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run is not approved.
