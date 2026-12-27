@@ -7,7 +7,7 @@ Each receipt says what was observed, on which target, and at which revision of S
 The history of this repository was rewritten on 26 and 27 December 2026 to correct the authors. No file of any commit changed, but almost every commit got a new ID. The receipts, the records and the pages of the runs keep the ID that the run saw. This table has the same commit in the present history.
 
 | Commit of the run | On `main` now |
-| --- | --- | --- |
+| --- | --- |
 | `dd0f0d9c` | `775c13e6` |
 | `37fd6657` | `18f0549c` |
 | `ba1e0e61` | `15553c5d` |
@@ -34,7 +34,7 @@ The history of this repository was rewritten on 26 and 27 December 2026 to corre
 These commits were on branches whose changes reached `main` through [#240](https://github.com/Astraive/Scud/pull/240) as other commits. They are not on `main`, but in the history of [#238](https://github.com/Astraive/Scud/pull/238) and, with the new ID, of the branch `claude/failures-repair`.
 
 | Commit of the run | On the branch now |
-| --- | --- | --- |
+| --- | --- |
 | `a3271a98` | `303a54cb` |
 | `8f900b43` | `e53619a4` |
 | `94f74d72` | `941532cc` |
