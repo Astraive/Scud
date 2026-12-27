@@ -515,7 +515,7 @@ fn recovery_lines(recovery: &Recovery, operation: Option<&str>) -> Vec<String> {
     let mut lines = match (id, operation) {
         (Some(id), Some(operation)) => vec![
             format!("  checkpoint {id}, without {excluded}"),
-            format!("  to go back to it: scud rollback {operation}"),
+            format!("  to go back to it, as long as it is kept: scud rollback {operation}"),
         ],
         _ => vec![format!(
             "  way back: first a checkpoint of {bytes} MiB, which ends the root for a moment and \

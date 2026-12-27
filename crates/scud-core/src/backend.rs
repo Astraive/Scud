@@ -400,13 +400,14 @@ pub trait Backend {
     }
 
     /// Ends what [`checkpoint`](Self::checkpoint) began. A checkpoint that was `used` replaces the
-    /// older ones that were taken by themselves. Any other is removed.
+    /// older ones that were taken by themselves. Any other is removed. The answer says which could
+    /// not be removed, and why.
     fn settle_checkpoint(
         &self,
         _target: &Target,
         _id: &CheckpointId,
         _used: bool,
-    ) -> Result<(), BackendFailure> {
+    ) -> Result<Vec<String>, BackendFailure> {
         Err(BackendFailure::Unsupported)
     }
 

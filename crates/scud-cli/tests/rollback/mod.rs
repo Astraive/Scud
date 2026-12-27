@@ -374,6 +374,51 @@ fn only_the_newest_checkpoint_of_an_update_stays() {
 }
 
 #[test]
+fn a_checkpoint_that_cannot_be_removed_is_reported_and_keeps_no_other() {
+    let shell = Shell::with_old_jq();
+    let codes = |answer: &Value| -> Vec<String> {
+        let all = answer["diagnostics"].as_array().unwrap().iter();
+        all.map(|one| one["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    shell.change("update --env work");
+    let held = shell.checkpoints().remove(0);
+    let image = held["image"].as_str().unwrap().to_owned();
+    shell.runtime.held().stuck = vec![image];
+    for version in ["3.0-1", "4.0-1", "5.0-1"] {
+        shell.offer(version);
+        let done = shell.change("update --env work");
+        assert_eq!(codes(&done), ["cleanup-failed"]);
+        let message = done["diagnostics"][0]["message"].as_str().unwrap();
+        let id = held["id"].as_str().unwrap();
+        assert!(
+            message.contains(id) && message.contains("in use by a container"),
+            "{message}"
+        );
+        // Only that one and the newest.
+        assert_eq!((shell.checkpoints().len(), shell.images()), (2, 2));
+    }
+
+    // Why a command failed matters more than what it left.
+    shell.offer("6.0-1");
+    shell.runtime.held().stuck = vec![String::new()];
+    *shell.world().refuses.write().unwrap() = Some("verify");
+    let refused = shell.decide("update --env work");
+    assert_eq!(codes(&refused), ["verification-failed", "cleanup-failed"]);
+    *shell.world().refuses.write().unwrap() = None;
+    shell.runtime.held().fails_at = Some("store");
+    let refused = shell.decide("update --env work");
+    assert_eq!(codes(&refused), ["checkpoint-failed"]);
+    let message = refused["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("store failed"), "{message}");
+
+    shell.runtime.held().fails_at = None;
+    shell.runtime.held().stuck.clear();
+    assert_eq!(codes(&shell.change("update --env work")), [""; 0]);
+    assert_eq!((shell.checkpoints().len(), shell.images()), (1, 1));
+}
+
+#[test]
 fn a_checkpoint_brings_back_an_environment_that_a_change_broke() {
     for accident in [Accident::Killed, Accident::Failed] {
         let shell = Shell::with_old_jq();
