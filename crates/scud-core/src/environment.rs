@@ -159,7 +159,7 @@ impl EnvironmentState {
                 | (Ready, Running | Updating | Superseded | Archived | Removing)
                 | (Running, Ready)
                 | (Updating, Ready | NeedsRepair)
-                | (NeedsRepair, Ready | Superseded | Removing)
+                | (NeedsRepair, Ready | Updating | Superseded | Removing)
                 | (Superseded | Archived, Removing)
                 | (Removing, Removed)
         )

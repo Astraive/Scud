@@ -17,9 +17,17 @@ use std::{
     time::Duration,
 };
 
+use rustix::{
+    fs::{FallocateFlags, fallocate},
+    io::Errno,
+};
 use scud_core::BackendFailure;
 
 use crate::command::{Progress, read_failure, unknown};
+
+/// The room for what pacman prints. Scud keeps it free from the start: without its question, pacman
+/// and Scud would wait for each other on a full disk.
+const ROOM: u64 = 1 << 20;
 
 pub enum Reply {
     Yes,
@@ -44,6 +52,9 @@ pub struct Listed {
     pub removal: bool,
 }
 
+/// How the system calls a full disk, in the locale that every program gets.
+const NO_SPACE: &str = "No space left on device";
+
 /// Runs `command` and lets `answer` reply to each question. It gets everything that pacman
 /// printed so far and the question itself.
 pub fn hold(
@@ -54,6 +65,11 @@ pub fn hold(
     let failed = |error: std::io::Error| read_failure(error.kind());
     let path = directory.join("transcript");
     let output = File::create(&path).map_err(failed)?;
+    match fallocate(&output, FallocateFlags::KEEP_SIZE, 0, ROOM) {
+        // Not every file system can do that.
+        Ok(()) | Err(Errno::OPNOTSUPP | Errno::NOSYS) => {}
+        Err(error) => return Err(failed(error.into())),
+    }
     let mut transcript = File::open(&path).map_err(failed)?;
     let mut child = command
         .stdin(Stdio::piped())
@@ -119,6 +135,16 @@ impl Transcript {
         self.code == Some(0)
     }
 
+    /// Whether pacman itself came to an end, well or not.
+    pub fn has_ended(&self) -> bool {
+        self.signal.is_none()
+    }
+
+    /// Whether a file did not come. pacman does not say in one place which one.
+    pub fn lacks_files(&self) -> bool {
+        self.text.contains("(failed to retrieve some files)")
+    }
+
     pub fn has_nothing_to_do(&self) -> bool {
         self.succeeded()
             && self
@@ -127,11 +153,17 @@ impl Transcript {
                 .any(|line| line == " there is nothing to do")
     }
 
-    /// pacman's own warnings and errors.
+    /// pacman's own warnings and errors, the files that are in its way, and what a script says
+    /// about a full disk.
     pub fn messages(&self) -> Vec<String> {
+        let own = ["error: ", "warning: "];
         self.text
             .lines()
-            .filter(|line| line.starts_with("error: ") || line.starts_with("warning: "))
+            .filter(|line| {
+                own.iter().any(|start| line.starts_with(start))
+                    || line.ends_with(" exists in filesystem")
+                    || line.contains(NO_SPACE)
+            })
             .map(str::to_owned)
             .collect()
     }
@@ -195,6 +227,11 @@ impl Transcript {
             || says(" is invalid or corrupted")
         {
             BackendFailure::VerificationFailed
+        } else if says("(not enough free disk space)")
+            || says("Failure writing output to destination")
+            || says(NO_SPACE)
+        {
+            BackendFailure::NoSpace
         } else if says("(conflicting files)") {
             unknown("conflicting-files")
         } else if self.signal.is_some() {

@@ -11,8 +11,8 @@ use std::{
 use rustix::fs::statvfs;
 use scud_core::{
     Cause, Checkpoint, Concern, ConcernCode, Diagnosis, EffectiveSettings, Envelope, EnvironmentId,
-    EnvironmentState, EnvironmentView, Error, NativeLock, Operation, OutcomeState, Owner,
-    PackageName, Payload, Receipt, Router, RuntimeReport, TargetIdentity,
+    EnvironmentState, EnvironmentView, Error, NativeLock, Operation, OutcomeState, Owner, Payload,
+    Receipt, Router, RuntimeReport, TargetIdentity,
 };
 use scud_runtime::Runtime;
 use scud_store::{EnvironmentRegistry, InventoryStore, StoreError};
@@ -349,11 +349,12 @@ impl Doctor<'_> {
             self.add(
                 ConcernCode::NeedsRepair,
                 format!(
-                    "{name} is not as planned{cause}. If somebody has finished it since, `scud \
-                     reconcile` finds that out. A rebuild gives it a new root without the packages \
-                     of the old one, and /home stays{way_back}"
+                    "{name} is not as planned{cause}. A repair finishes it with its own package \
+                     manager. If somebody has done that since, `scud reconcile` finds it out. `scud \
+                     env rebuild {id}` gives it a new root without the packages of the old one, \
+                     and /home stays{way_back}"
                 ),
-                format!("scud env rebuild {id}"),
+                format!("scud repair --env {id}"),
             );
         } else if !view.state.is_usable() {
             let next = match view.state {
@@ -442,16 +443,7 @@ impl Doctor<'_> {
             self.about(&target.environment_id);
             return;
         }
-        // A later change that succeeded ran pacman to its end, with all of its hooks.
-        let later = own().skip_while(|receipt| state(receipt) != Some(OutcomeState::NeedsRepair));
-        let mut open: Vec<&Receipt> = Vec::new();
-        for receipt in later {
-            match state(receipt) {
-                Some(OutcomeState::NeedsRepair) => open.push(receipt),
-                Some(OutcomeState::Succeeded) => open.clear(),
-                _ => {}
-            }
-        }
+        let open = Receipt::open(own().cloned().collect());
         if open.is_empty() {
             return;
         }
@@ -459,33 +451,16 @@ impl Doctor<'_> {
             .iter()
             .filter_map(|one| one.operation_id.as_deref())
             .collect();
-        let actions = open
-            .iter()
-            .flat_map(|receipt| &receipt.plan.proposal.actions);
-        let packages = actions.filter(|action| action.after_version_raw.is_some());
-        let packages: BTreeSet<_> = packages
-            .filter_map(|action| action.name.parse::<PackageName>().ok())
-            .collect();
-        let words: String = packages
-            .iter()
-            .map(|name| format!(" {}", name.as_str()))
-            .collect();
-        let next = match words.is_empty() {
-            true => format!("scud history {}", ids.last().copied().unwrap_or_default()),
-            // With `-u`, this never is a part of an update.
-            false => format!("sudo pacman -Su --{words}"),
-        };
         self.add(
             ConcernCode::NeedsRepair,
             format!(
-                "{} did not end as planned: operation {}. Installing the packages again also runs \
-                 their hooks, and pacman then calls those that were not installed before explicitly \
-                 installed. Scud does not see that, so this goes away with the next change that \
-                 succeeds",
+                "{} did not end as planned: operation {}. A repair installs the packages again, \
+                 with their hooks. If somebody has done that with pacman itself, a repair finds it \
+                 out and settles the operation",
                 target.name,
                 ids.join(", ")
             ),
-            next,
+            self.as_owner(target.owner, "scud repair"),
         );
         self.about(&target.environment_id);
     }

@@ -39,7 +39,7 @@ Nothing else fetches or changes a list. `scud search`, `scud info`, `scud list`,
 | pacman put a new configuration file beside a changed one | The update succeeds with the warning `configuration-pending`. The receipt keeps the file names, so `scud history` still shows them. |
 | A script or hook failed or could not be started, although pacman reports a success | `needs-repair`. Every error that pacman prints after the approval counts. The missing step may be the one that builds the boot image. |
 | pacman ended between the lists and the packages | `not-applied`, with a note that the lists may be the new ones. Installations are refused until the update is made. `scud update` offers it again. |
-| pacman ended between two packages | `needs-repair` with every difference. The next `scud update` plans the rest. |
+| pacman ended between two packages | `needs-repair` with every difference. [`scud repair`](scud-txn-002.md) installs these packages again and makes the rest. |
 
 ## Choices
 

@@ -10,8 +10,8 @@ use std::{
 };
 
 use scud_core::{
-    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, CheckpointId, Completion,
-    Digest, Ending, EntryPoints, EnvironmentRecord, Evidence, InstalledPackage, Lookup,
+    AuthorizedPlan, Backend, BackendFailure, BackendId, Capability, ChangeRequest, CheckpointId,
+    Completion, Digest, Ending, EntryPoints, EnvironmentRecord, Evidence, InstalledPackage, Lookup,
     PackageCandidate, PackageChange, PackageDetail, PackageIndex, PackageRequest, Plan, PlanId,
     Proposal, Recovery, Target, TargetIdentity, Timestamp,
 };
@@ -21,6 +21,7 @@ use scud_store::EnvironmentRegistry;
 mod change;
 mod entries;
 mod query;
+mod repair;
 mod root;
 mod solve;
 
@@ -211,7 +212,8 @@ impl Backend for DnfBackend<'_> {
     }
 
     fn verify(&self, target: &Target, plan: &Plan, progress: Progress) -> Result<Vec<Evidence>> {
-        let root = self.open(target.identity(), false, progress)?;
+        let is_repair = plan.change == ChangeRequest::Repair;
+        let root = self.open(target.identity(), is_repair, progress)?;
         self.stage(&root, plan, progress)
     }
 

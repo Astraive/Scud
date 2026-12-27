@@ -140,6 +140,7 @@ fn a_record_shows_only_what_was_chosen() {
         "kind": "checkpoint", "id": "checkpoint", "excluded": ["/home", "/projects/x"], "bytes": 1,
         "problems": ["text"]
     });
+    receipt["repairs"] = json!(["operation"]);
     receipt["completion"]["failedSteps"] = json!(["text"]);
     receipt["completion"]["newConfiguration"] = json!(["/etc/new"]);
     receipt["outcome"]["changes"][0]["after"]["incomplete"] = json!("unpacked");
@@ -164,6 +165,7 @@ fn a_record_shows_only_what_was_chosen() {
         "/plan/package",
         "/plan/target/backend",
         "/recovery/id",
+        "/repairs/*",
         "/startedAt",
     ];
     // Exactly the names and versions of packages, and what Scud itself writes down.

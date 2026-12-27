@@ -2,7 +2,7 @@
 
 use scud_core::{BackendFailure, Blocker, BlockerCode};
 
-use crate::root::{Progress, Root, malformed, unknown};
+use crate::root::{Progress, Root, WHOLE_LIST, malformed, unknown};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
@@ -62,9 +62,17 @@ pub struct Simulation {
 impl Root<'_> {
     /// Lets APT solve a request. Its simulation takes no lock and changes nothing.
     pub fn simulate(&self, request: &[&str], progress: Progress) -> Result<Simulation> {
-        let words = ["/usr/bin/apt-get", "--simulate"].into_iter();
-        let words = words.chain(OPTIONS).chain(request.iter().copied());
-        let done = self.execute(words, progress)?;
+        let script = format!("{WHOLE_LIST}\nwith_whole_list \"$@\"");
+        let words = [
+            "/usr/bin/sh",
+            "-c",
+            &script,
+            "sh",
+            "/usr/bin/apt-get",
+            "--simulate",
+        ];
+        let words = words.into_iter().chain(OPTIONS);
+        let done = self.execute(words.chain(request.iter().copied()), progress)?;
         let simulation = parse(&done.stdout, &done.stderr, done.code)?;
         if simulation.refusal.as_ref().is_some_and(Vec::is_empty) {
             for line in done.stderr.lines() {
@@ -151,12 +159,23 @@ fn parse(stdout: &str, stderr: &str, code: i32) -> Result<Simulation> {
         simulation.refusal = Some(if is_unsolvable {
             relations(&unmet)
         } else {
-            Vec::new()
+            stderr.lines().filter_map(unavailable).collect()
         });
         simulation.selected.clear();
         simulation.removed.clear();
     }
     Ok(simulation)
+}
+
+/// `E: The package jq needs to be reinstalled, but I can't find an archive for it.`
+fn unavailable(line: &str) -> Option<Unmet> {
+    let (package, _) = line
+        .strip_prefix("E: The package ")?
+        .split_once(" needs to be reinstalled, but I can't find an archive for it")?;
+    Some(Unmet {
+        package: package.to_owned(),
+        relation: "it has to be installed again, and no package list has this version".to_owned(),
+    })
 }
 
 /// `jq : Depends: libjq1 (= 1.7) but 1.8 is to be installed`. More lines about the same package
@@ -266,6 +285,10 @@ mod tests {
             codes(&["jq1".to_owned()]),
             [BlockerCode::UnsatisfiedDependency]
         );
+        let error =
+            "E: The package jq needs to be reinstalled, but I can't find an archive for it.\n";
+        let refusal = parse("", error, 100).unwrap().refusal.unwrap();
+        assert_eq!(refusal[0].package, "jq");
         // Any other error is not a reason that Scud could explain.
         let other = parse("", "E: Something else\n", 100).unwrap();
         assert_eq!(other.refusal, Some(Vec::new()));

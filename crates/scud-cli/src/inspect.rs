@@ -140,6 +140,7 @@ fn inspect(receipt: &Receipt, root: Option<&RootGeneration>) -> Inspection {
         plan,
         approval,
         evidence,
+        repairs,
         recovery,
         started_at,
         completion,
@@ -342,6 +343,7 @@ fn inspect(receipt: &Receipt, root: Option<&RootGeneration>) -> Inspection {
         place,
         plan,
         approval,
+        repairs: repairs.clone(),
         verified_files: evidence.len(),
         started_at: started_at.clone(),
         history,
@@ -655,6 +657,8 @@ pub fn lines(inspection: &Inspection) -> Vec<String> {
             place.environment_id, place.scope, place.backend
         ),
     ];
+    let repairs = inspection.repairs.iter();
+    lines.extend(repairs.map(|id| format!("  finishes operation {id}")));
     let versions = inspection.versions.iter();
     let versions: Vec<_> = versions
         .map(|(name, version)| format!("{name} {version}"))

@@ -115,6 +115,8 @@ pub struct Inspection {
     pub plan: InspectedPlan,
     /// `None` when nobody had to agree.
     pub approval: Option<InspectedApproval>,
+    /// The operations that this one was to finish.
+    pub repairs: Vec<String>,
     /// How many files passed the native checks.
     pub verified_files: usize,
     pub started_at: Timestamp,

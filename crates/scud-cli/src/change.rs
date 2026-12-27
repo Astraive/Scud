@@ -1,5 +1,5 @@
-//! `scud install`, `scud remove` and `scud update`: preview, consent, verification, record, change and a fresh
-//! look at the result, in that order.
+//! `scud install`, `scud remove`, `scud update` and `scud repair`: preview, consent, verification,
+//! record, change and a fresh look at the result, in that order.
 
 use std::{
     iter,
@@ -214,7 +214,7 @@ pub fn run(
     envelope.target.get_or_insert_with(|| plan.target.clone());
     envelope
         .payload
-        .get_or_insert_with(|| plan_payload(plan, request.requester));
+        .get_or_insert_with(|| plan_payload(plan, request.requester, &[]));
     Ok(envelope)
 }
 
@@ -253,9 +253,21 @@ fn carry_out(
         Some(id) => Ok(id.clone()),
         None => environments::request_id(None).map_err(|cause| Error::new(cause, Some(operation))),
     };
+    let repaired = match change {
+        ChangeRequest::Repair => to_repair(router, context)?,
+        _ => Vec::new(),
+    };
+    let ids = |receipts: &[Receipt]| -> Vec<_> {
+        let ids = receipts.iter().filter_map(|one| one.operation_id.clone());
+        ids.collect()
+    };
+    let repairs = ids(&repaired);
     // The requests of others are a part of the plan, like everything else that stands in its way.
     let prepare = |progress: Progress| {
-        let plan = router.prepare(change, package, progress)?;
+        let plan = match change {
+            ChangeRequest::Repair => router.prepare_repair(repaired.clone(), progress)?,
+            _ => router.prepare(change, package, progress)?,
+        };
         match (change, package, requester) {
             (ChangeRequest::Remove, Some(selector), Some(requester)) => {
                 let blockers = requests::blockers(&plan, selector, requester, context);
@@ -284,8 +296,11 @@ fn carry_out(
             is_writable,
             ..
         } = records_of(&plan_target, context);
+        receipt.repairs.clone_from(&repairs);
         // Nothing is changed, so nobody has to agree. Only the record needs its owner.
-        if !preview && !is_writable && requester.is_some_and(|own| *own != Requester::Manual) {
+        let needs_record =
+            requester.is_some_and(|own| *own != Requester::Manual) || !repairs.is_empty();
+        if !preview && !is_writable && needs_record {
             return Err(failed(Cause::RootRequired));
         }
         if !preview && is_writable {
@@ -307,6 +322,10 @@ fn carry_out(
             let packages = router.observe(&receipt.plan, progress)?;
             requests::settle(&receipt, &packages, context).map_err(unusable)?;
             writer.write(&id, &entry).map_err(unusable)?;
+            if change == ChangeRequest::Repair {
+                // Somebody may have finished it with the package manager itself.
+                router.settle(progress)?;
+            }
         }
         return Ok(Envelope {
             status: Status::Unchanged,
@@ -314,12 +333,12 @@ fn carry_out(
         });
     }
     if let Some(cause) = chosen.as_ref().and_then(|chosen| chosen.mismatch(&plan)) {
-        return Ok(refused(plan, requester, &failed(cause)));
+        return Ok(refused(plan, requester, &repairs, &failed(cause)));
     }
     // Whoever has yet to approve it sees the way back too.
     let undecided = |plan: Plan, cause: Cause, progress: Progress| {
         let way_back = router.recovery(&plan, without, progress).ok();
-        let mut envelope = refused(plan, requester, &failed(cause));
+        let mut envelope = refused(plan, requester, &repairs, &failed(cause));
         if let Some(Payload::Plan { recovery, .. }) = &mut envelope.payload {
             *recovery = way_back;
         }
@@ -335,7 +354,7 @@ fn carry_out(
     }
     if !plan.is_applicable() {
         let blocked = failed(Cause::PlanBlocked(plan.proposal.blockers.clone()));
-        return Ok(refused(plan, requester, &blocked));
+        return Ok(refused(plan, requester, &repairs, &blocked));
     }
     if preview {
         let removal = requests::removal(&plan, context).map_err(failed)?;
@@ -350,6 +369,7 @@ fn carry_out(
                 requester: requester.cloned(),
                 removal,
                 recovery: Some(recovery),
+                repairs,
             },
         ));
     }
@@ -363,7 +383,12 @@ fn carry_out(
         Some(ask) => {
             let removal = requests::removal(&plan, context).map_err(failed)?;
             let recovery = router.recovery(&plan, without, progress)?;
-            if !ask(&human::question(&plan, removal.as_deref(), &recovery)) {
+            if !ask(&human::question(
+                &plan,
+                &repairs,
+                removal.as_deref(),
+                &recovery,
+            )) {
                 go_on()?;
                 // Among several results, the plan says what the answer was about.
                 return match options.is_one_of_several {
@@ -396,6 +421,10 @@ fn carry_out(
     };
     if let Some((open, _)) = open.find(|(_, entry)| is_here(&entry.receipt.plan.target)) {
         return Err(failed(Cause::Unresolved(open)));
+    }
+    if change == ChangeRequest::Repair && ids(&to_repair(router, context)?) != repairs {
+        // Another one has finished some of it in the meantime.
+        return Err(failed(Cause::StalePlan(vec![Component::Proposal])));
     }
     // Before anything is downloaded, so that the packages are not in it.
     let recovery = patiently(until, &go_on, progress, |progress| {
@@ -449,7 +478,7 @@ fn carry_out(
                 NotAuthorized::Blocked(blockers) => Cause::PlanBlocked(blockers),
                 NotAuthorized::Unverified(files) => Cause::Unverified(files),
             });
-            Box::new(Ok(refused(current.clone(), requester, &error)))
+            Box::new(Ok(refused(current.clone(), requester, &repairs, &error)))
         })?;
         // The last look before the change begins.
         go_on().map_err(stopped)?;
@@ -473,6 +502,7 @@ fn carry_out(
             approval: Some(approval),
             evidence,
             recovery: Some(recovery.clone()),
+            repairs: repairs.clone(),
             started_at,
             completion: None,
             outcome: None,
@@ -541,11 +571,8 @@ fn carry_out(
     } else {
         seen = router.observe(&entry.receipt.plan, progress).ok();
         let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
-            // Whoever ended the package manager may also have ended the report about it.
-            Ending::Missing => match router.ending(&entry.receipt.plan, &id) {
-                Ok(Ending::Started) => Ending::Started,
-                _ => Ending::Missing,
-            },
+            // It can also have given up by itself, after a hook that did half of its work.
+            Ending::Missing => logged(router, &entry.receipt.plan, &id),
             ending => ending,
         };
         if let Some(packages) = &seen {
@@ -630,8 +657,9 @@ pub fn reconcile(
                 continue;
             }
             let packages = router.observe(&entry.receipt.plan, progress)?;
-            let ending = match &entry.receipt.completion {
-                Some(completion) => reported(completion),
+            let ending = match entry.receipt.completion.as_ref().map(reported) {
+                Some(Ending::Missing) => logged(router, &entry.receipt.plan, &id),
+                Some(ending) => ending,
                 None => router.ending(&entry.receipt.plan, &id)?,
             };
             let outcome = outcome(&entry, &packages, &ending, now);
@@ -712,6 +740,31 @@ fn unresolved(journal: &Journal) -> Result<Vec<(String, Entry)>, StoreError> {
         .filter(|entry| entry.receipt.is_unresolved())
         .filter_map(|entry| Some((entry.receipt.operation_id.clone()?, entry)))
         .collect())
+}
+
+/// The operations that a repair of the chosen environment is about, oldest first. What nobody has
+/// looked at yet comes before that.
+fn to_repair(router: &Router, context: &Context) -> Result<Vec<Receipt>, Error> {
+    let target = router.target(Operation::Repair)?;
+    let failed = |cause| Error {
+        target: Some(Box::new(target.clone())),
+        ..Error::new(cause, Some(Operation::Repair))
+    };
+    let entries = records_of(&target, context).journal.entries();
+    let entries = entries.map_err(|error| failed(journal_cause(&error)))?;
+    let receipts = entries.into_iter().map(|entry| entry.receipt);
+    let receipts: Vec<_> = receipts
+        .filter(|receipt| {
+            let own = &receipt.plan.target;
+            (&own.environment_id, own.generation) == (&target.environment_id, target.generation)
+        })
+        .collect();
+    match receipts.iter().find(|receipt| receipt.is_unresolved()) {
+        Some(receipt) => Err(failed(Cause::Unresolved(
+            receipt.operation_id.clone().unwrap_or_default(),
+        ))),
+        None => Ok(Receipt::open(receipts)),
+    }
 }
 
 /// The answer when the package manager has worked and nobody could write down what became of it.
@@ -861,13 +914,59 @@ fn reported(completion: &Completion) -> Ending {
     }
 }
 
+/// What the native log has after a report of a failure. Whoever ended the package manager may also
+/// have ended that report. An end in the log proves no success then, and without the log nobody can
+/// say that there was no beginning.
+fn logged(router: &Router, plan: &Plan, operation_id: &str) -> Ending {
+    match router.ending(plan, operation_id) {
+        Ok(ending @ (Ending::Started | Ending::Prepared)) => ending,
+        Ok(_) => Ending::Missing,
+        Err(_) => Ending::Started,
+    }
+}
+
 fn outcome(
     entry: &Entry,
     packages: &[InstalledPackage],
     ending: &Ending,
     now: Timestamp,
 ) -> Outcome {
-    Outcome::observe(&entry.receipt.plan, &entry.baseline, packages, ending, now)
+    let plan = &entry.receipt.plan;
+    let mut outcome = Outcome::observe(plan, &entry.baseline, packages, ending, now);
+    let was_cut_off = matches!(ending, Ending::Started | Ending::Prepared | Ending::Missing);
+    let done = [OutcomeState::Succeeded, OutcomeState::Unchanged];
+    if was_cut_off && !done.contains(&outcome.state) {
+        outcome.problems.push(match why(&entry.receipt) {
+            Some(text) => format!("the package manager said: {text}"),
+            None => "why it stopped is unknown".to_owned(),
+        });
+    }
+    outcome
+}
+
+/// What a package manager writes about the usual obstacles, among its other messages.
+const TELLING: [&str; 4] = [
+    "No space left on device",
+    "not enough free disk space",
+    " too full: ",
+    " exists in filesystem",
+];
+
+/// The package manager's own reason, if Scud heard it.
+fn why(receipt: &Receipt) -> Option<String> {
+    let messages = &receipt.completion.as_ref()?.messages;
+    let is_telling = |text: &&String| TELLING.iter().any(|sign| text.contains(sign));
+    let telling: Vec<_> = messages.iter().filter(is_telling).cloned().collect();
+    let is_error = |text: &&String| {
+        let others = ["warning: ", "W: ", "Warning", "backend `"];
+        !others.iter().any(|start| text.starts_with(start))
+    };
+    let all = match telling.is_empty() {
+        false => telling,
+        true => messages.iter().filter(is_error).cloned().collect(),
+    };
+    let first = all.get(..5).unwrap_or(&all);
+    (!first.is_empty()).then(|| first.join("; "))
 }
 
 /// The outcome of an operation that nobody looked at before its root was replaced or removed.
@@ -895,6 +994,7 @@ fn unchanged(plan: Plan, request: &Request, now: Timestamp) -> Receipt {
         recovery: Some(Recovery::None {
             reason: NoRecovery::NothingToDo,
         }),
+        repairs: Vec::new(),
         started_at: now.clone(),
         completion: None,
         outcome: Some(Outcome {
@@ -934,20 +1034,26 @@ fn settle(
 }
 
 /// A refusal that shows the plan that counts now.
-fn refused(plan: Plan, requester: Option<&Requester>, error: &Error) -> Envelope {
+fn refused(
+    plan: Plan,
+    requester: Option<&Requester>,
+    repairs: &[String],
+    error: &Error,
+) -> Envelope {
     Envelope {
-        payload: Some(plan_payload(plan, requester)),
+        payload: Some(plan_payload(plan, requester, repairs)),
         ..Envelope::failure(error)
     }
 }
 
-fn plan_payload(plan: Plan, requester: Option<&Requester>) -> Payload {
+fn plan_payload(plan: Plan, requester: Option<&Requester>, repairs: &[String]) -> Payload {
     Payload::Plan {
         plan: Box::new(plan),
         routing: None,
         requester: requester.cloned(),
         removal: None,
         recovery: None,
+        repairs: repairs.to_vec(),
     }
 }
 
@@ -1007,7 +1113,7 @@ fn not_as_planned(receipt: &Receipt) -> impl Iterator<Item = Cause> {
         .into_iter()
         .map(move |outcome| Cause::NotAsPlanned {
             id: id.clone(),
-            changed: !outcome.changes.is_empty(),
+            needs_repair: outcome.state == OutcomeState::NeedsRepair,
             problems: outcome.problems,
         })
 }

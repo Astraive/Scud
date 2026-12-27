@@ -104,14 +104,14 @@ def file_sha256(path):
 class Machine:
     """One boot of one overlay, reached over SSH like an ordinary login."""
 
-    def __init__(self, work, overlay, accelerator="kvm", processor="host"):
+    def __init__(self, work, overlay, accelerator="kvm", processor="host", options=()):
         self.work = work
         self.process = subprocess.Popen([
             "qemu-system-x86_64", "-machine", f"q35,accel={accelerator}", "-cpu", processor, "-smp", "4", "-m", "6G",
             "-drive", f"file={overlay},if=virtio,format=qcow2",
             "-drive", f"file={work}/seed.img,if=virtio,format=raw,readonly=on",
             "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
-            "-device", "virtio-rng-pci", "-display", "none", "-serial", f"file:{work}/serial.log",
+            "-device", "virtio-rng-pci", "-display", "none", "-serial", f"file:{work}/serial.log", *options,
         ])
         try:
             self.wait_for_boot()

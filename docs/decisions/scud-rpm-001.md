@@ -56,18 +56,18 @@ The repositories count as they are in force, wherever DNF got its settings from.
 
 | Question | Choice |
 | --- | --- |
-| Does a preview download anything? | Yes, the packages, into the cache of the environment. DNF stores a transaction only with its files. The plan says how much it was. `scud remove` and `--dry-run` of an update that changes nothing get nothing. |
+| Does a preview download anything? | Yes, the packages. DNF stores a transaction only with its files, and not in its own cache. Scud keeps those of the last plan in `/var/cache/scud/packages` of the environment until they are installed, so the later steps need no network. DNF compares each with its list again. The plan says how much it was. `scud remove` and `--dry-run` of an update that changes nothing get nothing. |
 | Why not the copy on `quay.io`? | It has the same images under the same digests, but deletes one as soon as the tag leads to the next, which is every day. On 2026-12-25 the approved one had been gone for a day, and no Fedora environment could be made. Fedora's own registry still had every one that was asked for, back to 2026-12-14. It promises no end date either, so if it ever deletes the approved one, creating an environment fails until a newer image is approved. |
 | What if a package replaces another one? | The plan has the removal with the reason `replaced-by` and the name of the new one. |
 | May an update skip a package? | Yes, if it would not fit. The plan names it. |
 | What if a removal needs others to go? | The plan is blocked and names them. |
 | What if Scud is killed? | DNF goes on in the root. Its history says `Ok` only after the last script, so `scud reconcile` can find a real success. |
-| What if DNF or the whole root stops in the middle? | The environment is `needs-repair` until a later transaction of DNF ends in it, or a rebuild. |
+| What if DNF or the whole root stops in the middle? | The environment is `needs-repair` until a [repair](scud-txn-002.md) or a later transaction of DNF ends in it, or a rebuild. |
 | Two versions of one package? | RPM adds the new one before it takes the old one away. Both at once mean an interruption, and the environment is `needs-repair`. |
 
 ## Limits
 
 - Fedora 45 on x86_64 with DNF 5. No other release, and no other distribution with RPM packages.
-- If the whole root is stopped while RPM unpacks its first package, RPM's database does not know about it. DNF's history does, so both the outcome and the environment are `needs-repair`, although no package was added. RPM has no state for a package that is only half unpacked, so nothing shows how far it came. Repeat the change with DNF in the root, or rebuild it. Scud does not check that a later transaction repairs what the interrupted one left; it only sees that one ended. `scud env rebuild` gives a clean root in any case.
+- If the whole root is stopped while RPM unpacks its first package, RPM's database does not know about it. DNF's history does, so both the outcome and the environment are `needs-repair`, although no package was added. RPM has no state for a package that is only half unpacked, so nothing shows how far it came. `scud repair` therefore installs every package of the transaction again. If somebody uses DNF in the root instead, Scud does not check that this repairs what the interrupted transaction left; it only sees that one ended. `scud env rebuild` gives a clean root in any case.
 - Module streams, groups and `dnf5 copr` are not supported.
 - Installed sizes, services and restarts are reported as unknown.
