@@ -40,6 +40,8 @@ In the containers, `marker0042` was the name of the user, the request and a part
 | 3. Every other text | Fixture: a marker in every text of the operation and of its root, one after the other. It was shown from 17 kinds of place in the operation and 3 in the root, and that is the list in `a_record_shows_only_what_was_chosen`: names and versions of packages, versions of tools, times, the system and the ID that Scud gave the checkpoint. |
 | 4. With `--messages` | `W: a script may print anything, also [home] and https://[...]@mirror.invalid/[...]`, with the warning that scripts can print anything |
 
+Fixture: `known_private_text_is_replaced_and_nothing_else` has addresses with a comma, a semicolon, brackets and an apostrophe in them, with a user and a password, and with the number of a host. Nothing but the host is left of any. After `scud env remove`, the shared directories of the messages were still replaced, and with a registry that cannot be read `--messages` was refused (`free_text_is_shown_only_on_demand_and_without_what_is_known`).
+
 **The checkpoint.** In the containers, the report had its ID, its 57 MiB and `which is still there`. After Podman had lost that of another root, the report about its operation said `missing` and named `checkpoint-missing`, and after Scud had forgotten it, `removed`. In the VM it was still there after the operation was cut off. Fixture: all four answers, and an operation with `--no-checkpoint`, in `a_checkpoint_is_shown_with_what_became_of_it`.
 
 In the VM, the report about the interrupted operation said `outcome: not known` and named `operation-unresolved`.
@@ -48,6 +50,7 @@ In the VM, the report about the interrupted operation said `outcome: not known` 
 
 - `scud doctor` called the inventory of an environment unreadable as soon as somebody had used `scud list`, because it read it as Podman's and not as the package manager's. [This job](https://github.com/Astraive/Scud/actions/runs/51837570111/job/160260659293) failed because of it. It is corrected, and `nothing_is_found_where_nothing_is_wrong` now lists the packages first.
 - An operation in a root that a rebuild had replaced blocked every later change. It blocks nothing any more, and `scud reconcile` [closes it](scud-txn-003.md).
+- The review of the pull request found that an address ended at signs that are allowed in it, so passwords and paths after them were shown, and that the shared directories of a removed environment were not known. Both are corrected.
 
 ## Cleanup
 
