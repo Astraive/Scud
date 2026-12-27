@@ -215,6 +215,13 @@ const ROWS: &[Row] = &[
         since: "c:1>-",
         ..ROW
     },
+    Row {
+        point: "`old` was still there when the update stopped, so nothing has to take its place",
+        open: &[("update", "")],
+        since: "old:1>-",
+        asks: "a z",
+        ..ROW
+    },
     // What pacman's log says about the time after that.
     Row {
         point: "a removal, and `c` was installed and removed since",
@@ -264,6 +271,9 @@ const ROWS: &[Row] = &[
               [2026-12-22T13:00:00+0000] [ALPM-SCRIPTLET] [x] [ALPM] transaction started\n\
               [2026-12-22T13:00:00+0000] [ALPM-SCRIPTLET] [x] [ALPM] installed a (2-1)\n\
               [2026-12-22T13:00:00+0000] [ALPM-SCRIPTLET]  [ALPM] transaction completed\n\
+              [2026-12-22T13:00:00+0000] [ALPM-SCRIPTLET] transaction started\n\
+              [2026-12-22T13:00:00+0000] [ALPM-SCRIPTLET] installed a (2-1)\n\
+              [2026-12-22T13:00:00+0000] [ALPM-SCRIPTLET] transaction completed\n\
               [2026-12-22T13:00:00+0000] [ALPM] \n[] [] \n[\n] [ALPM] installed a (2-1)\n",
         asks: "a lib new=explicit z",
         ..ROW

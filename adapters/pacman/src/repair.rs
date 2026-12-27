@@ -123,8 +123,16 @@ fn found(receipt: &Receipt, name: &str, seen: &Seen, again: &BTreeSet<&str>) -> 
     };
     let old = actions.iter().filter(|action| action.cause == replaced);
     let mut old = old.map(|action| action.name.as_str());
-    let has_lost = |old: &str| {
-        !again.contains(old) && (!seen.installed.contains(old) || seen.offered.contains(name))
+    // One that was still there at the look was not lost: somebody has removed it since.
+    let is_gone = |old: &str| {
+        let changes = receipt.outcome.iter().flat_map(|outcome| &outcome.changes);
+        let mut lost = changes.filter(|change| change.after.is_none());
+        lost.any(|change| change.before.as_ref().is_some_and(|one| one.name == old))
+    };
+    let has_lost = |old: &str| match seen.installed.contains(old) {
+        _ if again.contains(old) => false,
+        true => seen.offered.contains(name),
+        false => is_gone(old),
     };
     match old.any(has_lost) {
         true => wanted,
