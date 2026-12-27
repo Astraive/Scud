@@ -363,14 +363,22 @@ pub fn run(
     })?;
     // That can take a while and does not count as waiting.
     until = deadline();
-    let settled = |used: bool, progress: Progress| {
-        if let Recovery::Checkpoint { id: Some(id), .. } = &recovery
-            && let Err(error) = router.settle_checkpoint(&plan, id, used)
-        {
-            progress(&format!(
-                "A checkpoint that nobody needs is still there: {error}"
-            ));
-        }
+    let settled = |used: bool| {
+        let Recovery::Checkpoint { id: Some(id), .. } = &recovery else {
+            return Vec::new();
+        };
+        let left = router.settle_checkpoint(&plan, id, used);
+        let left = left.unwrap_or_else(|error| vec![error.to_string()]);
+        let warnings = left.iter().map(|reason| {
+            environments::cleanup_failed(format!(
+                "a checkpoint that nobody needs could not be removed yet: {reason}"
+            ))
+        });
+        warnings.collect::<Vec<_>>()
+    };
+    let stopped_with = |mut envelope: Envelope| {
+        envelope.diagnostics.extend(settled(false));
+        Ok(envelope)
     };
     let stopped = |error| Box::new(Err(error));
     let ready = (|| -> Result<_, Box<Result<Envelope, Error>>> {
@@ -403,8 +411,7 @@ pub fn run(
     let (evidence, current, baseline, authorized) = match ready {
         Ok(ready) => ready,
         Err(answer) => {
-            settled(false, progress);
-            return *answer;
+            return stopped_with(answer.unwrap_or_else(|error| Envelope::failure(&error)));
         }
     };
 
@@ -437,8 +444,7 @@ pub fn run(
         .map_err(broken)?;
     // Without this record nothing starts. From here on an interruption leaves it unresolved.
     if let Err(error) = writer.write(&id, &entry) {
-        settled(false, progress);
-        return Err(unusable(error));
+        return stopped_with(Envelope::failure(&unusable(error)));
     }
     let applied = patiently(until, progress, |progress| {
         router.apply(&authorized, &id, progress)
@@ -498,14 +504,15 @@ pub fn run(
     let packages = seen.unwrap_or_default();
     let (exports, warnings) = settle(&entry.receipt, &packages, router, context, progress);
     writer.write(&id, &entry).map_err(unusable)?;
-    match &entry.receipt.outcome {
-        Some(_) if untouched => settled(false, progress),
-        Some(outcome) if outcome.state != OutcomeState::NotApplied => settled(true, progress),
+    let left = match &entry.receipt.outcome {
+        Some(_) if untouched => settled(false),
+        Some(outcome) if outcome.state != OutcomeState::NotApplied => settled(true),
         // The older checkpoint may still be the better one.
-        _ => {}
-    }
+        _ => Vec::new(),
+    };
     let mut envelope = finished(operation, entry.receipt, exports, applied.err());
     envelope.diagnostics.extend(warnings);
+    envelope.diagnostics.extend(left);
     Ok(envelope)
 }
 

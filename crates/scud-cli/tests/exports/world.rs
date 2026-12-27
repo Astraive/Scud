@@ -436,7 +436,12 @@ impl Backend for World {
         roots.checkpoint(target.identity(), plan, taken_at, progress)
     }
 
-    fn settle_checkpoint(&self, target: &Target, id: &CheckpointId, used: bool) -> Result<()> {
+    fn settle_checkpoint(
+        &self,
+        target: &Target,
+        id: &CheckpointId,
+        used: bool,
+    ) -> Result<Vec<String>> {
         let roots = self.roots();
         roots.settle_checkpoint(target.identity(), id, used)
     }

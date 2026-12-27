@@ -460,13 +460,14 @@ impl<'a> Router<'a> {
         })
     }
 
-    /// Says whether the change that a checkpoint was taken for is going to be made.
+    /// Says whether the change that a checkpoint was taken for was made. The answer has the
+    /// checkpoints that nobody needs and that could not be removed.
     pub fn settle_checkpoint(
         &self,
         plan: &Plan,
         id: &CheckpointId,
         used: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<String>, Error> {
         let bound = self.bind_plan(plan)?;
         bound
             .dispatch(plan.change.into(), Capability::Recovery, |target| {

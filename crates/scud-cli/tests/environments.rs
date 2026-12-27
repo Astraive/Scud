@@ -53,7 +53,7 @@ struct Held {
     /// The call that fails, or stops the whole command.
     fails_at: Option<&'static str>,
     dies_at: Option<&'static str>,
-    /// The only containers whose removal by force fails.
+    /// The only containers whose removal by force fails, and the images whose names begin so.
     stuck: Vec<String>,
     /// Somebody starts a container right before the runtime is told to remove it.
     starts_late: bool,
@@ -230,6 +230,11 @@ impl Runtime for StandIn {
 
     fn remove_image(&self, image: &str, owner: &str) -> Result<(), EnvironmentError> {
         self.call("remove-image", image)?;
+        let is_stuck = |stuck: &String| image.starts_with(stuck);
+        if self.held().stuck.iter().any(is_stuck) {
+            let reason = "image is in use by a container".to_owned();
+            return Err(EnvironmentError::Runtime(reason));
+        }
         if let Some((found, ..)) = self.held().images.remove(image) {
             assert_eq!(found, owner);
         }

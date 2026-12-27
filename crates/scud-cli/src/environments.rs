@@ -276,15 +276,19 @@ fn diagnostic(problem: &scud_core::RuntimeProblem) -> Diagnostic {
 }
 
 fn warning(leftover: &Leftover) -> Diagnostic {
+    cleanup_failed(format!(
+        "an unfinished root or checkpoint of {} could not be removed yet: {}",
+        leftover.environment, leftover.reason
+    ))
+}
+
+pub fn cleanup_failed(message: String) -> Diagnostic {
     Diagnostic {
         severity: Severity::Warning,
         code: "cleanup-failed".to_owned(),
         domain: Domain::Backend,
         retry: Retry::Safe,
-        message: format!(
-            "an unfinished root or checkpoint of {} could not be removed yet: {}",
-            leftover.environment, leftover.reason
-        ),
+        message,
     }
 }
 

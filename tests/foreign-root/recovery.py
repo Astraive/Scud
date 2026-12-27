@@ -147,6 +147,13 @@ def there_and_back(subject):
                         f"podman stop --time 0 {old} > /dev/null") == "newer",
            "a newer file elsewhere is only in the old root, which stays")
     expect(lab.host() == host, "the host's packages, repositories and keyrings are unchanged")
+    # The next update stores this root on top of the checkpoint that it was made from.
+    again = lab.scud(f"checkpoint {subject.name}")
+    if again["status"] != "success":
+        print(json.dumps(again["diagnostics"], indent=2))
+    expect(again["status"] == "success", "a restored root can be stored too")
+    again = again["payload"]["checkpoint"]
+    expect(lab.scud(f"checkpoint {subject.name} --remove {again}")["status"] == "success", "and that one be removed")
     return operation
 
 
@@ -326,6 +333,21 @@ def check_recovery(lab, others=(DEBIAN, KALI, FEDORA)):
         there_and_back(subject)
         retire(subject)
     print(f"{time.monotonic() - started:.0f} seconds")
+
+
+def check_runc(lab):
+    """On a machine that has only runc, as with Docker's packages. Podman takes crun where it finds both."""
+    lab.operator("sudo mv /usr/bin/crun /usr/bin/crun.away")
+    try:
+        runtime = lab.scud("doctor")["payload"]["runtime"]
+        heading(f"The same with {runtime['ociRuntime']}")
+        expect(runtime["ociRuntime"].startswith("runc ") and not runtime["problems"], "Scud calls this machine ready")
+        subject = Subject(lab, UBUNTU)
+        there_and_back(subject)
+        lost(subject)
+        retire(subject)
+    finally:
+        lab.operator("sudo mv /usr/bin/crun.away /usr/bin/crun")
 
 
 def before_power_cut(lab):
