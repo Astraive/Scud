@@ -23,14 +23,25 @@ class Packages:
         result = json.loads(done.stdout)
         result["codes"] = [diagnostic["code"] for diagnostic in result["diagnostics"]]
         result["progress"] = done.stderr
+        if "stale-plan" in result["codes"]:
+            self.differs(result)
         return result
+
+    def differs(self, result):
+        """Shows what is not as it was in the last preview."""
+        print(json.dumps(result["diagnostics"], indent=2), result["progress"])
+        now = (result["payload"] or {}).get("plan") or {}
+        for part in ("inputs", "actions", "trust", "blockers"):
+            if part in now and now[part] != self.planned[part]:
+                print(json.dumps({part: [self.planned[part], now[part]]}, indent=2))
 
     def plan(self, arguments):
         result = self.scud(f"{arguments} --dry-run")
         if result["payload"] is None:
             print(json.dumps(result, indent=2))
         expect(result["payload"] is not None, f"`{arguments}` has a plan")
-        return result["payload"]["plan"]
+        self.planned = result["payload"]["plan"]
+        return self.planned
 
     def blocked(self, arguments):
         result = self.scud(f"{arguments} --dry-run")

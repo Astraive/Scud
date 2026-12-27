@@ -13,7 +13,7 @@ use scud_store::EnvironmentRegistry;
 use crate::{Finished, PackageManager, Program, Runtime, Session};
 
 pub type Progress<'p> = &'p mut dyn FnMut(&str);
-type Result<T> = std::result::Result<T, BackendFailure>;
+pub(crate) type Result<T> = std::result::Result<T, BackendFailure>;
 
 /// The exit code of Scud's own scripts for "somebody else is changing this".
 const BUSY: i32 = 75;
