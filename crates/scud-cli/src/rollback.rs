@@ -153,7 +153,8 @@ fn go_back(
         ));
     }
     let router = Router::new(context.backends, settings);
-    let installed = router.identify(&environment).and_then(|now| {
+    let known = router.identify(&environment).ok().flatten();
+    let installed = known.and_then(|now| {
         router
             .inventory_of(&now, Operation::Rollback, progress)
             .ok()

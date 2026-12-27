@@ -4,7 +4,13 @@ Before adding or renaming files or identifiers, read the [naming conventions](do
 
 Use [GitHub issues](https://github.com/Astraive/Scud/issues) for scoped proposals or documentation corrections. Follow the [issue guide](docs/project/management/issues/issue-structure.md) for triage. Open a [focused PR](docs/project/management/delivery/pull-request-workflow.md) against `main`; include the reason for the change and how it was verified.
 
-Install Rust with rustup; `rust-toolchain.toml` pins the version. These are the checks that CI runs on the code:
+Install Rust with rustup; `rust-toolchain.toml` pins the version. This builds `target/debug/scud`, and [Try Scud](docs/try-scud.md) shows what to do with it:
+
+```sh
+cargo build --locked --bin scud
+```
+
+These are the checks that CI runs on the code:
 
 ```sh
 cargo fmt --all --check
