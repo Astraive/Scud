@@ -19,6 +19,17 @@ TWICE = "rpm -qa --queryformat '%{NAME}\\n' | grep -v gpg-pubkey | sort | uniq -
 BEGUN = "dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l"
 INCOMPLETE = "dpkg-query -W -f '${Package} ${db:Status-Status}\\n' | grep -v ' installed$\\| config-files$' | cut -d ' ' -f 1"
 # Only a file with other contents counts, and not one for configuration. The images leave out documentation.
+# Every state that dpkg leaves behind, with a package of `build-essential` for each, and how a repair ends it. While dpkg
+# replaces files, and in the script before that, the package has the flag `reinstreq`, and dpkg configures no such package.
+STATES = {"make": ("install reinstreq unpacked", "reinstall"),
+          "patch": ("install reinstreq half-configured", "reinstall"),
+          "bzip2": ("install reinstreq half-installed", "reinstall"),
+          "xz-utils": ("install reinstreq installed", "reinstall"),
+          "dpkg-dev": ("install ok unpacked", "configure"),
+          "build-essential": ("install ok half-configured", "configure"),
+          "lto-disabled-list": ("install ok half-installed", "reinstall"),
+          "g++": ("deinstall ok half-installed", "reinstall"),
+          "gcc": ("deinstall ok half-configured", "configure")}
 CHANGED = {"apt": "dpkg --verify {} | grep '^..5...... ' | grep -v '^..5...... c '; true",
            "dnf": "rpm --verify --nodeps {} | grep '^..5...... ' | grep -v '^..5......  *c '; true"}
 WHOLE = {"apt": "dpkg --audit; apt-get check > /dev/null && echo checked", "dnf": "dnf5 --quiet check && echo checked"}
@@ -38,13 +49,13 @@ class Broken(Subject):
             return self.inside("rpm -qa --queryformat '%{NAME} %{EVR} %{ARCH}\\n' | grep -v ^gpg-pubkey | LC_ALL=C sort")
         return super().native() + "\n" + self.inside("apt-mark showmanual | sed 's/$/ manual/'")
 
-    def holds_up(self, change, name):
+    def holds_up(self, change, name, when="prerm"):
         """Has a script of an installed package wait, so that a change cannot end before somebody cuts it off."""
-        script = f"/var/lib/dpkg/info/{name}.prerm"
+        script = f"/var/lib/dpkg/info/{name}.{when}"
         wait = "test -e /root/go || { touch /root/waits; sleep 600; }"
         self.inside(f"rm -f /root/go /root/waits; {{ echo '#!/bin/sh'; echo '{wait}'; tail -n +2 {script} 2> /dev/null; }} "
                     f"> /root/held; cat /root/held > {script}; chmod 755 {script}; rm /root/held; sync")
-        print(f"     `{change}` waits before it takes {name} away")
+        print(f"     `{change}` waits in the {when} of {name}")
 
     def says(self, result):
         payload = result["payload"] or {}
@@ -191,6 +202,16 @@ def stopped(subject):
            "a repair takes nothing away: the package is installed again, with its file")
     expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "and it runs")
 
+    subject.holds_up("remove", "nano", "postrm")
+    subject.cut_off("remove nano", "test -e /root/waits")
+    operation = subject.settled()
+    subject.inside("touch /root/go")
+    expect(subject.inside("test -e /usr/bin/nano && echo there || echo gone") == "gone", "another one is stopped after its files")
+    subject.repair([operation["operationId"]])
+    expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "the package is whole again")
+
+    every_state(subject)
+
     heading(f"{subject.name}: dpkg begins with a package and gives up by itself")
     before, script = subject.native(), "/var/lib/dpkg/info/nano.prerm"
     subject.inside(f"test ! -e {script} || cp -p {script} /root/kept; "
@@ -216,6 +237,35 @@ def stopped(subject):
     shown = subject.scud("repair --dry-run")["payload"]["plan"]
     expect(shown["actions"] == [] and "its notes" in " ".join(shown["remarks"]), f"a repair says why: {shown['remarks']}")
     subject.repair([])
+
+
+def every_state(subject):
+    """dpkg's own list is edited, because nobody can stop it at a chosen step between two scripts."""
+    heading(f"{subject.name}: dpkg was stopped while it put new files in their places")
+    # A run has met this by chance.
+    left_in(subject, ["make"], [], {})
+    heading(f"{subject.name}: the same in every state of dpkg, beside a removal that was stopped")
+    subject.holds_up("remove", "nano")
+    subject.cut_off("remove nano", "test -e /root/waits")
+    operation = subject.settled()
+    subject.inside("touch /root/go")
+    left_in(subject, list(STATES), [operation["operationId"]], {"nano": "configure"})
+
+
+def left_in(subject, names, operations, others):
+    reasons = {name: subject.installed()[name]["reason"] for name in names}
+    subject.inside("; ".join(f"sed -i '/^Package: {name}$/,/^$/s/^Status: .*/Status: {STATES[name][0]}/' /var/lib/dpkg/status"
+                             for name in names))
+    found = subject.inside(f"dpkg-query -W -f '${{Package}} ${{Status}}\\n' {' '.join(names)}").splitlines()
+    print(f"     dpkg has {found}")
+    expect(sorted(found) == sorted(f"{name} {STATES[name][0]}" for name in names), "that is what the test wanted")
+    expect("incomplete" in subject.blocked("update"), "nothing goes on top of it")
+    plan = subject.scud("repair --dry-run")["payload"]["plan"]
+    expected = {name: STATES[name][1] for name in names} | others
+    expect({action["name"]: action["effect"] for action in plan["actions"]} == expected,
+           "the plan unpacks what lacks files, configures the rest, and has nothing else")
+    subject.repair(operations)
+    expect({name: subject.installed()[name]["reason"] for name in names} == reasons, "each has its reason of before")
 
 
 def without_files(subject):

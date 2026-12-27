@@ -22,7 +22,7 @@ const INSTALLED: &str = r#"locked() {
 state() { stat -c '%i %y' /var/lib/dpkg/status /var/lib/apt/extended_states 2> /dev/null; }
 locked && exit 75
 before=$(state)
-dpkg-query --show --showformat '${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' &&
+dpkg-query --show --showformat '${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\t${db:Status-Eflag}\n' &&
     echo && with_whole_list apt-mark showmanual || exit
 test "$(state)" = "$before" && ! locked || exit 75"#;
 
@@ -66,6 +66,13 @@ impl Root<'_> {
     }
 }
 
+/// Whether the files of a package with this state are not all there, so that dpkg refuses to go on
+/// before it has unpacked them again. While dpkg replaces the files of a package, and already in
+/// the script before that, it has the flag `reinstreq` and any state.
+pub fn lacks_files(state: &str) -> bool {
+    state == "half-installed" || state.contains(", ")
+}
+
 /// Every package that is installed or was not finished, while nobody changes them. Kept
 /// configuration files alone are no package.
 pub fn installed(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<InstalledPackage>> {
@@ -87,13 +94,15 @@ fn inventory(packages: &str, manual: &str) -> Result<Vec<InstalledPackage>> {
     let found: Vec<_> = packages
         .lines()
         .filter_map(|line| {
-            let [name, version, arch, state] = line.split('\t').collect::<Vec<_>>()[..] else {
+            let [name, version, arch, state, flag] = line.split('\t').collect::<Vec<_>>()[..]
+            else {
                 return Some(Err(malformed()));
             };
-            let incomplete = match state {
-                "installed" => None,
-                "config-files" | "not-installed" => return None,
-                other => Some(other.to_owned()),
+            let incomplete = match (state, flag) {
+                ("config-files" | "not-installed", _) => return None,
+                ("installed", "ok") => None,
+                (_, "ok") => Some(state.to_owned()),
+                _ => Some(format!("{state}, {flag}")),
             };
             let qualified = format!("{name}:{arch}");
             let explicit = manual.contains(name) || manual.contains(qualified.as_str());
@@ -124,8 +133,9 @@ mod tests {
 
     #[test]
     fn installed_incomplete_and_absent_are_three_things() {
-        let text = "apt\t2.8.3\tamd64\tinstalled\njq\t1.7.1\tamd64\tunpacked\n\
-            libjq1\t1.7.1\tamd64\thalf-configured\nman\t1.0\tall\tconfig-files\n";
+        let text = "apt\t2.8.3\tamd64\tinstalled\tok\njq\t1.7.1\tamd64\tunpacked\tok\n\
+            libjq1\t1.7.1\tamd64\thalf-configured\tok\nman\t1.0\tall\tconfig-files\tok\n\
+            nano\t7.2\tamd64\tunpacked\treinstreq\nvim\t9.1\tamd64\tinstalled\treinstreq\n";
         let found = inventory(text, "apt\njq:amd64\n").unwrap();
         let seen: Vec<_> = found.iter().map(ToString::to_string).collect();
         assert_eq!(
@@ -133,7 +143,9 @@ mod tests {
             [
                 "apt 2.8.3 (explicit)",
                 "jq 1.7.1 (explicit, only unpacked)",
-                "libjq1 1.7.1 (dependency, only half-configured)"
+                "libjq1 1.7.1 (dependency, only half-configured)",
+                "nano 7.2 (dependency, only unpacked, reinstreq)",
+                "vim 9.1 (dependency, only installed, reinstreq)"
             ]
         );
     }
@@ -142,8 +154,8 @@ mod tests {
     fn a_list_that_is_not_understood_is_no_inventory() {
         for text in [
             "",
-            "apt\t2.8.3\tamd64",
-            "a\t1\tamd64\tinstalled\na\t1\ti386\tinstalled",
+            "apt\t2.8.3\tamd64\tinstalled",
+            "a\t1\tamd64\tinstalled\tok\na\t1\ti386\tinstalled\tok",
         ] {
             assert!(inventory(text, "").is_err(), "{text:?}");
         }
