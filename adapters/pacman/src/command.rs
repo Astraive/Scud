@@ -36,6 +36,7 @@ pub fn unknown(state: &str) -> BackendFailure {
 pub fn read_failure(kind: ErrorKind) -> BackendFailure {
     match kind {
         ErrorKind::PermissionDenied => BackendFailure::PermissionDenied,
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => BackendFailure::NoSpace,
         _ => BackendFailure::Unavailable,
     }
 }
@@ -120,6 +121,14 @@ impl Reply {
     pub fn ignoring(mut self, message: &str) -> Self {
         self.errors.retain(|error| !error.starts_with(message));
         self
+    }
+
+    /// The rest of each error that starts like this. pacman answers for each name of a question.
+    pub fn errors(&self, start: &str) -> Vec<&str> {
+        let errors = self.errors.iter();
+        errors
+            .filter_map(|error| error.strip_prefix(start))
+            .collect()
     }
 
     /// The text of a query that has to succeed. pacman can print an error and still exit with

@@ -145,7 +145,7 @@ fn an_operation_without_an_end_is_found_until_it_is_settled() {
 }
 
 #[test]
-fn a_root_that_needs_repair_gets_a_new_one() {
+fn a_root_that_needs_repair_is_finished_with_its_own_package_manager() {
     let shell = Shell::with_updates();
     let [first, _] = shell.turns();
     *shell.world().accident.write().unwrap() = Some(Accident::Failed);
@@ -153,7 +153,7 @@ fn a_root_that_needs_repair_gets_a_new_one() {
     let found = shell.found();
     assert_eq!(
         found,
-        one("needs-repair", &format!("scud env rebuild {first}"))
+        one("needs-repair", &format!("scud repair --env {first}"))
     );
     // The update has kept what was there before it, and that is another way on.
     let message = shell.message();
@@ -162,7 +162,15 @@ fn a_root_that_needs_repair_gets_a_new_one() {
         .find(|word| word.starts_with("scud rollback "));
     let preview = shell.ask(&way_back.unwrap()["scud ".len()..]);
     assert_eq!(preview["status"], "success", "{message}: {preview:#}");
-    shell.follow(&found[0].1);
+    // So is a new root.
+    assert!(message.contains(&format!("`scud env rebuild {first}`")));
+    let done = shell.change(found[0].1.strip_prefix("scud ").unwrap());
+    let receipt = &done["payload"]["receipt"];
+    assert_eq!(receipt["outcome"]["state"], "succeeded", "{done:#}");
+    let id = receipt["operationId"].as_str().unwrap();
+    let report = shell.ask(&format!("inspect {id}"));
+    assert_eq!(report["payload"]["repairs"], receipt["repairs"]);
+    assert_eq!(receipt["repairs"].as_array().unwrap().len(), 1);
     assert_eq!(shell.found(), []);
 }
 
@@ -285,7 +293,7 @@ fn an_environment_that_was_never_finished_is_cleaned_up() {
 }
 
 #[test]
-fn a_change_of_the_host_stays_open_until_a_later_one_succeeds() {
+fn a_change_of_the_host_stays_open_until_it_is_repaired() {
     let mut shell = Shell::with_updates();
     shell.uid = 0;
     shell.world = None;
@@ -300,11 +308,14 @@ fn a_change_of_the_host_stays_open_until_a_later_one_succeeds() {
     fs::remove_dir_all(shell.path("user")).unwrap();
     let bad = shell.decide_all();
     assert_eq!(bad["status"], "partial", "{bad:#}");
-    assert_eq!(shell.found(), one("needs-repair", "sudo pacman -Su -- jq"));
+    assert_eq!(shell.found(), one("needs-repair", "scud repair"));
     let id = &shell.examined()["payload"]["findings"][0]["environmentId"];
     assert_eq!(*id, "native");
     *shell.host.lock().unwrap() = Some(native);
+    // A later update leaves a package alone that has the new version already.
     assert_eq!(shell.decide_all()["status"], "success");
+    assert_eq!(shell.found(), one("needs-repair", "scud repair"));
+    assert_eq!(shell.change("repair")["status"], "success");
     assert_eq!(shell.found(), []);
 }
 

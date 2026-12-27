@@ -184,7 +184,7 @@ def inspected(lab, receipt):
 
 def check_diagnosis(lab, fine, broken, lost, receipts):
     heading("What needs attention, and the command that leads on")
-    expect(doctor(lab) == {("needs-repair", broken.id): f"scud env rebuild {broken.id}"},
+    expect(doctor(lab) == {("needs-repair", broken.id): f"scud repair --env {broken.id}"},
            "the root whose update failed is the only finding")
     lab.text(f"podman rm {lost.root}")
     findings = doctor(lab)
@@ -222,7 +222,13 @@ def check_diagnosis(lab, fine, broken, lost, receipts):
            "what could not be looked at is named, and never silence")
     lab.text(f"cp -p /tmp/kept-{MARKER} {file}")
 
+    # A repair cannot help as long as what made the update fail is there.
+    broken.inside("rm /usr/sbin/ldconfig && dpkg-divert --local --rename --remove /usr/sbin/ldconfig > /dev/null")
     for (code, _), command in findings.items():
+        if code == "needs-repair":
+            shown = json.loads(lab.text(f"{command} --dry-run --json"))["payload"]
+            expect(shown["repairs"] == [receipts[broken.name]["operationId"]], "the repair would finish that update")
+            command += f" --plan {shown['plan']['id']}"
         done = lab.user(command)
         expect(done.returncode == 0, f"{code}: `{command}` works")
     expect(doctor(lab) == {}, "and then nothing needs attention")

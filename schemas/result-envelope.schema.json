@@ -11,8 +11,8 @@
     "operation": {
       "description": "Null when the command line was too malformed to name one.",
       "enum": [
-        "settings", "inventory", "search", "info", "install", "remove", "update", "refresh", "history", "inspect", "doctor",
-        "reconcile", "rollback", "sources",
+        "settings", "inventory", "search", "info", "install", "remove", "update", "repair", "refresh", "history", "inspect",
+        "doctor", "reconcile", "rollback", "sources",
         "source-approve", "source-disable", "source-enable", "environment-doctor", "environment-list", "environment-inspect",
         "environment-create", "environment-rebuild", "environment-rename", "environment-remove", "environment-enter",
         "environment-checkpoint", "exec",
@@ -109,7 +109,7 @@
       },
       {
         "properties": {
-          "operation": { "enum": ["install", "remove", "update"] },
+          "operation": { "enum": ["install", "remove", "update", "repair"] },
           "target": { "$ref": "#/$defs/target" },
           "payload": { "oneOf": [{ "$ref": "#/$defs/planPayload" }, { "$ref": "#/$defs/receiptPayload" }] }
         }
@@ -758,7 +758,7 @@
             "required": ["operationId", "change", "package", "startedAt"],
             "properties": {
               "operationId": { "type": "string" },
-              "change": { "enum": ["install", "remove", "update"] },
+              "change": { "enum": ["install", "remove", "update", "repair"] },
               "package": { "description": "Null for an update.", "type": ["string", "null"] },
               "startedAt": { "$ref": "#/$defs/time" }
             }
@@ -1515,14 +1515,14 @@
       "additionalProperties": false,
       "required": ["effect", "cause", "name", "arch", "beforeVersionRaw", "afterVersionRaw", "reason", "artifact"],
       "properties": {
-        "effect": { "enum": ["install", "upgrade", "downgrade", "remove"] },
+        "effect": { "enum": ["install", "upgrade", "downgrade", "remove", "reinstall", "configure"] },
         "cause": {
           "oneOf": [
             {
               "type": "object",
               "additionalProperties": false,
               "required": ["kind"],
-              "properties": { "kind": { "enum": ["requested", "dependency", "update"] } }
+              "properties": { "kind": { "enum": ["requested", "dependency", "update", "repair"] } }
             },
             {
               "type": "object",
@@ -1572,7 +1572,7 @@
           "description": "When the package lists in inputs were published. An approval does not include it. Absent when the change uses none, and in older records.",
           "$ref": "#/$defs/indexes"
         },
-        "change": { "enum": ["install", "remove", "update"] },
+        "change": { "enum": ["install", "remove", "update", "repair"] },
         "package": {
           "description": "The package as it was asked for. Null when the change is about the whole environment.",
           "type": ["string", "null"]
@@ -1633,7 +1633,7 @@
                 "enum": [
                   "provider-choice", "unsatisfied-dependency", "conflict", "required-by", "protected",
                   "partial-upgrade", "package-lists", "unsigned-source", "unapproved-source", "host-only", "held",
-                  "incomplete", "still-requested"
+                  "incomplete", "still-requested", "lock-left-behind"
                 ]
               },
               "message": { "type": "string" }
@@ -1769,6 +1769,11 @@
             }
           }
         },
+        "repairs": {
+          "description": "The operations that this one finishes, once it has succeeded or found nothing left to do.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "recovery": {
           "description": "Null in older records.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/recovery" }]
@@ -1855,6 +1860,11 @@
               }
             }
           ]
+        },
+        "repairs": {
+          "description": "The operations that a repair would finish. Absent for any other change.",
+          "type": "array",
+          "items": { "type": "string" }
         },
         "recovery": {
           "description": "Null in a plan that cannot be approved now.",
@@ -2152,7 +2162,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "operationId", "versions", "place", "plan", "approval", "verifiedFiles", "startedAt", "history",
+        "operationId", "versions", "place", "plan", "approval", "repairs", "verifiedFiles", "startedAt",
+        "history",
         "reportedSuccess", "outcome", "recovery", "findings", "leftOut", "messages"
       ],
       "properties": {
@@ -2192,7 +2203,7 @@
           "required": ["id", "change", "package", "actions", "blockers"],
           "properties": {
             "id": { "$ref": "#/$defs/planId" },
-            "change": { "enum": ["install", "remove", "update"] },
+            "change": { "enum": ["install", "remove", "update", "repair"] },
             "package": { "description": "The name alone. Null for an update.", "type": ["string", "null"] },
             "actions": {
               "type": "array",
@@ -2201,7 +2212,7 @@
                 "additionalProperties": false,
                 "required": ["effect", "name", "arch", "before", "after"],
                 "properties": {
-                  "effect": { "enum": ["install", "upgrade", "downgrade", "remove"] },
+                  "effect": { "enum": ["install", "upgrade", "downgrade", "remove", "reinstall", "configure"] },
                   "name": { "type": "string" },
                   "arch": { "type": "string" },
                   "before": { "type": ["string", "null"] },
@@ -2267,6 +2278,11 @@
             "problems": { "description": "How many differences there are from the plan.", "$ref": "#/$defs/count" },
             "failedSteps": { "$ref": "#/$defs/count" }
           }
+        },
+        "repairs": {
+          "description": "The operations that this one was to finish.",
+          "type": "array",
+          "items": { "type": "string" }
         },
         "findings": {
           "description": "What scud doctor finds for this root now.",

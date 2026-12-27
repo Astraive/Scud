@@ -1,11 +1,12 @@
 //! Plans a change with pacman's own solver, and lets pacman carry it out.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs, io,
     os::unix::{fs::symlink, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -21,6 +22,7 @@ use crate::{
     PacmanBackend,
     command::{Progress, malformed, read_failure, unknown},
     dialogue::{self, Listed, Reply, Transcript},
+    repair,
 };
 
 const PROCEED: [&str; 2] = [
@@ -45,8 +47,8 @@ const PROXIES: [&str; 10] = [
 ];
 
 /// What pacman answered when it was stopped right before a change.
-struct Rehearsal {
-    transcript: Transcript,
+pub(crate) struct Rehearsal {
+    pub transcript: Transcript,
     /// Absent when it did not get as far as asking whether to go on.
     listed: Option<Vec<Listed>>,
     replaced: Vec<Replaced>,
@@ -54,13 +56,18 @@ struct Rehearsal {
 }
 
 /// A package that has to go for another one.
-struct Replaced {
+pub(crate) struct Replaced {
     gone: String,
     /// As pacman wrote it, with or without its version.
     successor: String,
     /// The repository names the new package as the successor of the old one, and pacman gives it
     /// the old one's reason. Otherwise the two are only in conflict.
     declared: bool,
+}
+
+/// What the path of Scud's temporary directory for this operation has, and so pacman's log too.
+pub(crate) fn mark(operation_id: &str) -> String {
+    format!("{TEMPORARY_PREFIX}{operation_id}-")
 }
 
 pub(crate) fn failed(error: io::Error) -> BackendFailure {
@@ -175,7 +182,7 @@ impl PacmanBackend {
     }
 
     /// Fills in what pacman selected: every action with its file, or why there is none.
-    fn select(
+    pub(crate) fn select(
         &self,
         proposal: &mut Proposal,
         installed: &[InstalledPackage],
@@ -236,10 +243,10 @@ impl PacmanBackend {
                     let order = self
                         .programs
                         .compare_versions(&before.version_raw, &found.version)?;
-                    if order.is_gt() {
-                        Effect::Downgrade
-                    } else {
-                        Effect::Upgrade
+                    match order {
+                        Ordering::Greater => Effect::Downgrade,
+                        Ordering::Equal => Effect::Reinstall,
+                        Ordering::Less => Effect::Upgrade,
                     }
                 }
             };
@@ -422,21 +429,30 @@ impl PacmanBackend {
             (transcript, _) = download()?;
         }
         if !transcript.succeeded() {
+            let mut missing = Vec::new();
+            for (_, artifact) in &artifacts {
+                if self.cached(&artifact.file_name, progress)?.is_none() {
+                    missing.push(artifact.file_name.clone());
+                }
+            }
             return Err(if transcript.found_the_lock_held() {
                 BackendFailure::Busy
             } else {
-                transcript.failure(progress)
+                match transcript.failure(progress) {
+                    BackendFailure::Unknown(_)
+                        if transcript.lacks_files() && !missing.is_empty() =>
+                    {
+                        BackendFailure::NotFetched(missing)
+                    }
+                    failure => failure,
+                }
             });
         }
-        let caches = self.programs.configuration(&["CacheDir"], progress)?;
         artifacts
             .iter()
             .map(|(_, artifact)| {
-                let file = caches
-                    .lines()
-                    .map(|cache| Path::new(cache).join(&artifact.file_name))
-                    .find(|file| file.is_file())
-                    .ok_or(BackendFailure::VerificationFailed)?;
+                let file = self.cached(&artifact.file_name, progress)?;
+                let file = file.ok_or(BackendFailure::VerificationFailed)?;
                 let required = plan
                     .proposal
                     .trust
@@ -456,6 +472,17 @@ impl PacmanBackend {
             .collect()
     }
 
+    /// Where pacman has a downloaded file.
+    pub(crate) fn cached(
+        &self,
+        file_name: &str,
+        progress: Progress,
+    ) -> Result<Option<PathBuf>, BackendFailure> {
+        let caches = self.programs.configuration(&["CacheDir"], progress)?;
+        let mut files = caches.lines().map(|cache| Path::new(cache).join(file_name));
+        Ok(files.find(|file| file.is_file()))
+    }
+
     /// Starts the real transaction and agrees to it only if, while pacman holds its lock, it is
     /// exactly the authorized one.
     pub(crate) fn commit(
@@ -471,6 +498,7 @@ impl PacmanBackend {
             .find(|action| action.cause == ActionCause::Requested);
         let arguments = match (plan.change, requested) {
             (ChangeRequest::Update, None) => UPDATE.map(str::to_owned).into(),
+            (ChangeRequest::Repair, None) => repair::arguments(&repair::named(actions)),
             (ChangeRequest::Install | ChangeRequest::Remove, Some(requested)) => {
                 match &requested.artifact {
                     Some(found) => {
@@ -489,7 +517,7 @@ impl PacmanBackend {
         let database = self.database(progress)?;
 
         // pacman logs its own command line, and with this path the ID of the operation.
-        let directory = private_directory(&format!("{TEMPORARY_PREFIX}{operation_id}-"))?;
+        let directory = private_directory(&mark(operation_id))?;
         let config = directory.path().join("pacman.conf");
         if plan.change == ChangeRequest::Update {
             self.configure_fetched_lists(&config, progress)?;
@@ -530,7 +558,7 @@ impl PacmanBackend {
         if let Some(failure) = stopped {
             return Err(failure);
         }
-        let completion = Completion {
+        let mut completion = Completion {
             succeeded: transcript.succeeded(),
             messages: transcript.messages(),
             failed_steps: agreed.map_or_else(Vec::new, |agreed| transcript.failed_steps(agreed)),
@@ -552,40 +580,53 @@ impl PacmanBackend {
             });
         }
         // From here on no failure may say that nothing has changed. Only a look can.
-        if completion.succeeded {
-            return Ok(completion);
+        if completion.succeeded && plan.change == ChangeRequest::Repair {
+            let reasons = self.restore_reasons(actions, progress)?;
+            completion.failed_steps.extend(reasons);
+            completion.failed_steps.extend(self.missing_files(actions)?);
         }
-        let failure = transcript.failure(progress);
-        // The part that was made may have left files that somebody has to compare.
-        if completion.new_configuration.is_empty() {
-            Err(failure)
-        } else {
+        if transcript.has_ended() {
             Ok(completion)
+        } else {
+            Err(transcript.failure(progress))
         }
+    }
+
+    /// pacman's own log.
+    pub(crate) fn log(&self) -> Result<String, BackendFailure> {
+        let file = self.programs.configuration(&["LogFile"], &mut |_| {})?;
+        let log = fs::read(file.trim_end_matches('\n')).map_err(failed)?;
+        Ok(String::from_utf8_lossy(&log).into_owned())
     }
 
     /// Looks for the end of the transaction that a command line with this operation started.
     /// pacman runs its last hooks after it has logged that, and logs only their start.
     pub(crate) fn logged_ending(&self, operation_id: &str) -> Result<Ending, BackendFailure> {
-        let log = self.programs.configuration(&["LogFile"], &mut |_| {})?;
-        let log = fs::read(log.trim_end_matches('\n')).map_err(failed)?;
-        let log = String::from_utf8_lossy(&log);
-        let mark = format!("{TEMPORARY_PREFIX}{operation_id}-");
+        let log = self.log()?;
+        let mark = mark(operation_id);
         let starts = |line: &&str| line.contains(" [PACMAN] Running '");
         // Without that command line, Scud ended before it could start pacman.
-        let mut lines = log
+        let lines = log
             .lines()
             .skip_while(|line| !(starts(line) && line.contains(&mark)))
             .skip(1)
             .take_while(|line| !starts(line));
-        if !lines.any(|line| line.ends_with(" [ALPM] transaction completed")) {
-            return Ok(Ending::Missing);
+        let mut ending = Ending::Missing;
+        for line in lines {
+            let hook = line.split_once(" [ALPM] running '");
+            if line.ends_with(" [ALPM] transaction started") {
+                ending = Ending::Started;
+            } else if line.ends_with(" [ALPM] transaction completed") {
+                ending = Ending::Logged { hooks: Vec::new() };
+            } else if let Some(hook) = hook.and_then(|(_, hook)| hook.strip_suffix("'...")) {
+                match &mut ending {
+                    Ending::Logged { hooks } => hooks.push(hook.to_owned()),
+                    Ending::Missing => ending = Ending::Prepared,
+                    _ => {}
+                }
+            }
         }
-        let hooks = lines
-            .filter_map(|line| line.split_once(" [ALPM] running '")?.1.strip_suffix("'..."))
-            .map(str::to_owned)
-            .collect();
-        Ok(Ending::Logged { hooks })
+        Ok(ending)
     }
 
     /// Compares the prepared transaction and everything it depends on with the plan.
@@ -637,7 +678,7 @@ impl PacmanBackend {
     }
 
     /// A proposal without any answer yet.
-    fn proposal(
+    pub(crate) fn proposal(
         &self,
         installed: &[InstalledPackage],
         lists: Option<&Path>,
@@ -706,7 +747,7 @@ impl PacmanBackend {
     }
 
     /// Fails when anything that `before` names is not the same now.
-    fn settled(
+    pub(crate) fn settled(
         &self,
         database: &Path,
         before: &Inputs,
@@ -735,7 +776,7 @@ impl PacmanBackend {
 
     /// Lets pacman prepare the real transaction with a [`view`] of the databases, and hangs up
     /// when it asks whether to go on. `checkupdates` works the same way.
-    fn rehearse(
+    pub(crate) fn rehearse(
         &self,
         view: &Path,
         arguments: &[String],
@@ -1046,7 +1087,7 @@ fn size_change(text: &str) -> Option<String> {
 
 /// A database directory with the installed packages and these lists. pacman's lock and log for it
 /// are apart from the real ones.
-fn view(database: &Path, lists: &Path) -> Result<TempDir, BackendFailure> {
+pub(crate) fn view(database: &Path, lists: &Path) -> Result<TempDir, BackendFailure> {
     let directory = private_directory(TEMPORARY_PREFIX)?;
     symlink(database.join("local"), directory.path().join("local")).map_err(failed)?;
     symlink(lists, directory.path().join("sync")).map_err(failed)?;

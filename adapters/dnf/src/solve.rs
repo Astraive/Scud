@@ -17,6 +17,23 @@ use crate::root::{Progress, Root, malformed, unknown};
 
 type Result<T> = std::result::Result<T, BackendFailure>;
 
+/// Where the package files of the last plan stay until they are installed. DNF puts the files of a
+/// stored transaction only beside it, not into its own cache, and would download them anew for
+/// each step. It takes a file that is there already if the digest is the one in the list.
+pub const KEPT: &str = "/var/cache/scud/packages";
+
+/// Makes room for a transaction, with the files that are there already.
+const BEGIN: &str = r#"rm -rf "$1" && mkdir -p "$1/packages" "$2" || exit
+for file in "$2"/*.rpm; do test ! -e "$file" || ln "$file" "$1/packages" || exit; done"#;
+
+/// Takes away the files that this transaction does not have, and keeps the others for the next one.
+const KEEP: &str = r#"cd "$1/packages" || exit
+has_any=
+for file in *.rpm; do
+    if grep -qF "/$file\"" ../transaction.json; then has_any=yes; else rm -f "$file"; fi
+done
+test -z "$has_any" || { rm -rf "$2" && mkdir -p "$2" && ln *.rpm "$2"; }"#;
+
 /// Prints the stored transaction, and for each of its files the digest, the size, the name, what
 /// package it is and which others it replaces.
 const STORED: &str = r#"cd "$1" && cat transaction.json || exit
@@ -25,6 +42,9 @@ for file in packages/*.rpm; do
     printf '\036%s\t%s\t%s\t' "$(sha256sum < "$file" | cut -d ' ' -f 1)" "$(stat -c %s "$file")" "$file"
     rpm --query --package --nosignature "$2" "$file" || exit
 done"#;
+
+/// How the system calls a full disk.
+pub const NO_SPACE: &str = "No space left on device";
 
 const FILE: &str = "--queryformat=%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\n\
     [%{OBSOLETENAME}\\n]";
@@ -74,6 +94,10 @@ pub struct Solution {
 pub struct Wanted<'w> {
     /// The one package that somebody asked for. `None` for a whole update.
     pub name: Option<&'w str>,
+    /// The packages that a repair asks for by name.
+    pub repairs: &'w [&'w str],
+    /// Whether everything else that is older is to be updated too.
+    pub is_update: bool,
     pub source: &'w SourceId,
     pub installed: &'w [InstalledPackage],
 }
@@ -87,15 +111,14 @@ impl Root<'_> {
         wanted: Wanted,
         progress: Progress,
     ) -> Result<Solution> {
-        self.script(
-            r#"rm -rf "$1" && mkdir -p "${1%/*}""#,
-            &[directory],
-            progress,
-        )?;
+        self.script(BEGIN, &[directory, KEPT], progress)?;
         let store = format!("--store={directory}");
         let words: Vec<_> = request.iter().copied().chain([store.as_str()]).collect();
         let done = self.dnf(&words, progress)?;
         let printed = format!("{}\n{}", done.stdout, done.stderr);
+        if done.code != 0 && printed.contains(NO_SPACE) {
+            return Err(BackendFailure::NoSpace);
+        }
         if done.code != 0 {
             let blockers = refusal(&printed);
             if blockers.is_empty() {
@@ -122,6 +145,7 @@ impl Root<'_> {
                 ..Solution::default()
             });
         }
+        self.script(KEEP, &[directory, KEPT], progress)?;
         let text = self.script(STORED, &[directory, FILE], progress)?;
         Ok(Solution {
             skipped,
@@ -228,11 +252,14 @@ fn solution(text: &str, wanted: Wanted) -> Result<Solution> {
         if nevra(&file.name, &file.version, &file.arch) != step.nevra {
             return Err(malformed());
         }
-        let before = known.values().find(|before| before.name == file.name);
+        let old: Vec<_> = known.values().filter(|one| one.name == file.name).collect();
+        let same = old.iter().find(|one| one.version_raw == file.version);
+        let before = same.or(old.first()).copied();
         let effect = match (step.action.as_str(), before) {
             ("Install", None) => Effect::Install,
             ("Upgrade", Some(_)) => Effect::Upgrade,
             ("Downgrade", Some(_)) => Effect::Downgrade,
+            ("Reinstall", Some(before)) if before.version_raw == file.version => Effect::Reinstall,
             _ => return Err(unknown("unexpected-effect")),
         };
         if let Some(before) = before {
@@ -242,10 +269,15 @@ fn solution(text: &str, wanted: Wanted) -> Result<Solution> {
                 return Err(unknown("inconsistent-transaction"));
             }
         }
+        if old.len() > 1 {
+            // An interrupted update left an older version beside this one.
+            replacing.insert(file.name.clone(), file.name.clone());
+        }
         let cause = match wanted.name {
-            None => ActionCause::Update,
             Some(name) if name == file.name => ActionCause::Requested,
-            Some(_) => ActionCause::Dependency,
+            _ if wanted.repairs.contains(&file.name.as_str()) => ActionCause::Repair,
+            None if wanted.is_update => ActionCause::Update,
+            _ => ActionCause::Dependency,
         };
         solution.bytes += file.size;
         for name in &file.replaces {
@@ -358,9 +390,16 @@ mod tests {
             .iter()
             .map(|file| format!("\u{1e}{digest}\t10\t{file}\n"))
             .collect();
-        let installed = [package("old", "1-1"), package("vim", "2:9.1-1")];
+        let installed = [
+            package("old", "1-1"),
+            package("twice", "1-1"),
+            package("twice", "2-1"),
+            package("vim", "2:9.1-1"),
+        ];
         let wanted = Wanted {
             name,
+            repairs: &["twice"],
+            is_update: name.is_none(),
             source: &source,
             installed: &installed,
         };
@@ -451,6 +490,33 @@ mod tests {
         assert_eq!(solve(&reason, &[], Some("vim")), Ok(Solution::default()));
         let group = r#"{"groups":[{"id":"core"}],"rpms":[],"version":"1.0"}"#;
         assert_eq!(solve(group, &[], None), Err(unknown("unexpected-effect")));
+    }
+
+    #[test]
+    fn the_older_of_two_versions_goes_when_the_new_one_is_installed_again() {
+        let json = rpms(&[
+            step("twice-2-1.x86_64", "Reinstall", Some("twice.rpm")),
+            step("twice-1-1.x86_64", "Replaced", None),
+            step("twice-2-1.x86_64", "Replaced", None),
+        ]);
+        let found = solve(&json, &["packages/twice.rpm\ttwice\t2-1\tx86_64"], None).unwrap();
+        let name = "twice".to_owned();
+        let seen: Vec<_> = found
+            .actions
+            .iter()
+            .map(|one| (one.effect, one.before_version_raw.as_deref(), &one.cause))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Effect::Reinstall, Some("2-1"), &ActionCause::Repair),
+                (
+                    Effect::Remove,
+                    Some("1-1"),
+                    &ActionCause::ReplacedBy { name }
+                ),
+            ]
+        );
     }
 
     #[test]

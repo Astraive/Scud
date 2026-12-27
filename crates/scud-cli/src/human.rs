@@ -173,8 +173,14 @@ fn lines(envelope: &Envelope, width: Option<usize>) -> Vec<String> {
             requester,
             removal,
             recovery,
+            repairs,
         }) => {
             let mut lines = plan_lines(plan);
+            lines.extend(
+                repairs
+                    .iter()
+                    .map(|id| format!("  finishes operation {id}")),
+            );
             lines.extend(
                 removal
                     .iter()
@@ -552,14 +558,26 @@ fn environment_option(plan: &Plan) -> String {
 }
 
 /// The whole plan and the question whether to apply it.
-pub fn question(plan: &Plan, removal: Option<&Removal>, recovery: &Recovery) -> String {
+pub fn question(
+    plan: &Plan,
+    repairs: &[String],
+    removal: Option<&Removal>,
+    recovery: &Recovery,
+) -> String {
     let lines: String = plan_lines(plan)
         .into_iter()
+        .chain(repair_lines(repairs))
         .chain(removal.into_iter().flat_map(intents::removal_lines))
         .chain(recovery_lines(recovery, None))
         .map(|line| plain(&line) + "\n")
         .collect();
     lines + "Apply this plan? [y/N] "
+}
+
+fn repair_lines(repairs: &[String]) -> impl Iterator<Item = String> {
+    repairs
+        .iter()
+        .map(|id| format!("  finishes operation {id}"))
 }
 
 /// Whether a later command has to say again that it wants no checkpoint.
@@ -640,7 +658,10 @@ fn plan_lines(plan: &Plan) -> Vec<String> {
             names.join(", ")
         ));
     } else if actions.is_empty() {
-        lines.push("  no complete set of changes".to_owned());
+        lines.push(match plan.is_applicable() {
+            true => "  no package changes".to_owned(),
+            false => "  no complete set of changes".to_owned(),
+        });
     }
     lines.extend(trust.iter().map(|source| {
         format!(
@@ -738,11 +759,9 @@ fn change(plan: &Plan) -> String {
 }
 
 fn action_line(action: &Action) -> String {
-    let versions: Vec<_> = [&action.before_version_raw, &action.after_version_raw]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
+    let versions = [&action.before_version_raw, &action.after_version_raw];
+    let mut versions: Vec<_> = versions.into_iter().flatten().map(String::as_str).collect();
+    versions.dedup();
     let origin = action.artifact.as_ref().map_or_else(String::new, |found| {
         format!("{}:{}/", found.source_id, found.repository)
     });
@@ -750,6 +769,7 @@ fn action_line(action: &Action) -> String {
         ActionCause::Requested => "requested".to_owned(),
         ActionCause::Dependency => "dependency".to_owned(),
         ActionCause::Update => "update".to_owned(),
+        ActionCause::Repair => "repair".to_owned(),
         ActionCause::ReplacedBy { name } => format!("replaced by {name}"),
     };
     format!(
@@ -797,6 +817,8 @@ fn receipt_lines(receipt: &Receipt) -> Vec<String> {
         let files = completion.new_configuration.iter();
         lines.extend(files.map(|file| format!("  compare and merge: {file}")));
     }
+    let repairs = receipt.repairs.iter();
+    lines.extend(repairs.map(|id| format!("  a repair of operation {id}")));
     let operation = receipt.operation_id.as_deref();
     lines.extend(
         receipt
