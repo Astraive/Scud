@@ -51,6 +51,11 @@ impl Shell {
         shell
     }
 
+    fn host_has(&self, field: &str, value: Value) {
+        let mut host = self.host.lock().unwrap();
+        host.as_mut().unwrap()["environments"][0][field] = value;
+    }
+
     /// The host as it is once its update has been made.
     fn host_is_updated(&self) {
         let mut host = self.host.lock().unwrap();
