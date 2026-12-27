@@ -3,11 +3,12 @@
 Podman and each distribution's own package manager are asked directly, and not only Scud.
 """
 import json
+import re
 import shlex
 import time
 
 from distributions import APT, DEBIAN, FEDORA, KALI, UBUNTU
-from lifecycle import LABEL, expect, heading
+from lifecycle import LABEL, Failed, expect, heading
 from packages import Packages
 
 IMAGES = f"podman images --filter label={LABEL} --quiet --no-trunc"
@@ -335,19 +336,39 @@ def check_recovery(lab, others=(DEBIAN, KALI, FEDORA)):
     print(f"{time.monotonic() - started:.0f} seconds")
 
 
-def check_runc(lab):
-    """On a machine that has only runc, as with Docker's packages. Podman takes crun where it finds both."""
-    lab.operator("sudo mv /usr/bin/crun /usr/bin/crun.away")
+def check_runc(lab, *, approved_disposable=False):
+    """Exercise the default runtime only on an explicitly approved runc-only disposable host.
+
+    This is a log observation for this case, not a receipt for the whole recovery suite.
+    Never change a host runtime, its binaries or Podman's neutral configuration to get a pass.
+    """
+    def outcome(verdict, reason):
+        result = {"criterion": "default-runc-recovery", "verdict": verdict, "reason": reason}
+        print(json.dumps(result), flush=True)
+        return result
+
+    if not approved_disposable:
+        return outcome("Not run", "requires an explicitly approved, already provisioned runc-only disposable host")
     try:
-        runtime = lab.scud("doctor")["payload"]["runtime"]
-        heading(f"The same with {runtime['ociRuntime']}")
-        expect(runtime["ociRuntime"].startswith("runc ") and not runtime["problems"], "Scud calls this machine ready")
-        subject = Subject(lab, UBUNTU)
-        there_and_back(subject)
-        lost(subject)
-        retire(subject)
-    finally:
-        lab.operator("sudo mv /usr/bin/crun.away /usr/bin/crun")
+        doctor = lab.scud("doctor")
+        runtime = doctor["payload"]["runtime"]
+        backend = runtime["backend"]
+        version = runtime["version"]
+        selected = runtime["ociRuntime"]
+        problems = runtime["problems"]
+        cycle = runtime["cycle"]
+    except (Failed, KeyError, TypeError, ValueError):
+        return outcome("Not run", "doctor did not provide a readable runtime observation")
+    if (doctor.get("status") != "success" or backend != "podman" or problems != [] or cycle is not None or
+            not isinstance(version, str) or re.fullmatch(r"(?:4\.9|6\.2)\.[0-9]+", version) is None or
+            not isinstance(selected, str) or re.fullmatch(r"runc [^\s]+", selected) is None):
+        return outcome("Not run", "doctor did not observe a naturally selected qualified runc on a ready host")
+    heading(f"The same with {selected}")
+    subject = Subject(lab, UBUNTU)
+    there_and_back(subject)
+    lost(subject)
+    retire(subject)
+    return outcome("Pass", "the default runc recovery sequence completed")
 
 
 def before_power_cut(lab):
