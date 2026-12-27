@@ -83,8 +83,28 @@ fn an_operation_that_needs_repair_is_the_answer_to_its_request() {
     // A new root is not the one that the request was about.
     assert_eq!(shell.json("rebuild work")["status"], "success");
     assert_eq!(code(&shell.ask(&line)), "request-already-used");
+    let id = shell.environment("work");
     shell.json("remove work --yes");
-    assert_eq!(code(&shell.ask(&line)), "target-not-configured");
+    for line in [
+        line.clone(),
+        format!("{LINE} --env {id} --request r"),
+        format!("{LINE} --env work --request r"),
+        "remove jq --env work --request r".to_owned(),
+    ] {
+        let gone = shell.ask(&line);
+        assert_eq!(code(&gone), "request-already-used", "{line}: {gone:#}");
+        let message = gone["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains("was removed"), "{message}");
+        assert!(message.ends_with("use a new request ID"), "{message}");
+    }
+    // Only the name of its own environment, and a new one with that name is another one.
+    let unknown = shell.ask(&format!("{LINE} --env never --request r"));
+    assert_eq!(code(&unknown), "target-not-configured");
+    let without = shell.ask(&format!("{LINE} --env work --request new"));
+    assert_eq!(code(&without), "target-not-configured");
+    shell.create("work");
+    let new = shell.ask(&format!("{LINE} --env work --dry-run --request r"));
+    assert_eq!(new["status"], "success", "{new:#}");
     assert_eq!((shell.applied(), shell.operations().len()), (2, 2));
 }
 

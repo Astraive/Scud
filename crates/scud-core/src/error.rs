@@ -173,8 +173,8 @@ pub enum Cause {
     #[error("another Scud operation is running")]
     OperationRunning,
     #[error(
-        "request `{request}` was operation {operation}, for something else or for an older \
-         generation of the environment; use a new request"
+        "request `{request}` was operation {operation}, for something else, for an older \
+         generation of the environment or for an environment that was removed; use a new request ID"
     )]
     RequestReused {
         request: RequestId,
