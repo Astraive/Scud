@@ -342,24 +342,36 @@ def check_runc(lab, *, approved_disposable=False):
     This is a log observation for this case, not a receipt for the whole recovery suite.
     Never change a host runtime, its binaries or Podman's neutral configuration to get a pass.
     """
+    doctor_status = None
+
     def outcome(verdict, reason):
-        result = {"criterion": "default-runc-recovery", "verdict": verdict, "reason": reason}
+        result = {"criterion": "default-runc-recovery", "verdict": verdict, "reason": reason,
+                  "doctorExitStatus": doctor_status}
         print(json.dumps(result), flush=True)
         return result
 
     if not approved_disposable:
         return outcome("Not run", "requires an explicitly approved, already provisioned runc-only disposable host")
     try:
-        doctor = lab.scud("doctor")
+        # Lab.scud intentionally reads structured rejections even when a command
+        # exits nonzero. That is not sufficient proof for starting this case.
+        completed = lab.user("scud env doctor --json")
+        if type(completed.returncode) is int:
+            doctor_status = completed.returncode
+        if doctor_status != 0:
+            return outcome("Not run", "doctor did not exit successfully")
+        doctor = json.loads(completed.stdout)
+        diagnostics = doctor["diagnostics"]
         runtime = doctor["payload"]["runtime"]
         backend = runtime["backend"]
         version = runtime["version"]
         selected = runtime["ociRuntime"]
         problems = runtime["problems"]
         cycle = runtime["cycle"]
-    except (Failed, KeyError, TypeError, ValueError):
+    except (Failed, OSError, AttributeError, KeyError, TypeError, ValueError):
         return outcome("Not run", "doctor did not provide a readable runtime observation")
-    if (doctor.get("status") != "success" or backend != "podman" or problems != [] or cycle is not None or
+    if (doctor.get("status") != "success" or diagnostics != [] or backend != "podman" or
+            problems != [] or cycle is not None or
             not isinstance(version, str) or re.fullmatch(r"(?:4\.9|6\.2)\.[0-9]+", version) is None or
             not isinstance(selected, str) or re.fullmatch(r"runc [^\s]+", selected) is None):
         return outcome("Not run", "doctor did not observe a naturally selected qualified runc on a ready host")

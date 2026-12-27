@@ -2,12 +2,15 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import recovery
 import run_host
+from lifecycle import Lab
 
 
 class RuncSafetyTest(unittest.TestCase):
@@ -15,30 +18,38 @@ class RuncSafetyTest(unittest.TestCase):
         lab = Mock()
         lab.operator.side_effect = AssertionError("host operator must not be called")
         lab.scud.side_effect = AssertionError("no probe without disposable approval")
+        lab.user.side_effect = AssertionError("no probe without disposable approval")
         log = io.StringIO()
         with contextlib.redirect_stdout(log), patch.object(recovery, "Subject") as subject:
             result = recovery.check_runc(lab)
         lab.operator.assert_not_called()
         lab.scud.assert_not_called()
+        lab.user.assert_not_called()
         subject.assert_not_called()
         self.assertEqual(result["verdict"], "Not run")
         self.assertIn("approved", result["reason"])
+        self.assertIsNone(result["doctorExitStatus"])
         self.assertEqual(json.loads(log.getvalue()), result)
 
     @staticmethod
     def report(*, selected="runc 1.2.3", version="4.9.3", problems=None, status="success",
-               backend="podman", cycle=None):
-        return {"status": status, "payload": {"runtime": {
+               backend="podman", cycle=None, diagnostics=None):
+        return {"status": status, "diagnostics": [] if diagnostics is None else diagnostics,
+                "payload": {"runtime": {
             "backend": backend, "ociRuntime": selected, "version": version, "cycle": cycle,
             "problems": [] if problems is None else problems}}}
 
-    def observe(self, report=None, *, unreadable=False):
-        lab = Mock()
-        lab.operator.side_effect = AssertionError("host operator must not be called")
+    def observe(self, report=None, *, unreadable=False, returncode=0, output=None, missing_status=False):
+        user = Mock()
+        operator = Mock(side_effect=AssertionError("host operator must not be called"))
         if unreadable:
-            lab.scud.side_effect = recovery.Failed("doctor failed")
+            user.side_effect = recovery.Failed("doctor failed")
         else:
-            lab.scud.return_value = report
+            stdout = json.dumps(report) if output is None else output
+            user.return_value = (SimpleNamespace(stdout=stdout) if missing_status else
+                                 subprocess.CompletedProcess(["scud", "env", "doctor", "--json"],
+                                                             returncode, stdout, ""))
+        lab = Lab(user, operator)
         steps = Mock()
         log = io.StringIO()
         with (contextlib.redirect_stdout(log),
@@ -47,8 +58,8 @@ class RuncSafetyTest(unittest.TestCase):
               patch.object(recovery, "lost", steps.lost),
               patch.object(recovery, "retire", steps.retire)):
             result = recovery.check_runc(lab, approved_disposable=True)
-        lab.operator.assert_not_called()
-        lab.scud.assert_called_once_with("doctor")
+        operator.assert_not_called()
+        user.assert_called_once_with("scud env doctor --json")
         self.assertEqual(json.loads(log.getvalue().splitlines()[-1]), result)
         return result, steps, lab
 
@@ -61,6 +72,7 @@ class RuncSafetyTest(unittest.TestCase):
                        self.report(version=None),
                        self.report(problems=[{"code": "runtime-not-rootless"}]),
                        self.report(status="rejected"),
+                       self.report(diagnostics=[{"code": "runtime-not-rootless"}]),
                        self.report(backend="other"),
                        self.report(cycle={"states": ["created"]}),
                        {"status": "success", "payload": {"runtime": {}}},
@@ -79,6 +91,7 @@ class RuncSafetyTest(unittest.TestCase):
             with self.subTest(version=version):
                 result, steps, lab = self.observe(self.report(version=version))
                 self.assertEqual(result["verdict"], "Pass")
+                self.assertEqual(result["doctorExitStatus"], 0)
                 self.assertEqual(steps.mock_calls, [
                     call.subject(lab, recovery.UBUNTU),
                     call.there_and_back(steps.subject.return_value),
@@ -95,6 +108,50 @@ class RuncSafetyTest(unittest.TestCase):
             run_host.main()
         general.assert_called_once_with(lab)
         runc.assert_called_once_with(lab)
+
+    def test_actual_lab_nonzero_doctor_status_cannot_authorize_recovery(self):
+        for status in (7, -9, None, False, "0", 0.0):
+            with self.subTest(status=status):
+                result, steps, _ = self.observe(self.report(), returncode=status)
+                self.assertEqual(result["verdict"], "Not run")
+                self.assertIn("exit", result["reason"])
+                self.assertEqual(result["doctorExitStatus"], status if type(status) is int else None)
+                self.assertEqual(steps.mock_calls, [])
+        result, steps, _ = self.observe(self.report(), missing_status=True)
+        self.assertEqual(result["verdict"], "Not run")
+        self.assertIsNone(result["doctorExitStatus"])
+        self.assertEqual(steps.mock_calls, [])
+
+    def test_success_status_cannot_authorize_malformed_output(self):
+        for output in ("", "not json", "{", "null", "[]"):
+            with self.subTest(output=output):
+                result, steps, _ = self.observe(output=output)
+                self.assertEqual(result["verdict"], "Not run")
+                self.assertEqual(result["doctorExitStatus"], 0)
+                self.assertEqual(steps.mock_calls, [])
+
+    def test_explicit_mode_nonzero_actual_lab_returns_not_run_exit_two(self):
+        user = Mock(return_value=subprocess.CompletedProcess(
+            ["scud", "env", "doctor", "--json"], 7, json.dumps(self.report()), ""))
+        operator = Mock(side_effect=AssertionError("host operator must not be called"))
+        lab = Lab(user, operator)
+        log = io.StringIO()
+        with (patch.object(sys, "argv", ["run_host.py", "runc-only-disposable-approved"]),
+              patch.object(run_host, "Lab", return_value=lab),
+              patch.object(recovery, "Subject") as subject,
+              patch.object(recovery, "there_and_back") as there_and_back,
+              patch.object(recovery, "lost") as lost,
+              patch.object(recovery, "retire") as retire,
+              contextlib.redirect_stdout(log),
+              self.assertRaises(SystemExit) as ended):
+            run_host.main()
+        self.assertEqual(ended.exception.code, 2)
+        result = json.loads(log.getvalue())
+        self.assertEqual(result["verdict"], "Not run")
+        self.assertEqual(result["doctorExitStatus"], 7)
+        user.assert_called_once_with("scud env doctor --json")
+        for untouched in (operator, subject, there_and_back, lost, retire):
+            untouched.assert_not_called()
 
     def test_explicit_mode_cannot_return_success_for_not_run(self):
         for verdict, status in (("Not run", 2), ("Pass", 0)):
