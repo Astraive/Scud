@@ -571,11 +571,8 @@ fn carry_out(
     } else {
         seen = router.observe(&entry.receipt.plan, progress).ok();
         let ending = match applied.as_ref().map_or(Ending::Missing, reported) {
-            Ending::Missing => match logged(router, &entry.receipt.plan, &id) {
-                // It came to an end by itself after its first hooks and changed nothing.
-                Ending::Prepared if applied.is_ok() => Ending::Missing,
-                ending => ending,
-            },
+            // It can also have given up by itself, after a hook that did half of its work.
+            Ending::Missing => logged(router, &entry.receipt.plan, &id),
             ending => ending,
         };
         if let Some(packages) = &seen {

@@ -65,6 +65,11 @@ pub(crate) struct Replaced {
     declared: bool,
 }
 
+/// What the path of Scud's temporary directory for this operation has, and so pacman's log too.
+pub(crate) fn mark(operation_id: &str) -> String {
+    format!("{TEMPORARY_PREFIX}{operation_id}-")
+}
+
 pub(crate) fn failed(error: io::Error) -> BackendFailure {
     read_failure(error.kind())
 }
@@ -512,7 +517,7 @@ impl PacmanBackend {
         let database = self.database(progress)?;
 
         // pacman logs its own command line, and with this path the ID of the operation.
-        let directory = private_directory(&format!("{TEMPORARY_PREFIX}{operation_id}-"))?;
+        let directory = private_directory(&mark(operation_id))?;
         let config = directory.path().join("pacman.conf");
         if plan.change == ChangeRequest::Update {
             self.configure_fetched_lists(&config, progress)?;
@@ -576,6 +581,8 @@ impl PacmanBackend {
         }
         // From here on no failure may say that nothing has changed. Only a look can.
         if completion.succeeded && plan.change == ChangeRequest::Repair {
+            let reasons = self.restore_reasons(actions, progress)?;
+            completion.failed_steps.extend(reasons);
             completion.failed_steps.extend(self.missing_files(actions)?);
         }
         if transcript.has_ended() {
@@ -585,13 +592,18 @@ impl PacmanBackend {
         }
     }
 
+    /// pacman's own log.
+    pub(crate) fn log(&self) -> Result<String, BackendFailure> {
+        let file = self.programs.configuration(&["LogFile"], &mut |_| {})?;
+        let log = fs::read(file.trim_end_matches('\n')).map_err(failed)?;
+        Ok(String::from_utf8_lossy(&log).into_owned())
+    }
+
     /// Looks for the end of the transaction that a command line with this operation started.
     /// pacman runs its last hooks after it has logged that, and logs only their start.
     pub(crate) fn logged_ending(&self, operation_id: &str) -> Result<Ending, BackendFailure> {
-        let log = self.programs.configuration(&["LogFile"], &mut |_| {})?;
-        let log = fs::read(log.trim_end_matches('\n')).map_err(failed)?;
-        let log = String::from_utf8_lossy(&log);
-        let mark = format!("{TEMPORARY_PREFIX}{operation_id}-");
+        let log = self.log()?;
+        let mark = mark(operation_id);
         let starts = |line: &&str| line.contains(" [PACMAN] Running '");
         // Without that command line, Scud ended before it could start pacman.
         let lines = log

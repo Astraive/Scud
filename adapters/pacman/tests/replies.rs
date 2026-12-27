@@ -9,10 +9,10 @@ use std::{
 
 use scud_adapter_pacman::PacmanBackend;
 use scud_core::{
-    ActionCause, Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause,
-    ChangeRequest, Completion, Component, Effect, EffectiveSettings, Ending, Error, Evidence,
-    InstallReason, InstalledPackage, LayerSettings, Operation, Outcome, OutcomeState, Plan,
-    Receipt, Retry, Router, SignatureVerdict, Timestamp,
+    Action, ActionCause, Approval, ApprovalMethod, AuthorizedPlan, Backend, BlockerCode, Cause,
+    ChangeRequest, Completion, Component, Difference, Effect, EffectiveSettings, Ending, Error,
+    Evidence, InstallReason, InstalledPackage, LayerSettings, Operation, Outcome, OutcomeState,
+    Plan, Receipt, Retry, Router, SignatureVerdict, Timestamp,
 };
 use tempfile::TempDir;
 
@@ -748,14 +748,12 @@ fn a_repair_installs_what_was_changed_again_and_updates_the_rest() {
             ("zlib", Effect::Install, &ActionCause::Dependency),
         ]
     );
-    // `old` is installed and was a part of it, and no repository has it.
+    // `old` is still installed and in no repository any more. Its successor takes it away.
     assert_eq!(
         plan.proposal.remarks,
-        [
-            "not installed again, because no repository has them: old",
-            "warning: held: ignoring package upgrade"
-        ]
+        ["warning: held: ignoring package upgrade"]
     );
+    assert_eq!(plan.proposal.blockers, []);
     let queries = replies.read("queries");
     let asked = queries
         .lines()
@@ -771,6 +769,127 @@ fn a_repair_installs_what_was_changed_again_and_updates_the_rest() {
     assert_eq!(
         done.failed_steps,
         ["this file is missing: glibc /usr/lib/libc.so.6"]
+    );
+}
+
+#[test]
+fn a_repair_asks_for_what_is_gone_and_never_counts_a_removal_as_finished() {
+    let replies = update();
+    let plan = replies.plan(ChangeRequest::Update).unwrap();
+    let package = |name: &str, reason| InstalledPackage {
+        name: name.to_owned(),
+        arch: "x86_64".to_owned(),
+        version_raw: "1-1".to_owned(),
+        reason,
+        incomplete: None,
+    };
+    let repair = |receipt: &Receipt| {
+        let plan = replies.ask(|router| router.prepare_repair(vec![receipt.clone()], &mut |_| {}));
+        plan.unwrap().proposal
+    };
+    // pacman had deleted the record of `lost` and could not write the new one.
+    let mut update = half_an_update(&plan);
+    let gone = Difference {
+        before: Some(package("lost", InstallReason::Dependency)),
+        after: None,
+    };
+    update.outcome.as_mut().unwrap().changes = vec![gone];
+    replies.set("-Slq.out", "glibc\nzlib\nnew\n");
+    let blocked = repair(&update).blockers;
+    assert_eq!(blocked.len(), 1);
+    assert_eq!(blocked[0].code, BlockerCode::Incomplete);
+    let expected = "lost is missing, and no repository has it.";
+    assert!(blocked[0].message.starts_with(expected), "{blocked:?}");
+
+    replies.set("-Slq.out", "glibc\nlost\nzlib\nnew\n");
+    replies.set("-Su.out", "Packages (2) glibc-2.42-1  lost-2-1\n\n");
+    replies.set("-Su.ask", PROCEED);
+    let digest = "a".repeat(64);
+    let file = |name: &str, version: &str| {
+        format!("core\t{name}\t{version}\tx86_64\t{name}.pkg\t{digest}\t0\n")
+    };
+    let files = file("glibc", "2.42-1") + &file("lost", "2-1");
+    replies.set("-Sup.out", &files);
+    let open = vec![update.clone()];
+    let repaired = replies
+        .ask(|router| router.prepare_repair(open, &mut |_| {}))
+        .unwrap();
+    assert!(repaired.is_applicable());
+    let lost = &repaired.proposal.actions[1];
+    assert_eq!(
+        (lost.name.as_str(), lost.effect, &lost.cause, lost.reason),
+        (
+            "lost",
+            Effect::Install,
+            &ActionCause::Repair,
+            InstallReason::Dependency
+        )
+    );
+    replies.copy("-Su.out", "-Su.then");
+    let done = replies.complete(repaired).unwrap();
+    assert_eq!(done.failed_steps, [""; 0]);
+    let queries = replies.read("queries");
+    // Whatever pacman is asked for by name becomes explicit.
+    assert!(queries.contains(" -Su -- glibc lost\n"), "{queries}");
+    assert!(queries.contains(" -D --asdeps -- lost\n"), "{queries}");
+
+    // Somebody has done the same with pacman since, and once it did not come to its end.
+    let log = |last: &str| {
+        let [first, second] = [
+            "/tmp/scud-A-1-x/pacman.conf -Syyu",
+            "/etc/pacman.conf -S lost",
+        ]
+        .map(|words| format!("[time] [PACMAN] Running 'pacman --config {words}'\n"));
+        format!(
+            "{first}[time] [ALPM] transaction started\n[time] [ALPM] upgraded glibc (1 -> 2)\n\
+             {second}[time] [ALPM] transaction started\n\
+             [time] [ALPM] reinstalled glibc (2-1)\n[time] [ALPM] installed lost (2-1)\n{last}"
+        )
+    };
+    replies.set("pacman.log", &log(""));
+    assert!(!repair(&update).nothing_to_do);
+    replies.set("pacman.log", &log("[time] [ALPM] transaction completed\n"));
+    assert!(repair(&update).nothing_to_do);
+
+    // A removal that stopped in its last hook left no package to install again.
+    let mut removal = half_an_update(&plan);
+    removal.plan.change = ChangeRequest::Remove;
+    removal.plan.proposal.actions = vec![Action {
+        effect: Effect::Remove,
+        cause: ActionCause::Requested,
+        name: "jq".to_owned(),
+        arch: "x86_64".to_owned(),
+        before_version_raw: Some("1-1".to_owned()),
+        after_version_raw: None,
+        reason: InstallReason::Explicit,
+        artifact: None,
+    }];
+    let proposal = repair(&removal);
+    assert!(!proposal.nothing_to_do && proposal.actions.is_empty());
+    let message = &proposal.blockers[0].message;
+    assert!(
+        message.starts_with("jq was removed, and nothing"),
+        "{message}"
+    );
+    let again = "[time] [ALPM] installed jq (1-1)\n[time] [ALPM] transaction completed\n\
+                 [time] [PACMAN] Running 'pacman -R jq'\n[time] [ALPM] transaction started\n\
+                 [time] [ALPM] removed jq (1-1)\n[time] [ALPM] transaction completed\n";
+    replies.set("pacman.log", &log(again));
+    assert!(repair(&removal).nothing_to_do);
+
+    // An installation whose turn had not come is made after all, for whoever asked.
+    replies.set("pacman.log", "");
+    let mut installation = removal;
+    installation.plan.change = ChangeRequest::Install;
+    installation.plan.proposal.actions[0].effect = Effect::Install;
+    installation.plan.proposal.actions[0].after_version_raw = Some("1-1".to_owned());
+    replies.set("-Slq.out", "jq\n");
+    replies.set("-Su.out", "Packages (1) jq-1-1\n\n");
+    replies.set("-Sup.out", &file("jq", "1-1"));
+    let actions = repair(&installation).actions;
+    assert_eq!(
+        (actions[0].effect, actions[0].reason),
+        (Effect::Install, InstallReason::Explicit)
     );
 }
 
