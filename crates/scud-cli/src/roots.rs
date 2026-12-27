@@ -34,13 +34,16 @@ fn registry(context: &Context) -> Option<EnvironmentRegistry> {
     ))
 }
 
+/// Every environment that Scud has a record of, also one that is gone.
+pub fn recorded(context: &Context) -> Result<Vec<EnvironmentView>, EnvironmentError> {
+    let read = |registry: EnvironmentRegistry| Ok(registry.read()?.views());
+    registry(context).map_or(Ok(Vec::new()), read)
+}
+
 /// The environments that the user has. One that failed never was one, and one that was removed is
 /// none any more.
 pub fn environments(context: &Context) -> Result<Vec<EnvironmentView>, EnvironmentError> {
-    let Some(registry) = registry(context) else {
-        return Ok(Vec::new());
-    };
-    let mut views = registry.read()?.views();
+    let mut views = recorded(context)?;
     let gone = [EnvironmentState::Failed, EnvironmentState::Removed];
     views.retain(|view| !gone.contains(&view.state));
     Ok(views)
@@ -101,13 +104,14 @@ pub fn update(
     let options = options.of_several();
     let mut roots = Vec::new();
     for (index, root) in all.iter().enumerate() {
-        // From the first turn on, an interruption ends no change that has begun.
         let refusal = |cause, target: Option<&TargetIdentity>| {
             Envelope::failure(&Error {
                 target: target.cloned().map(Box::new),
                 ..Error::new(cause, Some(operation))
             })
         };
+        // From the first turn on, an interruption ends no change that has begun. `change` looks at
+        // it again until the change begins.
         let is_interrupted = (context.interrupted)();
         roots.push(match root {
             Root::Unseen(cause) => refusal(cause.clone(), None),

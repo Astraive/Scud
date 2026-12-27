@@ -61,7 +61,7 @@ pub struct World {
     /// The packages of each root beside dpkg.
     installed: Packages,
     pub version: RwLock<String>,
-    pub applied: AtomicUsize,
+    pub applied: Arc<AtomicUsize>,
     /// The next change ends with an error and changes nothing.
     pub fails: AtomicBool,
     /// The next change begins and ends like this, and leaves its environment unfinished.
@@ -101,7 +101,7 @@ impl World {
             records,
             uid,
             version: "1.0-1".to_owned().into(),
-            applied: AtomicUsize::new(0),
+            applied: Arc::default(),
             fails: AtomicBool::new(false),
             accident: RwLock::default(),
             refuses: RwLock::default(),

@@ -83,6 +83,8 @@ fn the_reference_publishes_the_exit_code_table() {
     }
 }
 
+const INTERRUPTED: &str = "Interrupted. A change that has begun";
+
 #[test]
 fn an_interruption_at_a_question_ends_the_whole_command_in_order() {
     let directory = tempfile::tempdir().unwrap();
@@ -120,7 +122,53 @@ fn an_interruption_at_a_question_ends_the_whole_command_in_order() {
     output.read_to_string(&mut shown).unwrap();
     let code = terminal.wait().unwrap().code();
     assert_eq!(code, Some(Status::Rejected.exit_code().into()), "{shown}");
-    assert!(shown.contains("error[not-approved]"), "{shown}");
-    assert!(shown.contains("error[not-started]"), "{shown}");
+    assert_eq!(shown.matches("error[not-started]").count(), 2, "{shown}");
+    assert!(shown.contains(INTERRUPTED), "{shown}");
     assert!(!path("operations").exists());
+}
+
+#[test]
+fn an_interruption_ends_the_wait_for_another_scud() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    let fixture = fs::read(support::path("tests/fixtures/change.json")).unwrap();
+    let mut fixture: Value = serde_json::from_slice(&fixture).unwrap();
+    fixture["environments"][0]["proposal"]["requiresRoot"] = false.into();
+    fs::write(path("fixture.json"), fixture.to_string()).unwrap();
+    let scud = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scud-synthetic"));
+        command
+            .args(["update", "--all", "--json"])
+            .args(arguments)
+            .env("SCUD_SYNTHETIC_FIXTURE", path("fixture.json"))
+            .env("SCUD_SYNTHETIC_SYSTEM_SETTINGS", path("none.toml"))
+            .env("SCUD_SYNTHETIC_OPERATIONS", path("operations"))
+            .env("HOME", directory.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    };
+    let preview = scud(&[]).output().unwrap();
+    let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let plan = &preview["payload"]["roots"][0]["payload"]["plan"]["id"];
+
+    fs::create_dir(path("operations")).unwrap();
+    let lock = fs::File::create(path("operations/lock")).unwrap();
+    lock.lock().unwrap();
+    let options = ["--wait", "600", "--plan", plan.as_str().unwrap()];
+    let waiting = scud(&options).spawn().unwrap();
+    // It has said nothing by then, because it waits.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let sent = Command::new("kill")
+        .args(["-INT", &waiting.id().to_string()])
+        .status();
+    assert!(sent.unwrap().success());
+    let output = waiting.wait_with_output().unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let root = &result["payload"]["roots"][0];
+    assert_eq!(root["diagnostics"][0]["code"], "not-started", "{result:#}");
+    assert_eq!(root["payload"]["plan"]["id"], *plan);
+    assert!(String::from_utf8_lossy(&output.stderr).contains(INTERRUPTED));
+    // Only the lock is there, and no operation.
+    assert_eq!(fs::read_dir(path("operations")).unwrap().count(), 1);
 }
