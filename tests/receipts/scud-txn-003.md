@@ -33,6 +33,17 @@ Decision: [checkpoints](../../docs/decisions/scud-txn-003.md) · Issues [#230](h
 | Older record | Fixture: a file that Scud wrote before this change was read, not changed by looking, written as format 2 with the next change, and kept byte for byte beside it. |
 | Host | The packages, repositories and keys of the host were the same after each round trip. |
 
+## Later runs, 2026-12-27
+
+The review of the pull request found that Podman 4.9 with `runc` refused every later root, because Scud mounted `/home` with `nocopy`. It also found that one checkpoint that cannot be removed kept all older ones.
+
+| Statement | Where | Observed |
+| --- | --- | --- |
+| A machine that has only `runc` | [Runner](https://github.com/Astraive/Scud/actions/runs/52088045827/job/161060016713) at `b34f264a`, Podman 4.9.3, runc 1.5.3. The test takes `crun` away for this part. | `scud env doctor` had no problem. Update, rollback, the checkpoint of the user and the emptied `/home` were as above with `crun`. |
+| A second and a third root with each OCI runtime | [Podman 4.9.3](https://github.com/Astraive/Scud/actions/runs/52089507368/job/161064709800) with crun 1.14.1 and runc 1.5.3, and [Podman 6.2.1](https://github.com/Astraive/Scud/actions/runs/52089507368/job/161064709793) in the KVM guest with crun 1.31 and runc 1.6.0, at `1c6490de`, which contains this change | A rebuild and a root from a checkpoint started, and an emptied `/home` stayed empty (`every_qualified_oci_runtime_starts_a_later_root`). |
+| A checkpoint of a restored root | The first run above | Made after the way back in Ubuntu, Debian, Kali and Fedora, and removed again. |
+| A checkpoint that cannot be removed | Fixture: `a_checkpoint_that_cannot_be_removed_is_reported_and_keeps_no_other` | Three updates later there were that one and the newest. Each result had the warning `cleanup-failed` with its ID. When the checkpoint of an update failed too, the result named that first. |
+
 ## Time and room
 
 | Root | Packages updated | Writable layer | Preview and update with checkpoint | Rollback |
