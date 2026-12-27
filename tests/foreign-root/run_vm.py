@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "proof"))
 from run_proof import HERE, SSH_PORT, USER_DATA, Machine, Stop, file_sha256, new_overlay  # noqa: E402
 
 PREPARE = """echo 'Server = {snapshot}/$repo/os/$arch' | sudo tee /etc/pacman.d/mirrorlist
-sudo pacman -Syu --noconfirm --needed podman runc
+sudo pacman -Syu --noconfirm --needed podman crun runc
 sudo install -m 755 /tmp/scud /tmp/podman-tests /usr/local/bin/
 """
 
