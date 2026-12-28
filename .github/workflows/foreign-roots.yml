@@ -176,13 +176,13 @@ jobs:
         run: python3 -B tests/foreign-root/run_host.py repair
 
   repair-others:
-    name: Repair of Debian and Kali on the runner
+    name: Repair of Debian and Kali and more failures on the runner
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - *checkout
       - *build
-      - name: A stopped root, a missing file and one update of both
+      - name: A stopped root, a missing file, one update of both, and a package manager that is killed
         run: python3 -B tests/foreign-root/run_host.py repair-others
 
   arch-repair:

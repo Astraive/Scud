@@ -413,17 +413,19 @@ def full_records(subject, package):
     place = lab.text("cd ~/.local/share/scud/operations; pwd")
     lab.operator(f"sudo cp -a {place} {place}.kept; sudo mount -t tmpfs -o size=2m,mode=755,uid={user} tmpfs {place}; "
                  f"sudo cp -a {place}.kept/. {place}/")
-    count = "grep -c '^Commandline' /var/log/apt/history.log"
+    has_apt = subject.tool == "apt"
+    count = ("grep -c '^Commandline' /var/log/apt/history.log" if has_apt
+             else "dnf5 --quiet history list --json | grep -o command_line | wc -l")
     started = subject.inside(count)
     plan = subject.plan(f"install {package}")
     lab.user(f"head -c 10M /dev/zero > {place}/filler")
     result = subject.scud(f"install {package} --plan {plan['id']}")
     subject.says(result)
     expect(result["codes"] == ["journal-unusable"] and "No space left on device" in subject.told(result), "nothing is recorded")
-    expect(subject.inside(count) == started and subject.native() == before, "so APT was not started, as its own log shows")
+    expect(subject.inside(count) == started and subject.native() == before, f"so {subject.tool} was not started, as its own log shows")
     lab.text(f"rm {place}/filler")
 
-    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED)
+    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED if has_apt else f"{BEGUN} | grep -qx 1")
     lab.user(f"head -c 10M /dev/zero > {place}/filler")
     result = subject.come_back()
     subject.says(result)
@@ -431,10 +433,11 @@ def full_records(subject, package):
     expect(subject.scud(f"install nano --plan {plan['id']}")["status"] != "success", "nothing else starts")
     lab.text(f"rm {place}/filler")
     operation = subject.settled()
-    now = subject.dpkg()
+    now = subject.installed()
     expect(operation["outcome"]["state"] == "succeeded"
-           and all(now[action["name"]] == [action["afterVersionRaw"], "installed"] for action in plan["actions"]),
-           "with room, `scud reconcile` finds that APT has finished it")
+           and all(now[action["name"]]["versionRaw"] == action["afterVersionRaw"] for action in plan["actions"])
+           and (not has_apt or not subject.inside(INCOMPLETE + " || true")),
+           f"with room, `scud reconcile` finds that {subject.tool} has finished it")
     lab.operator(f"sudo cp -a {place}/. {place}.kept/; sudo umount {place}; sudo cp -a {place}.kept/. {place}/; sudo rm -r {place}.kept")
 
 
@@ -570,6 +573,25 @@ def a_file_is_gone(subject):
            "dpkg only finishes what it had begun")
 
 
+def killed_alone(subject, package):
+    """The package manager of a root is gone, and Scud and the root are still there."""
+    program, moment = ("dpkg", UNPACKED) if subject.tool == "apt" else ("dnf5", f"{BEGUN} | grep -qx 1")
+    heading(f"{subject.name}: {program} alone is killed")
+    host, before = subject.lab.host(), subject.native()
+    plan = subject.plan(f"install {package}")
+    subject.behind(f"install {package} --plan {plan['id']}", moment)
+    print("     " + subject.lab.operator(f"sudo pkill --signal KILL --exact {program}; echo ended with $?").stdout.strip())
+    result = subject.come_back()
+    subject.says(result)
+    expect(result["codes"][0] == "needs-repair" and subject.state() == "needs-repair", "Scud heard it and says that it needs repair")
+    operation = result["payload"]["receipt"]
+    compare(subject, operation, before, subject.inside(INCOMPLETE + " || true").splitlines() if subject.tool == "apt" else [])
+    subject.repair([operation["operationId"]])
+    if package not in subject.installed():
+        subject.change(f"install {package}")
+    expect(subject.lab.host() == host, "the host's packages are unchanged")
+
+
 def every_one(lab, subjects):
     heading("One command updates Debian and Kali, and each has its own outcome")
     before = {subject.name: subject.native() for subject in subjects}
@@ -601,6 +623,13 @@ def check_others(lab):
     every_one(lab, subjects)
     for subject in subjects:
         another(subject)
+        subject.retire()
+    print(f"{time.monotonic() - started:.0f} seconds")
+    for distribution, package in ((UBUNTU, "gdb"), (FEDORA, "emacs-nw")):
+        subject = Broken(lab, distribution)
+        killed_alone(subject, package)
+        if distribution is FEDORA:
+            full_records(subject, "cmake")
         subject.retire()
     print(f"{time.monotonic() - started:.0f} seconds")
 
