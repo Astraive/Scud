@@ -207,7 +207,7 @@ def observe_window(machine, host, export, application, bind, record):
     inside = number_inside(machine, seen["program"] or 0)
     environ = machine.operator(f"sudo cat /proc/{int(seen['program'] or 0)}/environ 2>/dev/null | tr '\\0' '\\n' || true")
     display = [line for line in environ.splitlines() if line.startswith(("DISPLAY=", "XAUTHORITY=", "WAYLAND_DISPLAY="))]
-    listening = machine.user(f"podman exec {root} stat --format '%n %a %F' /tmp/.X11-unix/* 2>&1 || true").splitlines()
+    listening = machine.user(f"podman exec {root} find /tmp/.X11-unix -mindepth 1 -printf '%p %m %y\\n' || true").splitlines()
     picture = graphics.png(shown)
     record |= seen | {"process": process, "numberInside": inside, "variables": display, "sockets": listening,
                       "mounts": container["Mounts"], "changedPixels": changed,
@@ -221,7 +221,7 @@ def observe_window(machine, host, export, application, bind, record):
             "the window says that it is this process")
     own = machine.session["display"]
     number = display[0].removeprefix("DISPLAY=:").split(".")[0] if len(display) == 1 else ""
-    require([] if number and display[0] != f"DISPLAY={own}" and listening == [f"/tmp/.X11-unix/X{number} 600 socket"]
+    require([] if number and display[0] != f"DISPLAY={own}" and listening == [f"/tmp/.X11-unix/X{number} 600 s"]
             else [str(display), str(listening)], "it has one socket of Scud, and neither the session's nor its permission")
     require([] if [mount["Destination"] for mount in container["Mounts"]] == ["/home"] else [str(container["Mounts"])],
             "nothing of the session is mounted in the root")
