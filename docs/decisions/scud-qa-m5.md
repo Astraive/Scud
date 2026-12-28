@@ -103,7 +103,7 @@ The [receipt](../../tests/receipts/scud-txn-002.md#the-limits-that-are-gone) has
 - In Ubuntu, Debian and Kali, a rule of dpkg with a set of characters, such as `[a-z]`, is not understood, and then a repair notices no missing file. No approved image has one.
 - `scud inspect --messages` shows an address with a single name as its host, such as `me:password@mirror/repo`. [#249](https://github.com/Astraive/Scud/pull/249) was made to hide that password.
 - Not run: a real loss of power, a physical computer, aarch64, a full disk or a lost network with Debian and Kali, dpkg or RPM without room, and a `scud update --all` with Debian and Kali in which one fails in the middle.
-- The [limits of the repair](scud-txn-002.md#limits) have more, which its plan names or which do not depend on Scud.
+- The [limits of the repair](scud-txn-002.md#limits) have the rest.
 - The author of the code and this reviewer are both AI agents of the same kind. They can share a blind spot.
 
 ## Smallest retests
