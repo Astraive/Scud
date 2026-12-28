@@ -217,6 +217,8 @@ impl DnfBackend<'_> {
                             let words = wanted.words;
                             let solution = self.solve(root, &words, asked, &installed, progress)?;
                             fill(&mut proposal, solution, &used);
+                            proposal.remarks.extend(wanted.remarks);
+                            proposal.left_open = wanted.left_open;
                         }
                     }
                 }

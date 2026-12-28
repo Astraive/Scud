@@ -2,7 +2,7 @@
 
 **Decision: the native adapter runs `pacman`, `pacman-conf` and `vercmp`.** It does not link libalpm. This record covers search, exact package info and the installed inventory. [SCUD-NAT-005](scud-nat-005.md) decided later how to prepare and apply a change, with the same programs.
 
-This record also covers SCUD-ADAPT-001 to SCUD-ADAPT-004. The [receipt](../../tests/receipts/scud-nat-001.md) has the measurements. It was written by Claude; the review by a maintainer is still open.
+This record also covers SCUD-ADAPT-001 to SCUD-ADAPT-004. The [receipt](../../tests/receipts/scud-nat-001.md) has the measurements. It was written by Claude. On 27 December 2026 the owner [approved](https://github.com/Astraive/Scud/issues/22#issuecomment-8123076005) pacman for Arch, with the Arch root below as its test system.
 
 ## Target matrix
 

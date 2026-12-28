@@ -188,6 +188,68 @@ fn a_record_shows_only_what_was_chosen() {
 }
 
 #[test]
+fn an_operation_of_the_host_shows_no_more_than_one_of_an_environment() {
+    let mut shell = Shell::with_updates();
+    shell.uid = 0;
+    shell.world = None;
+    fs::remove_dir_all(shell.path("user")).unwrap();
+    // One package is not the planned one, and pacman and its hooks have said something.
+    shell.host_has(
+        "installedAfter",
+        json!([{ "name": "jq", "versionRaw": "1.9-1", "arch": "x86_64", "reason": "explicit" }]),
+    );
+    let done = shell.ask(&shell.all(&format!("--request {MARKER}")));
+    assert_eq!(done["status"], "partial", "{done:#}");
+    let receipt = &done["payload"]["roots"][0]["payload"]["receipt"];
+    let id = receipt["operationId"].as_str().unwrap();
+    let file = shell.path(&format!("operations/{id}.json"));
+    let mut record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let receipt = &mut record["receipt"];
+    let plan = &mut receipt["plan"];
+    plan["target"]["name"] = json!(MARKER);
+    plan["inputs"]["authority"] = json!({ "pacman": "7.1.0-1", "configurationSha256": MARKER });
+    plan["remarks"] = json!([MARKER]);
+    plan["blockers"] = json!([{ "code": "conflict", "message": format!("/home/{MARKER}/x") }]);
+    plan["leftovers"] =
+        json!({ "unneeded": [MARKER], "keptConfiguration": [format!("/{MARKER}")] });
+    receipt["completion"]["messages"] = json!([format!("hook: wrote /home/{MARKER}/x")]);
+    receipt["completion"]["failedSteps"] = json!([MARKER]);
+    receipt["completion"]["newConfiguration"] = json!([format!("/etc/{MARKER}.pacnew")]);
+    receipt["outcome"]["problems"] = json!([MARKER]);
+    fs::write(&file, record.to_string()).unwrap();
+
+    assert!(shell.text(&format!("history {id} --json")).contains(MARKER));
+    let printed = shell.printed(id, "");
+    assert!(!printed.contains(MARKER), "{printed}");
+    let inspected = shell.ask(&format!("inspect {id}"))["payload"].clone();
+    assert_eq!(inspected["outcome"]["state"], "needs-repair");
+    assert_eq!(inspected["findings"], json!(["needs-repair"]));
+    assert_eq!(inspected["plan"]["actions"][0]["after"], "2.0-1");
+    let from_record = shown(&shell, id, file, "/receipt");
+    let expected = [
+        "/approval/approvedAt",
+        "/events/*/at",
+        "/events/*/authority/revision",
+        "/outcome/changes/*/after/arch",
+        "/outcome/changes/*/after/name",
+        "/outcome/changes/*/after/versionRaw",
+        "/outcome/changes/*/before/versionRaw",
+        "/outcome/observedAt",
+        "/plan/actions/*/afterVersionRaw",
+        "/plan/actions/*/arch",
+        "/plan/actions/*/beforeVersionRaw",
+        "/plan/actions/*/name",
+        "/plan/inputs/authority/pacman",
+        "/plan/target/backend",
+        "/startedAt",
+    ];
+    assert_eq!(
+        from_record.iter().map(String::as_str).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+#[test]
 fn names_and_paths_are_left_out_and_counted() {
     let (shell, id) = Shell::with_record();
     // The root gets its packages from a mirror with a private address.

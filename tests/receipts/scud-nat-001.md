@@ -2,7 +2,7 @@
 
 [Decision](../../docs/decisions/scud-nat-001.md) · Issues [#22](https://github.com/Astraive/Scud/issues/22), [#23](https://github.com/Astraive/Scud/issues/23), [#25](https://github.com/Astraive/Scud/issues/25), [#26](https://github.com/Astraive/Scud/issues/26), [#30](https://github.com/Astraive/Scud/issues/30) · **2026-12-22 UTC**
 
-**SCUD-NAT-001 stays open:** its third criterion asks for a review with a maintainer, which has not happened.
+The third criterion of SCUD-NAT-001 asks for a review with a maintainer. This receipt is older than that: on 27 December 2026 the owner [approved](https://github.com/Astraive/Scud/issues/22#issuecomment-8123076005) pacman and the Arch root of [target.json](../arch-root/target.json).
 
 ## Inputs
 
@@ -74,4 +74,4 @@ At this revision, `nothing_can_be_applied` in [replies.rs](../../adapters/pacman
 
 - **Commit through either interface:** not run by Scud or the probe. Retest with SCUD-NAT-005.
 - **A virtual machine or a real host, other architectures, other pacman releases:** not run.
-- **Review with a maintainer:** missing.
+- **Review with a maintainer:** missing at this revision. The owner's decision came on 27 December 2026, see above.

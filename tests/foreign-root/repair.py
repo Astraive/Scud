@@ -18,7 +18,6 @@ TWICE = "rpm -qa --queryformat '%{NAME}\\n' | grep -v gpg-pubkey | sort | uniq -
 # How many transactions have no end. DNF writes down that one begins before RPM starts.
 BEGUN = "dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l"
 INCOMPLETE = "dpkg-query -W -f '${Package} ${db:Status-Status}\\n' | grep -v ' installed$\\| config-files$' | cut -d ' ' -f 1"
-# Only a file with other contents counts, and not one for configuration. The images leave out documentation.
 # Every state that dpkg leaves behind, with a package of `build-essential` for each, and how a repair ends it. While dpkg
 # replaces files, and in the script before that, the package has the flag `reinstreq`, and dpkg configures no such package.
 STATES = {"make": ("install reinstreq unpacked", "reinstall"),
@@ -30,6 +29,7 @@ STATES = {"make": ("install reinstreq unpacked", "reinstall"),
           "lto-disabled-list": ("install ok half-installed", "reinstall"),
           "g++": ("deinstall ok half-installed", "reinstall"),
           "gcc": ("deinstall ok half-configured", "configure")}
+# Only a file with other contents counts, and not one for configuration. The images leave out documentation.
 CHANGED = {"apt": "dpkg --verify {} | grep '^..5...... ' | grep -v '^..5...... c '; true",
            "dnf": "rpm --verify --nodeps {} | grep '^..5...... ' | grep -v '^..5......  *c '; true"}
 WHOLE = {"apt": "dpkg --audit; apt-get check > /dev/null && echo checked", "dnf": "dnf5 --quiet check && echo checked"}
@@ -128,6 +128,15 @@ class Broken(Subject):
         expect(again["status"] == "unchanged" and "repairs" not in again["payload"]["receipt"], "repeating it changes nothing")
         return receipt
 
+    def nothing_left(self, operations):
+        """Every package is complete, so a repair has nothing to do but to settle these operations."""
+        plan = self.scud("repair --dry-run")["payload"]["receipt"]["plan"]
+        expect(plan["actions"] == [], "the plan of the repair is empty")
+        done = self.scud(f"repair --plan {plan['id']}")
+        expect(done["status"] == "unchanged" and done["payload"]["receipt"]["repairs"] == operations
+               and "repairs" not in self.scud("repair")["payload"]["receipt"],
+               "a repair finds that nothing is left to finish, and settles it")
+
     def whole(self, names):
         expect(self.inside(WHOLE[self.tool]).splitlines() == ["checked"], "its own tools find nothing incomplete")
         if self.tool == "dnf":
@@ -223,11 +232,7 @@ def stopped(subject):
            "dpkg calls every package complete, and half of a script has run")
     expect(failed["codes"] == ["needs-repair"] and receipt["outcome"]["changes"] == [], "so Scud does not say that nothing was done")
     subject.inside(f"rm {script} /root/half; test ! -e /root/kept || mv /root/kept {script}")
-    shown = subject.scud("repair")["payload"]["receipt"]["plan"]["id"]
-    done = subject.scud(f"repair --plan {shown}")
-    expect(done["status"] == "unchanged" and done["payload"]["receipt"]["repairs"] == [receipt["operationId"]]
-           and "repairs" not in subject.scud("repair")["payload"]["receipt"],
-           "a repair finds with dpkg that nothing is left to finish, and settles it")
+    subject.nothing_left([receipt["operationId"]])
 
     heading(f"{subject.name}: dpkg was stopped between two packages")
     # Then every package is complete, and dpkg's last notes are not in its list. This is one of them.
@@ -460,6 +465,26 @@ def rpm(subject):
     expect(second["outcome"]["state"] == "needs-repair" and second["repairs"] == [first["operationId"]], "so does its repair")
     subject.repair([first["operationId"], second["operationId"]])
     expect("emacs-nw" in subject.installed(), "the package that somebody had asked for is there")
+
+    heading(f"{subject.name}: the root stops in the last script of a removal")
+    subject.change("install nano")
+    # A trigger of glibc runs this after the packages are gone.
+    subject.inside("""place=$(readlink -f "$(command -v ldconfig)"); echo "$place" > /root/place; mv "$place" /root/ldconfig
+        printf '%s\\n' '#!/bin/sh' 'touch /root/waits; sleep 600' > "$place"; chmod 755 "$place"; rm -f /root/waits""")
+    subject.cut_off("remove nano", "test -e /root/waits")
+    operation = subject.settled()
+    subject.inside('mv /root/ldconfig "$(cat /root/place)"; rm /root/place')
+    expect("nano" not in subject.installed() and operation["outcome"]["state"] == "needs-repair",
+           "the package is gone, and the removal needs repair")
+    expect(subject.blocked("repair") == {"incomplete"}, "nothing is left that could be installed again")
+    subject.inside("dnf5 -y --quiet reinstall bash > /dev/null 2>&1")
+    subject.scud_reconcile()
+    expect(subject.state() == "ready", "another transaction of DNF ends, and the environment is ready")
+    expect(subject.blocked("repair") == {"incomplete"}, "but that one did not run the script, so the removal stays open")
+    subject.change("install nano")
+    subject.repair([operation["operationId"]])
+    subject.change("remove nano")
+    expect("repairs" not in subject.scud("repair")["payload"]["receipt"], "after the way that the message names, nothing is open")
     expect(subject.lab.host() == host, "the host's packages are unchanged")
 
 
@@ -515,4 +540,11 @@ def after_power_cut(subject, before, native):
     names = subject.inside(INCOMPLETE).splitlines() if subject.tool == "apt" else []
     print(f"     dpkg has {len(names)} incomplete packages")
     compare(subject, operation, before, names)
+    if subject.tool == "apt" and not names and subject.scud("repair --dry-run")["status"] == "unchanged":
+        # The disk can have some packages with all of their files, and the others as they were.
+        subject.nothing_left([operation["operationId"]])
+        subject.whole([])
+        if subject.scud("update --dry-run")["status"] != "unchanged":
+            subject.change("update --no-checkpoint")
+        return
     subject.repair([operation["operationId"]])

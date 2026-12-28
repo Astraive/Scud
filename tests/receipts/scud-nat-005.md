@@ -14,7 +14,7 @@
 | Stand-ins | [replies.rs](../../adapters/pacman/tests/replies.rs) replaces pacman, and [lifecycle/mod.rs](../../adapters/synthetic/tests/lifecycle/mod.rs) the whole backend, to count what is dispatched. |
 | Reviewer | Self-check by the author, Claude. Independent review happens on the pull request. |
 
-No owner has approved these targets. The approval of the pair in [#10](https://github.com/Astraive/Scud/issues/10) is open too.
+No owner had approved these targets at that time. On 27 December 2026 the owner [approved](https://github.com/Astraive/Scud/issues/35#issuecomment-8123076532) pacman and the Arch root above. That does not name the guest, whose image the approval in [#10](https://github.com/Astraive/Scud/issues/10) covers for the proof run of SCUD-LAB-001 only.
 
 ## Preparation
 
