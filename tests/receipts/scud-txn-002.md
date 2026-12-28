@@ -70,6 +70,17 @@ The review of the [gate](https://github.com/Astraive/Scud/issues/235) found a re
 
 A power cut in Ubuntu can also leave every package complete, some new and some old. That happened once, in [this job](https://github.com/Astraive/Scud/actions/runs/52125186566/job/161178986405), and the test stopped there although Scud's answers were right. The test accepts that end now: the repair is `unchanged` and settles the operation, and `scud update` makes the rest. **No run has come to that end since,** so this branch of the test has not been seen in a power cut. The same steps, without a power cut, are in every run on the runner, after dpkg was stopped in a script.
 
+## The limits that are gone
+
+Observed on 2026-12-28 at `2356c5e3`, unless a row says otherwise. Containers ran on GitHub's runner with Podman 4.9.3, the virtual machine with KVM.
+
+| Case | Run | Observed |
+| --- | --- | --- |
+| A file of a complete package is gone, in Ubuntu | [Runner](https://github.com/Astraive/Scud/actions/runs/52303350703/job/161755458094) | `/usr/bin/nano` and `/etc/nanorc` were deleted after a removal had been stopped. `dpkg --verify` named both, and also the documentation that the image leaves out. The plan had `nano` alone, to install again. After it the program ran, and the deleted configuration file stayed away. In the same state with the program there, the plan only configured the package. After the stopped installation of `build-essential`, no complete package was in the plan. |
+| A removal in Fedora beside another operation | [Runner](https://github.com/Astraive/Scud/actions/runs/52303350703/job/161755458094) | `leftOpen` in the plan had the removal, `repairs` had the installation of `cmake`, and the receipt too. `cmake` was there afterwards and `nano` was not. The removal was still open. |
+| Somebody finishes that removal with DNF alone | [Runner](https://github.com/Astraive/Scud/actions/runs/52303350703/job/161755458094) | DNF's history had `nano-0:9.2-1.fc45.x86_64` with the action `Remove` and the status `Ok`. The next `scud repair` had nothing to do and settled the removal. |
+| Power cut in the middle of an update, Debian 13 and Kali 2026.4 | [Arch VM](https://github.com/Astraive/Scud/actions/runs/52303350703/job/161755458418) | The operation had no outcome after the start, and nothing else could be planned. `scud reconcile` found the one difference that dpkg has too. One repair ended as planned, and the packages of the host were the same. Ubuntu and Fedora as before. |
+
 ## Fixtures
 
 With a stand-in for the package managers, but Scud's real records:
@@ -80,8 +91,10 @@ With a stand-in for the package managers, but Scud's real records:
 | A repair asks for what is gone, gives it its old reason, is blocked if no repository has it or if only a removal is left, and believes a later complete transaction in pacman's log | `a_repair_asks_for_what_is_gone_and_never_counts_a_removal_as_finished` in [replies.rs](../../adapters/pacman/tests/replies.rs) |
 | After each moment at which pacman can stop, alone and with a second open operation, the repair asks for exactly what is left. The same if somebody has removed a package since, if pacman's log is gone, begins later or has lines of a script that look like its own, and if no repository has the new package any more | `a_repair_leaves_nothing_out_wherever_pacman_stopped` in [repair/mod.rs](../../adapters/pacman/tests/repair/mod.rs), with 35 rows |
 | An operation that a repair leaves open is in its plan and part of what is approved, and the next repair is about it | `an_operation_that_a_repair_does_not_finish_stays_open` in [repair/mod.rs](../../crates/scud-cli/tests/repair/mod.rs) |
-| A removal in Fedora whose package was gone at the look stays open until the package is back, whatever DNF has ended since. A repair of other operations names it in `leftOpen`, and the plan names the scripts of a replaced package that do not run again. | `a_removal_stays_open_until_its_package_is_back`, `a_repair_finishes_the_others_and_names_what_stays_open`, `the_plan_says_which_scripts_of_an_update_do_not_run_again` in [repair.rs](../../adapters/dnf/src/repair.rs) |
+| A removal in Fedora whose package was gone at the look stays open until the package is back, whatever DNF has ended since, unless that has removed the same package once more. If a script failed, the answer names it (`a_removal_names_the_script_that_failed`). A repair of other operations names it in `leftOpen`, and the plan names the scripts of a replaced package that do not run again. | `a_removal_stays_open_until_its_package_is_back`, `a_repair_finishes_the_others_and_names_what_stays_open`, `the_plan_says_which_scripts_of_an_update_do_not_run_again` in [repair.rs](../../adapters/dnf/src/repair.rs) |
 | On Arch, a repair asks for no successor of a package that was still there at the look and that somebody has removed since | A row of `a_repair_leaves_nothing_out_wherever_pacman_stopped` |
+| A missing file is damage unless the last of dpkg's rules that fits leaves it out | `a_missing_file_is_damage_unless_dpkg_left_it_out` in [repair.rs](../../adapters/apt/src/repair.rs) |
+| A `post_install` counts as finished once pacman's own log goes on after it | `a_script_of_a_new_package_has_finished_if_pacman_went_on` in [repair.rs](../../adapters/pacman/src/repair.rs) |
 | What dpkg refuses to configure is unpacked again | `dpkg_gets_what_apt_would_only_configure` in [repair.rs](../../adapters/apt/src/repair.rs) |
 | dpkg has begun once its own log names a package since the start of the operation | `dpkg_has_begun_once_it_names_a_package` in [change.rs](../../adapters/apt/src/change.rs) |
 | A repair names its operations, needs an approval, and leaves the records of the others as they are | [repair/mod.rs](../../crates/scud-cli/tests/repair/mod.rs) |
@@ -104,5 +117,4 @@ The Arch root was a copy that was discarded, and the sealed one had the same dig
 - **A real loss of power on a physical machine.** Killing QEMU loses what the guest has not written yet, but its disk is a file on a machine that goes on. In the native case the disk was synchronized first, so that every run has the same moment. What pacman had not written then is only in `faults.py`, as an empty record of a package.
 - **A guest that is repaired from a rescue medium with `arch-chroot`.** The repairs in the Arch root ran in a chroot, but not after a power cut.
 - **dpkg or RPM out of room inside a root.** The disk was that of Podman's storage, and both times Podman stopped first. So nobody saw what dpkg itself says then, and the branch of the test for that never ran. On Arch pacman itself ran out of room.
-- **Debian and Kali.** They have the adapter of Ubuntu.
 - **aarch64.**
