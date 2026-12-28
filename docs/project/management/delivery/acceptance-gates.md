@@ -33,7 +33,7 @@ For portability, distinguish a declarative manifest from a resolved lock, an off
 
 ## Reviews
 
-Each page is the review of an independent AI agent, not of a person, and only a recommendation. **No gate has been decided**, M0 included, whose [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) was made on 27 December ([receipt](../../../../tests/receipts/scud-feas-003.md)). A gate counts only after the ones before it. Whoever decides one writes the decision, the date and who made it into the last column before its issue is closed. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
+Each page is the review of an independent AI agent, not of a person, and only a recommendation. **None of M1 to M5 has been decided.** [M0](../../../decisions/scud-qa-m0.md) was decided as passed on 28 December 2026. A gate counts only after the ones before it. Whoever decides one writes the decision, the date and who made it into the last column before its issue is closed. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
 
 | Gate | Recommendation on 27 December 2026 | Decision |
 | --- | --- | --- |
@@ -41,4 +41,4 @@ Each page is the review of an independent AI agent, not of a person, and only a 
 | [M2](../../../decisions/scud-qa-m2.md) | Pass for Ubuntu 24.04, Debian 13, Fedora 45 and Kali 2026.4 on x86_64 | None yet |
 | [M3](../../../decisions/scud-qa-m3.md) | Pass, with limits on the age of lists and on RPM sources | None yet |
 | [M4](../../../decisions/scud-qa-m4.md) | Pass for commands and programs in a terminal, once programs with windows have a recorded disposition | None yet |
-| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: the limits have no issues, and the correction of two rows is not merged yet | None yet |
+| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: the limits have no issues | None yet |

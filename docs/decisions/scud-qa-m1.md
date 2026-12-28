@@ -1,6 +1,6 @@
 # SCUD-QA-M1: native command line and inventory
 
-**Recommendation: Pass for the scope below, once M0 is decided.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate only counts after M0. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed ([receipt](../../tests/receipts/scud-feas-003.md)). The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet.
+**Recommendation: Pass for the scope below.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026, and this gate is not decided yet.
 
 | Field | Value |
 | --- | --- |

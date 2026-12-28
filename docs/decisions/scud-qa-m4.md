@@ -1,6 +1,6 @@
 # SCUD-QA-M4: exports, ownership and the first slice
 
-**Recommendation: Pass for commands and programs that run in a terminal, once M0 to M3 are decided and programs with windows have a recorded disposition.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed ([receipt](../../tests/receipts/scud-feas-003.md)). The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet. Nothing here replaces that decision.
+**Recommendation: Pass for commands and programs that run in a terminal, once M1 to M3 are decided and programs with windows have a recorded disposition.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M3 are not decided yet. Nothing here replaces that decision.
 
 | Field | Value |
 | --- | --- |
@@ -48,7 +48,7 @@ Its exact target is an Arch guest with the packages of 15 December 2026, `jq` 1.
 
 ## After the review
 
-[#244](https://github.com/Astraive/Scud/pull/244) closes gaps of M5. It is not merged yet and changes no export. SESSION, VM and RUNNER passed again at its commit `a959fba9`: [SESSION](https://github.com/Astraive/Scud/actions/runs/52166549876/job/161311499710), [VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501095), [RUNNER](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501024). So every row has the result of the table, and the last one is still not met: no issue for programs with windows is filed, and nobody has deferred them.
+[#244](https://github.com/Astraive/Scud/pull/244) closes gaps of M5. It was merged on 28 December and changes no export. SESSION, VM and RUNNER passed again at its commit `a959fba9`: [SESSION](https://github.com/Astraive/Scud/actions/runs/52166549876/job/161311499710), [VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501095), [RUNNER](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501024). So every row has the result of the table, and the last one is still not met: no issue for programs with windows is filed, and nobody has deferred them.
 
 ## Next retest
 

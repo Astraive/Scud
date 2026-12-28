@@ -34,7 +34,7 @@ Nothing was tested on a physical computer. Every virtual machine used KVM on a G
 | Killed or interrupted change | Tested | Tested | Not run | Tested | Not run |
 | Full disk, lost network | Tested | Limited: Podman's disk, not dpkg's | Not run | Limited: Podman's disk, not RPM's | Not run |
 | Power cut during an update | Tested. After a kernel update the machine may need a rescue system first. | Tested | Not run | Tested | Not run |
-| `scud repair` | Tested | Tested | Not run | Limited: [a script of a removal](../decisions/scud-qa-m5.md#findings) can be missed. The correction is [not merged yet](../decisions/scud-qa-m5.md#after-the-review). | Not run |
+| `scud repair` | Tested | Tested | Not run | Tested at `a959fba9`, [since then](../decisions/scud-qa-m5.md#after-the-review) also for a removal that was stopped in its last script | Not run |
 | Checkpoint and `scud rollback` | No: the host has none | Tested | Tested | Tested | Tested |
 | `scud update --all` | Tested with two environments | Tested | Not run | Tested | Not run |
 | Command on the host | No need | Tested | Not run | Tested | Not run |

@@ -1,6 +1,6 @@
 # SCUD-QA-M5: records, recovery and their boundaries
 
-**Recommendation: No-go for now.** On `main` at `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C have a correction in [#244](https://github.com/Astraive/Scud/pull/244), which is not merged yet. Criterion 3 is still not met, because the limits have no issues. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M0 to M4 first. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed ([receipt](../../tests/receipts/scud-feas-003.md)). The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet.
+**Recommendation: No-go for now.** At `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C were corrected in [#244](https://github.com/Astraive/Scud/pull/244), which was merged on 28 December. Criterion 3 is still not met, because the limits have no issues. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M1 to M4 first. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M4 are not decided yet.
 
 | Field | Value |
 | --- | --- |
@@ -55,21 +55,21 @@ Every power cut is a killed QEMU process.
 | Criterion | Result |
 | --- | --- |
 | 1. A result for each cell, from runs of one commit, with each inventory before and after | Met by this page and the jobs above. The [receipts](../../tests/receipts/scud-txn-002.md) of the author name older commits. |
-| 2. Every mandatory row passes | **Not met** at `c442c661`: the rows about `scud update --all` and about the report. Met at `a959fba9` of #244, and so on `main` only once that is merged. |
-| 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met.** Finding A is corrected in #244. The limits below have neither an issue nor a deferral. |
+| 2. Every mandatory row passes | **Not met** at `c442c661`: the rows about `scud update --all` and about the report. Met since #244. |
+| 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met.** Finding A was corrected in #244. The limits below have neither an issue nor a deferral. |
 | 4. Open for missing evidence, with the smallest retest | Met by this page |
 
 ## Findings
 
-**A. In Fedora, a removal can be settled although its last script did not finish.** DNF knows that its last transaction has an end, and not which scripts of an earlier one ran. If RPM is stopped after the package is gone, `scud repair` is blocked at first, which is right. Once any other transaction of DNF has ended, for example by hand, `request()` in [repair.rs](../../adapters/dnf/src/repair.rs) finds nothing left and closes the operation. The same script is lost if an update replaces a package, and the plan of the repair does not say so. On Arch, Scud keeps such an operation open and says why. The [limits](scud-txn-002.md#limits) name it. It was found by reading the code, not by a run.
+**A. In Fedora, a removal could be settled although its last script did not finish.** Corrected in #244. DNF knows that its last transaction has an end, and not which scripts of an earlier one ran. If RPM was stopped after the package was gone, `scud repair` was blocked at first, which was right. Once any other transaction of DNF had ended, for example by hand, `request()` in [repair.rs](../../adapters/dnf/src/repair.rs) found nothing left and closed the operation. The same script was lost if an update replaced a package, and the plan of the repair did not say so. On Arch, Scud kept such an operation open and said why. It was found by reading the code, not by a run.
 
-**B. The report about an operation of the host has no test.** This reviewer ran `scud inspect` once with a fixture of a native operation that had markers in its request, messages, paths and problems, and the report showed none. That probe is not in the repository, so it is no evidence for the row.
+**B. The report about an operation of the host had no test.** Corrected in #244. This reviewer ran `scud inspect` once with a fixture of a native operation that had markers in its request, messages, paths and problems, and the report showed none. That probe was not in the repository, so it was no evidence for the row.
 
-**C. The power cut with Ubuntu does not always end the same way, and the test knows only one of the ends.** The same job [failed](https://github.com/Astraive/Scud/actions/runs/52125186566/job/161178986405) on `cbd9a235`, a commit with exactly the same files. There, the cut left every package of the root complete, where two had changed and three still had the old version. Scud said `needs-repair` with exactly these differences. `scud repair` compared the files, found nothing to finish and answered `unchanged`, as [documented](scud-txn-002.md#scud-repair), and `scud update` would have gone on. The test expects a plan at that point and stops, before the part about Fedora. So this is a gap in the test and no wrong answer of Scud. The rows above rest on the job in the first table, which passed.
+**C. The power cut with Ubuntu does not always end the same way, and the test knew only one of the ends.** Corrected in #244. The same job [failed](https://github.com/Astraive/Scud/actions/runs/52125186566/job/161178986405) on `cbd9a235`, a commit with exactly the same files. There, the cut left every package of the root complete, where two had changed and three still had the old version. Scud said `needs-repair` with exactly these differences. `scud repair` compared the files, found nothing to finish and answered `unchanged`, as [documented](scud-txn-002.md#scud-repair), and `scud update` would have gone on. The test expected a plan at that point and stopped, before the part about Fedora. So this was a gap in the test and no wrong answer of Scud. The rows above rest on the job in the first table, which passed.
 
 ## After the review
 
-[#244](https://github.com/Astraive/Scud/pull/244) was made for what this page found. **It is not merged yet.** All jobs of the first table passed at its commit `a959fba9503dd308d1ab5732fa09bd84879985b2`, in the runs [Arch root](https://github.com/Astraive/Scud/actions/runs/52166549904) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52166550049). The code after that commit is the same. This section was written by the agent that finished #244 and not by the reviewer above, so another reviewer has to confirm it before the gate is decided.
+[#244](https://github.com/Astraive/Scud/pull/244) was made for what this page found, and was merged on 28 December. All jobs of the first table passed at its commit `a959fba9503dd308d1ab5732fa09bd84879985b2`, in the runs [Arch root](https://github.com/Astraive/Scud/actions/runs/52166549904) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52166550049). The code after that commit is the same. This section was written by the agent that finished #244. The reviewer of #242, another agent, compared it with the logs of the jobs and confirmed it.
 
 | Was missing | Job at `a959fba9` | Observed | Now |
 | --- | --- | --- | --- |
@@ -84,7 +84,7 @@ Every power cut is a killed QEMU process.
 
 - After a power cut during a kernel update, an Arch machine may not start until somebody helps it from a rescue system. pacman alone has the same gap.
 - A repair with pacman runs `post_upgrade` of a package and not `post_install`.
-- With #244: a removal in Fedora that somebody has finished with DNF alone stays open, because Scud does not read which packages a later transaction had.
+- A removal in Fedora that somebody has finished with DNF alone stays open, because Scud does not read which packages a later transaction had.
 - A checkpoint is on the same disk and in the same Podman, so it is no backup. The host has none.
 - In Ubuntu, Debian and Kali, a repair notices a file with other contents and not one that is missing altogether, because the images leave some out on purpose. That was found by reading the code.
 - `scud inspect --messages` does not recognize an address without `://`.
