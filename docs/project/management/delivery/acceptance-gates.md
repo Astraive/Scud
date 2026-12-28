@@ -40,5 +40,5 @@ Each page is the review of an independent AI agent, not of a person, and only a 
 | [M1](../../../decisions/scud-qa-m1.md) | Pass for an Arch host with pacman 7.1 | None yet |
 | [M2](../../../decisions/scud-qa-m2.md) | Pass for Ubuntu 24.04, Debian 13, Fedora 45 and Kali 2026.4 on x86_64 | None yet |
 | [M3](../../../decisions/scud-qa-m3.md) | Pass, with limits on the age of lists and on RPM sources | None yet |
-| [M4](../../../decisions/scud-qa-m4.md) | Pass for commands and programs in a terminal, once programs with windows have a recorded disposition | None yet |
-| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: the limits have no issues | None yet |
+| [M4](../../../decisions/scud-qa-m4.md) | Pass for commands, programs in a terminal and, since 28 December, programs with a window on X11, once Wayland, sound and graphics acceleration have an issue or a deferral | None yet |
+| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: the limits have no issues, and one of them on Arch can call an unfinished change a success | None yet |

@@ -1,6 +1,6 @@
 # SCUD-QA-M4: exports, ownership and the first slice
 
-**Recommendation: Pass for commands and programs that run in a terminal, once M1 to M3 are decided and programs with windows have a recorded disposition.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M3 are not decided yet. Nothing here replaces that decision.
+**Recommendation: Pass for commands, programs that run in a terminal and, [since #247](#after-the-review), programs with a window of their own on X11. That is once M1 to M3 are decided, and Wayland, sound and graphics acceleration have an issue or are deferred by the owner.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M3 are not decided yet. Nothing here replaces that decision.
 
 | Field | Value |
 | --- | --- |
@@ -27,7 +27,7 @@
 | Shared and explicit ownership | VM, RUNNER | `manual`, `profile:web` and `project:shop` want one `jq`. A removal waits for the last of them. A library stays because APT needs it. The `jq` of another root has requests of its own. | Met |
 | Scoped cleanup | VM, SESSION | A removal takes the exports of that package and no other. A changed entry, a shared icon and a file in `/home` stay. In SESSION the account and the packages of the host were as before at the end. | Met |
 | First slice | VM: [slice.py](../../tests/foreign-root/slice.py), [receipt](../../tests/receipts/scud-slice-001.md) | Search, choice, installation, `ubuntu-jq` and removal, with every authority as before at the end | Met, for the target below only |
-| Unsupported details open or deferred | [Limits](scud-exp-001.md#limits) of the export decision | **Programs with windows cannot be exported at all.** They are documented as unsupported. No issue and no word of the owner defers them. | **Not met** |
+| Unsupported details open or deferred | [Limits](scud-exp-001.md#limits) of the export decision | At `c442c661` programs with windows could not be exported at all. **[Since #247](#after-the-review)** they can on X11. Wayland, sound and graphics acceleration are documented as unsupported. No issue and no word of the owner defers them. | **Not met**, for these three only |
 
 ## The first slice is not the whole
 
@@ -42,14 +42,25 @@ Its exact target is an Arch guest with the packages of 15 December 2026, `jq` 1.
 ## Limits
 
 - Not run: Wayland, GNOME, KDE, a login through a display manager, a physical screen, sound and graphics acceleration.
+- One program with a window of its own was seen, a GTK program of Ubuntu 24.04. Not run: Qt, Xwayland, and a `scud launch` that is killed while the window is open.
 - The entry needs a terminal on the host. Scud brings none.
 - A program sees only directories that are shared with its environment, so a file that is opened with an entry often has no path there.
 - The author of the code and this reviewer are both AI agents of the same kind. They can share a blind spot.
 
 ## After the review
 
-[#244](https://github.com/Astraive/Scud/pull/244) closes gaps of M5. It was merged on 28 December and changes no export. SESSION, VM and RUNNER passed again at its commit `a959fba9`: [SESSION](https://github.com/Astraive/Scud/actions/runs/52166549876/job/161311499710), [VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501095), [RUNNER](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501024). So every row has the result of the table, and the last one is still not met: no issue for programs with windows is filed, and nobody has deferred them.
+[#244](https://github.com/Astraive/Scud/pull/244) closes gaps of M5. It was merged on 28 December and changes no export. SESSION, VM and RUNNER passed again at its commit `a959fba9`: [SESSION](https://github.com/Astraive/Scud/actions/runs/52166549876/job/161311499710), [VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501095), [RUNNER](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501024). So every row had the result of the table then.
+
+[#247](https://github.com/Astraive/Scud/pull/247) gives one export the user's X11 screen while its program runs. It was made for the last row. Its part here was written by the agent that finished #247, and not by the reviewer of this page. The reviewer of #247, another agent, looked at the same job and its picture.
+
+| Was missing | Job at `d38924f5` | Observed | Now |
+| --- | --- | --- | --- |
+| A program with a window of its own | [SESSION](https://github.com/Astraive/Scud/actions/runs/52329406769/job/161844262984), [receipt](../../tests/receipts/scud-exp-001.md#a-program-with-its-own-window) | Without `--share display` the entry was refused. With it, a key opened one window of `galculator` from Scud's Ubuntu root, and its process belonged to this export. The root had no cookie of the user. After `Alt+F4` the exit code was 0, the screen was as before, and the socket was gone. Without the user's permission for the screen, the entry opened nothing. | Met for X11, with the limits below |
+| Wayland, sound and graphics acceleration | None | Nothing is built and nothing is filed | **Not met** |
+
+**While such a program runs, every program in its environment can do whatever the user can do on the machine**, because X11 lets it type and click in the other windows. The warning `display-shared` says so when the export is made, and the [export decision](scud-exp-001.md#programs-with-windows) explains it.
 
 ## Next retest
 
-None, if programs with windows are put off to [M8](../project/management/planning/milestones.md) by an issue or by the owner's word. Otherwise SESSION, with a program that opens its own window.
+- SESSION on `main` after the merge of #247. The workflow does not start there by itself.
+- None for Wayland, sound and graphics acceleration, if they are put off to [M8](../project/management/planning/milestones.md) by an issue or by the owner's word.

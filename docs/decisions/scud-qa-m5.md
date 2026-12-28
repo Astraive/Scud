@@ -1,6 +1,6 @@
 # SCUD-QA-M5: records, recovery and their boundaries
 
-**Recommendation: No-go for now.** At `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C were corrected in [#244](https://github.com/Astraive/Scud/pull/244), which was merged on 28 December. All jobs passed again on `main` at `33924f9d`, in one run of each workflow: [Arch root](https://github.com/Astraive/Scud/actions/runs/52298704728) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52298704729). Criterion 3 is still not met, because the limits have no issues. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M1 to M4 first. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M4 are not decided yet.
+**Recommendation: No-go for now.** At `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C were corrected in [#244](https://github.com/Astraive/Scud/pull/244), which was merged on 28 December. All jobs passed again on `main` at `33924f9d`, in one run of each workflow: [Arch root](https://github.com/Astraive/Scud/actions/runs/52298704728) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52298704729). What [#248](https://github.com/Astraive/Scud/pull/248) added was merged on the same day, see [below](#debian-kali-and-fewer-limits). Criterion 3 is still not met: the limits that stay have no issues, and [one of them](#limits-without-an-issue) can call an unfinished change a success. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M1 to M4 first. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M4 are not decided yet.
 
 | Field | Value |
 | --- | --- |
@@ -28,18 +28,18 @@ Every power cut is a killed QEMU process.
 
 | Required outcome | Arch host | Ubuntu 24.04 | Fedora 45 | Debian 13, Kali 2026.4 |
 | --- | --- | --- | --- | --- |
-| Durable receipt, read again after a power cut | **Pass**: VM, VM-CUT | **Pass**: BACK-VM, REPAIR-VM | **Pass**: REPAIR-VM | Not run |
-| Scud, the package manager and the root killed | **Pass**: CHROOT, FAULTS, VM-CUT | **Pass**, limit 1: ROOTS, REPAIR, BACK-VM | **Pass**, limit 1: ROOTS, REPAIR, REPAIR-VM | Not run |
+| Durable receipt, read again after a power cut | **Pass**: VM, VM-CUT | **Pass**: BACK-VM, REPAIR-VM | **Pass**: REPAIR-VM | Not run at `c442c661`. **Pass** at `9a5804c0`: [CUT-VM](#debian-kali-and-fewer-limits) |
+| Scud, the package manager and the root killed | **Pass**: CHROOT, FAULTS, VM-CUT | **Pass**, limit 1: ROOTS, REPAIR, BACK-VM | **Pass**, limit 1: ROOTS, REPAIR, REPAIR-VM | Not run at `c442c661`. **Pass** at `9a5804c0`, limit 1: [OTHERS](#debian-kali-and-fewer-limits) |
 | Full disk and lost network | **Pass**: FAULTS | **Pass**, limit 2: REPAIR | **Pass**, limits 2 and 3: REPAIR | Not run |
-| Power cut in the middle of an update | **Pass**: VM-CUT | **Pass**: BACK-VM, REPAIR-VM | **Pass**: REPAIR-VM | Not run |
-| Repair to a complete root | **Pass**: FAULTS, VM-CUT | **Pass**: REPAIR, REPAIR-VM | **Pass**: REPAIR, REPAIR-VM | Not run |
+| Power cut in the middle of an update | **Pass**: VM-CUT | **Pass**: BACK-VM, REPAIR-VM | **Pass**: REPAIR-VM | Not run at `c442c661`. **Pass** at `9a5804c0`: [CUT-VM](#debian-kali-and-fewer-limits) |
+| Repair to a complete root | **Pass**: FAULTS, VM-CUT | **Pass**: REPAIR, REPAIR-VM | **Pass**: REPAIR, REPAIR-VM | Not run at `c442c661`. **Pass** at `9a5804c0`: [OTHERS and CUT-VM](#debian-kali-and-fewer-limits) |
 | Checkpoint without `/home` and shared directories, and rollback | Not supported. **Pass** for the refusal with its reason: BACK-VM | **Pass**: BACK, BACK-VM | **Pass**: BACK | **Pass**: BACK |
-| `scud update --all`: one succeeds, one fails, one cannot start | **Not run** as asked at `c442c661`. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked at `c442c661`, pass in ALL. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked at `c442c661`, pass in ALL. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | Not run |
-| Diagnosis, and a report without the markers | Diagnosis **Pass**: ALL-VM. Report **Not run** at `c442c661`, **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) and a fixture | **Pass**: ALL, [fixture](../../crates/scud-cli/tests/roots/inspect.rs) | Diagnosis **Pass**: ALL. Report with markers **Not run** at `c442c661`, **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | Not run |
+| `scud update --all`: one succeeds, one fails, one cannot start | **Not run** as asked at `c442c661`. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked at `c442c661`, pass in ALL. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked at `c442c661`, pass in ALL. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked. At `9a5804c0` one succeeded and the other was not approved: [OTHERS](#debian-kali-and-fewer-limits) |
+| Diagnosis, and a report without the markers | Diagnosis **Pass**: ALL-VM. Report **Not run** at `c442c661`, **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) and a fixture | **Pass**: ALL, [fixture](../../crates/scud-cli/tests/roots/inspect.rs) | Diagnosis **Pass**: ALL. Report with markers **Not run** at `c442c661`, **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | Diagnosis **Pass** at `9a5804c0`: [OTHERS](#debian-kali-and-fewer-limits). Report **Not run** |
 
-1. dpkg and RPM were killed together with the whole root, and Scud was killed alone. The package manager alone, with Scud still listening, was only killed on Arch.
+1. dpkg and RPM were killed together with the whole root, and Scud was killed alone. At `c442c661` the package manager alone, with Scud still listening, was only killed on Arch. At `9a5804c0` also dpkg in Ubuntu and DNF in Fedora. In Debian and Kali only the whole root was stopped.
 2. The disk of Podman's storage was filled, and Podman stopped first. So nobody saw what dpkg or RPM says without room.
-3. A full disk under Scud's records was only tried on Arch and with Ubuntu.
+3. At `c442c661` a full disk under Scud's records was only tried on Arch and with Ubuntu, at `9a5804c0` also with Fedora.
 
 ## What was observed
 
@@ -56,7 +56,7 @@ Every power cut is a killed QEMU process.
 | --- | --- |
 | 1. A result for each cell, from runs of one commit, with each inventory before and after | Met by this page and the jobs above. The [receipts](../../tests/receipts/scud-txn-002.md) of the author name older commits. |
 | 2. Every mandatory row passes | **Not met** at `c442c661`: the rows about `scud update --all` and about the report. Met at `a959fba9`, and on `main` at `33924f9d`. |
-| 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met.** Finding A was corrected in #244. The limits below have neither an issue nor a deferral. |
+| 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met.** Finding A was corrected in #244. The [limits below](#limits-without-an-issue) have neither an issue nor a deferral, and the first one can call an unfinished change a success. |
 | 4. Open for missing evidence, with the smallest retest | Met by this page |
 
 ## Findings
@@ -80,15 +80,30 @@ Every power cut is a killed QEMU process.
 | Finding C | [Power cut and repair in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501136) | The test accepts both ends. This run had the usual one, with one incomplete package. **The other one has not come up again in a power cut**, only its steps in the job for finding A. | Corrected, with that limit |
 | An issue or a deferral for each limit | None | Nothing is filed | **Not met** |
 
+### Debian, Kali and fewer limits
+
+[#248](https://github.com/Astraive/Scud/pull/248) was made for the cells and limits that were left, and was merged on 28 December as `cab5884d`, with the same files as its last commit `9a5804c0`. All jobs of both workflows passed at that commit: [Arch root](https://github.com/Astraive/Scud/actions/runs/52359283967) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52359283943). This section was written by the agent that finished #248, and not by the reviewer of this page. The reviewer of #248, another agent, found no blocker.
+
+| Short | Job at `9a5804c0` | Observed |
+| --- | --- | --- |
+| OTHERS | [Repair of Debian and Kali and more failures on the runner](https://github.com/Astraive/Scud/actions/runs/52359283943/job/161946755264) | Both roots were stopped while dpkg worked. Each was `needs-repair` with exactly the packages that dpkg itself called incomplete, `scud doctor` named it, and one repair finished it. One `scud update --all` with an approval for Debian only: Debian `success`, Kali `rejected`, the whole `partial`. dpkg alone was killed in Ubuntu and DNF alone in Fedora, and one repair finished each. With the disk of Scud's records full, nothing was started in Fedora. |
+| CUT-VM | [Power cut and repair in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52359283943/job/161946755057) | The power cut in the middle of an update, now with Debian and Kali too. After the restart the operation was there without an outcome, and nothing else could start. One repair ended as planned. |
+| REPAIR | [Failures and repair on the runner](https://github.com/Astraive/Scud/actions/runs/52359283943/job/161946755080) | A missing file of a complete package was found in Ubuntu, and what the image leaves out was not. A removal in Fedora that DNF alone had repeated and finished was settled. |
+
+The [receipt](../../tests/receipts/scud-txn-002.md#the-limits-that-are-gone) has the details. `scud repair` on Arch now names a `post_install` that may not have run, and `scud inspect --messages` recognizes most addresses without `://`.
+
 ## Limits without an issue
 
+- **On Arch, a repair does not notice that somebody finished the work with pacman itself and stopped it in the last hooks.** pacman writes the end of a transaction into its log before those hooks, and of a hook only the start. `scud repair` then has nothing to do and settles the operation, although a hook did not finish. So an unfinished change can count as a success, which criterion 3 rules out. It was found by reading the code, not by a run. Whoever decides this gate has to answer it, by a correction or with reasons.
+
 - After a power cut during a kernel update, an Arch machine may not start until somebody helps it from a rescue system. pacman alone has the same gap.
-- A repair with pacman runs `post_upgrade` of a package and not `post_install`.
-- A removal in Fedora that somebody has finished with DNF alone stays open, because Scud does not read which packages a later transaction had.
+- A repair with pacman runs `post_upgrade` of a package and not `post_install`. Its plan names such a script and how to run it.
+- DNF calls a transaction ended although a script in it has failed. So a removal in Fedora that somebody has repeated with DNF alone counts as finished then too.
 - A checkpoint is on the same disk and in the same Podman, so it is no backup. The host has none.
-- In Ubuntu, Debian and Kali, a repair notices a file with other contents and not one that is missing altogether, because the images leave some out on purpose. That was found by reading the code.
-- `scud inspect --messages` does not recognize an address without `://`.
-- Not run: a real loss of power, a physical computer, aarch64, a power cut or repair with Debian and Kali.
+- In Ubuntu, Debian and Kali, a rule of dpkg with a set of characters, such as `[a-z]`, is not understood, and then a repair notices no missing file. No approved image has one.
+- `scud inspect --messages` shows an address with a single name as its host, such as `me:password@mirror/repo`. [#249](https://github.com/Astraive/Scud/pull/249) was made to hide that password.
+- Not run: a real loss of power, a physical computer, aarch64, a full disk or a lost network with Debian and Kali, dpkg or RPM without room, and a `scud update --all` with Debian and Kali in which one fails in the middle.
+- The [limits of the repair](scud-txn-002.md#limits) have more, which its plan names or which do not depend on Scud.
 - The author of the code and this reviewer are both AI agents of the same kind. They can share a blind spot.
 
 ## Smallest retests
@@ -101,4 +116,5 @@ The first four were made for #244, see above. They passed once more on `main` at
 | A report about the host and Fedora | The same job: `sudo scud inspect` of the host's operation with a marker in `--request`, and `scud inspect` of Fedora's in an environment whose name is a marker. One fixture for a native operation. |
 | Finding A | Keep a removal open in Fedora until its package is back or somebody settles it, as on Arch, and name scripts that do not run again in the plan. One test in REPAIR with a scriptlet that is stopped after the package is gone. |
 | Finding C | In `after_power_cut()` of [repair.py](../../tests/foreign-root/repair.py), accept a root without an incomplete package: `scud repair` is `unchanged` and settles the operation, and `scud update` makes the rest. Then REPAIR-VM. |
-| Limits | One issue or one recorded deferral for each line above |
+| Limits | One issue or one recorded deferral for each line above, and an answer to the first one |
+| `main` after the last merge | Arch root and Foreign roots, which start there by themselves |
