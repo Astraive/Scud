@@ -34,8 +34,14 @@ pub struct Wanted {
     pub remarks: Vec<String>,
 }
 
-/// `has_ended` says whether DNF knows the end of its last transaction.
-pub fn request(open: &[Receipt], installed: &[InstalledPackage], has_ended: bool) -> Repair {
+/// `has_ended` says whether DNF knows the end of its last transaction, and `is_removed_since`
+/// whether a later one that ended has removed this package, after the operation with this ID.
+pub fn request(
+    open: &[Receipt],
+    installed: &[InstalledPackage],
+    has_ended: bool,
+    is_removed_since: &dyn Fn(&str, &str) -> bool,
+) -> Repair {
     let (mut names, mut again, mut new) = (BTreeSet::new(), Vec::new(), Vec::new());
     for package in installed {
         // What DNF has changed, and what it was about to remove.
@@ -101,6 +107,11 @@ pub fn request(open: &[Receipt], installed: &[InstalledPackage], has_ended: bool
                 }
                 ActionCause::ReplacedBy { .. } => {}
                 _ if names.contains(&action.name) => {}
+                // Somebody has installed it again and removed it, and DNF saw the end of that.
+                _ if receipt
+                    .operation_id
+                    .as_deref()
+                    .is_some_and(|id| is_removed_since(id, &action.name)) => {}
                 _ => removed.push((receipt, action.name.as_str())),
             }
         }
@@ -144,10 +155,22 @@ fn stays_open(removed: &[(&Receipt, &str)]) -> String {
         _ => ("were", "them"),
     };
     let names: Vec<_> = names.into_iter().collect();
+    let completions = removed
+        .iter()
+        .filter_map(|(receipt, _)| receipt.completion.as_ref());
+    let failed: BTreeSet<_> = completions.flat_map(|one| &one.failed_steps).collect();
+    let failed: Vec<_> = failed.into_iter().map(String::as_str).collect();
+    let failed = match failed.is_empty() {
+        true => String::new(),
+        false => format!(
+            ". This failed the last time and has to work first: {}",
+            failed.join("; ")
+        ),
+    };
     format!(
         "{} {was} removed, and nothing shows that the scripts of that have finished. A repair can \
          only install packages again. To run them, install {it} once more, with DNF in the root \
-         or, once that is ready, with Scud, then ask for the repair, and remove {it} after that",
+         or, once that is ready, with Scud, remove {it} after that, and ask for the repair{failed}",
         names.join(", ")
     )
 }
@@ -255,6 +278,11 @@ mod tests {
 
     const GONE: &[(&str, Option<&str>, Option<&str>)] = &[("nano", Some("1-1"), None)];
 
+    /// Nobody has removed anything with another transaction.
+    fn ask(open: &[Receipt], installed: &[InstalledPackage], has_ended: bool) -> Repair {
+        request(open, installed, has_ended, &|_, _| false)
+    }
+
     fn asked(repair: Repair) -> Wanted {
         match repair {
             Repair::Again(wanted) => wanted,
@@ -269,7 +297,7 @@ mod tests {
         let others = [package("bash", "1-1")];
         // Another transaction that has ended says nothing about the scripts of this one.
         for has_ended in [false, true] {
-            match request(&removed, &others, has_ended) {
+            match ask(&removed, &others, has_ended) {
                 Repair::NoWay(reason) => {
                     assert!(reason.starts_with("nano was removed"), "{reason}")
                 }
@@ -277,7 +305,7 @@ mod tests {
             }
         }
         let back = [package("bash", "1-1"), package("nano", "1-1")];
-        let wanted = asked(request(&removed, &back, true));
+        let wanted = asked(ask(&removed, &back, true));
         assert_eq!(
             wanted.words,
             ["do", "--action=reinstall", "nano-1-1.x86_64"]
@@ -285,10 +313,40 @@ mod tests {
         assert!(wanted.left_open.is_empty() && wanted.remarks.is_empty());
         // Another version of it has come with a transaction of its own.
         let newer = [package("nano", "3-1")];
-        assert!(matches!(request(&removed, &newer, true), Repair::Nothing));
+        assert!(matches!(ask(&removed, &newer, true), Repair::Nothing));
+        // Somebody has installed it again and removed it since, and only that one is settled.
+        let other = open(
+            "2",
+            &[("jq", Effect::Remove, REMOVED)],
+            &[("jq", Some("1-1"), None)],
+        );
+        let since = |id: &str, name: &str| (id, name) == ("1", "nano");
+        let settled = request(&removed, &others, true, &since);
+        assert!(matches!(settled, Repair::Nothing));
+        let both = [removed[0].clone(), other];
+        match request(&both, &others, true, &since) {
+            Repair::NoWay(reason) => assert!(reason.starts_with("jq was removed"), "{reason}"),
+            _ => panic!("nobody has finished the other one"),
+        }
         // It was still there when the operation stopped, so somebody has removed it since.
         let kept = [removal("1", &[])];
-        assert!(matches!(request(&kept, &others, true), Repair::Nothing));
+        assert!(matches!(ask(&kept, &others, true), Repair::Nothing));
+    }
+
+    #[test]
+    fn a_removal_names_the_script_that_failed() {
+        let mut failed = removal("1", GONE);
+        let step = "%postun(nano-1-1.x86_64) scriptlet failed, exit status 1";
+        failed.completion = Some(scud_core::Completion {
+            succeeded: true,
+            messages: Vec::new(),
+            failed_steps: vec![step.to_owned()],
+            new_configuration: Vec::new(),
+        });
+        match ask(&[failed], &[package("bash", "1-1")], true) {
+            Repair::NoWay(reason) => assert!(reason.ends_with(step), "{reason}"),
+            _ => panic!("the script would fail again"),
+        }
     }
 
     #[test]
@@ -296,7 +354,7 @@ mod tests {
         let install = open("2", &[("jq", Effect::Install, ActionCause::Requested)], &[]);
         let removed = removal("1", GONE);
         let installed = [package("bash", "1-1")];
-        let wanted = asked(request(&[removed.clone(), install], &installed, true));
+        let wanted = asked(ask(&[removed.clone(), install], &installed, true));
         assert_eq!(wanted.words, ["do", "--action=install", "jq-2-1.x86_64"]);
         assert_eq!(wanted.left_open, ["1"]);
         let [remark] = &wanted.remarks[..] else {
@@ -310,7 +368,7 @@ mod tests {
             &[("nano", Effect::Install, ActionCause::Requested)],
             &[],
         );
-        let wanted = asked(request(&[removed, again], &installed, true));
+        let wanted = asked(ask(&[removed, again], &installed, true));
         assert_eq!(wanted.words, ["do", "--action=install", "nano-2-1.x86_64"]);
         assert!(wanted.left_open.is_empty() && wanted.remarks.is_empty());
     }
@@ -326,7 +384,7 @@ mod tests {
         let update = |changed: &[_]| [open("1", &actions, changed)];
         let after = [package("new", "2-1")];
         let gone = update(&[came, ("old", Some("1-1"), None)]);
-        let wanted = asked(request(&gone, &after, false));
+        let wanted = asked(ask(&gone, &after, false));
         assert_eq!(
             wanted.remarks,
             ["the scripts of the removal of old, in whose place new comes, are not run again"]
@@ -334,7 +392,7 @@ mod tests {
         assert!(wanted.left_open.is_empty() && wanted.is_update);
         // The old one is still there, and RPM runs its scripts when it goes.
         let both = [package("new", "2-1"), package("old", "1-1")];
-        let wanted = asked(request(&update(&[came]), &both, false));
+        let wanted = asked(ask(&update(&[came]), &both, false));
         assert!(wanted.remarks.is_empty(), "{:?}", wanted.remarks);
     }
 }

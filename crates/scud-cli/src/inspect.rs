@@ -530,7 +530,7 @@ impl Private {
     }
 
     fn replaced(&self, text: &str) -> String {
-        let mut text = without_addresses(text);
+        let mut text = without_addresses(&without_bare_addresses(text));
         let mut paths: Vec<_> = self
             .shared
             .iter()
@@ -575,6 +575,56 @@ fn without_path(text: &str, path: &str, instead: &str) -> String {
         }
     }
     result + rest
+}
+
+/// Keeps the host of `alice@mirror.example:/a` and `mirror.example/a`, which have no `://`.
+fn without_bare_addresses(text: &str) -> String {
+    let mut result = String::new();
+    for word in text.split_inclusive(|c: char| c.is_whitespace() || "<>".contains(c)) {
+        let start = word.find(|c| !AFTER.contains(&c)).unwrap_or(word.len());
+        let (before, rest) = word.split_at(start);
+        let (body, after) = rest.split_at(end(rest));
+        match bare_address(body) {
+            Some(shown) => result += &format!("{before}{shown}{after}"),
+            None => result += word,
+        }
+    }
+    result
+}
+
+fn bare_address(word: &str) -> Option<String> {
+    if word.contains("://") {
+        return None;
+    }
+    let (user, address) = match word.split_once('@') {
+        Some((user, address)) if !user.is_empty() && !user.starts_with('/') => ("[...]@", address),
+        _ => ("", word),
+    };
+    let end = address.find(['/', '?', '#']).unwrap_or(address.len());
+    let (host, path) = address.split_at(end);
+    if is_domain(host) && path.len() > 1 {
+        return Some(format!("{user}{host}/[...]"));
+    }
+    // The form of `scp`, in which the host can be a single name. The path can have a `/` too.
+    let (host, path) = address.split_once(':')?;
+    let is_name = host.starts_with(|c: char| c.is_ascii_alphabetic()) && is_host(host);
+    (!user.is_empty() && is_name && !path.is_empty()).then(|| format!("{user}{host}:[...]"))
+}
+
+/// `mirror.example:8080` or `10.0.0.1`, and not a file or a version with dots in it.
+fn is_domain(text: &str) -> bool {
+    let (name, port) = text.split_once(':').unwrap_or((text, ""));
+    let labels: Vec<_> = name.split('.').collect();
+    let plain = |label: &&str| {
+        !label.is_empty() && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let is_number = |label: &&str| label.bytes().all(|byte| byte.is_ascii_digit());
+    let last = labels.last().copied().unwrap_or_default();
+    let is_top = last.len() > 1 && last.bytes().all(|byte| byte.is_ascii_alphabetic());
+    labels.len() > 1
+        && labels.iter().all(plain)
+        && (is_top || (labels.len() == 4 && labels.iter().all(is_number)))
+        && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Keeps `https://` and the host of each address.
@@ -855,9 +905,40 @@ mod tests {
                 "[https://mirror.example/[...]]",
             ),
             ("/srv/secret/a,secret/b, c", "[shared directory], c"),
+            (
+                "to me@mirror.example:/secret/repo, then",
+                "to [...]@mirror.example:/[...], then",
+            ),
+            ("'git@host:secret.git'", "'[...]@host:[...]'"),
+            (
+                "(me:pw@mirror.example/secret?token=1).",
+                "([...]@mirror.example/[...]",
+            ),
+            (
+                "Err:3 mirror.example:8080/secret noble",
+                "Err:3 mirror.example:8080/[...] noble",
+            ),
+            ("10.0.0.1/secret\nnext", "10.0.0.1/[...]\nnext"),
             ("", ""),
         ] {
             assert_eq!(private.replaced(text), expected, "{text}");
+        }
+        // What package managers print and what only looks like an address.
+        for text in [
+            "Get:1 noble-updates/main amd64 libjq1 amd64 1.7.1-3ubuntu0.24.04.4 [141 kB]",
+            "Setting up libc6:amd64 (2.39-0ubuntu8.6) ...",
+            "dpkg: error processing package nano (--configure):",
+            "Unpacking nano (7.2-2ubuntu0.1) over (7.2-2build1) ...",
+            "update-alternatives: using /bin/nano to provide /usr/bin/editor (editor) in auto mode",
+            "warning: /etc/nanorc installed as /etc/nanorc.pacnew",
+            "error: failed to prepare transaction (could not satisfy dependencies)",
+            "installing getty@tty1.service: unit getty@.service /usr/lib/systemd/system/getty@.service",
+            "==> Building image from preset: /etc/mkinitcpio.d/linux.preset: 'default'",
+            ">>> [RPM] %post(nano-0:8.5-1.fc45.x86_64) scriptlet failed, exit status 1",
+            "vim-minimal-2:9.2.1514-1.fc45.x86_64 from @System",
+            "usr/lib/libjq.so.1.0.4 python3.12/site-packages 1/2 and/or 2026.12/a",
+        ] {
+            assert_eq!(private.replaced(text), text);
         }
         assert!(is_version("2:9.2.1514-1.fc45~rc1+x_y"));
         for text in ["", "a b", "/etc/x", "a@b", "1\n2"] {

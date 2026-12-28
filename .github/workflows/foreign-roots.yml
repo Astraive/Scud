@@ -168,12 +168,22 @@ jobs:
   repair:
     name: Failures and repair on the runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - *checkout
       - *build
       - name: A full disk, a lost network, a stopped root and the way on
         run: python3 -B tests/foreign-root/run_host.py repair
+
+  repair-others:
+    name: Repair of Debian and Kali and more failures on the runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *build
+      - name: A stopped root, a missing file, one update of both, and a package manager that is killed
+        run: python3 -B tests/foreign-root/run_host.py repair-others
 
   arch-repair:
     name: Power cut and repair in an Arch VM

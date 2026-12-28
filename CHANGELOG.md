@@ -43,5 +43,8 @@
 - A full disk, a lost network and a power failure end with what really happened: the message has the cause if the package manager named one, a missing download changes nothing, and a change whose record cannot be written stays open until `scud reconcile` has looked.
 - **Changed:** a change that pacman had begun is `needs-repair` if nobody saw its end, also if no package differs yet. It used to be `not-applied` while a hook before the first package was running, or when such a hook made pacman give up. The same goes for dpkg after a script that failed.
 - Added a [support matrix](docs/reference/support-matrix.md) and the [reviews](docs/project/management/delivery/acceptance-gates.md#reviews) of the gates M1 to M5 by an independent AI agent. They are recommendations, and none of M1 to M5 has been decided.
+- `scud repair` installs a package again if one of its files is missing altogether in Ubuntu, Debian or Kali, and still ignores what the image left out on purpose. In Fedora, a removal that somebody has repeated and finished with DNF alone is no open operation any more, and an answer names the script that has failed. On Arch, the plan names a `post_install` that may not have run.
+- An approved plan for a Fedora environment is no longer refused as out of date only because DNF listed the same packages in another order.
+- `scud inspect --messages` also replaces the user and the path of addresses without `://`, such as `git@host:path`.
 
 No software releases have shipped.

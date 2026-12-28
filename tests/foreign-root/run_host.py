@@ -21,7 +21,7 @@ from exports import check_exports, check_fedora_exports
 from lifecycle import CREATE, Failed, Lab, check, expect, heading
 from packages import check_packages
 from recovery import check_recovery, check_runc
-from repair import check_repair
+from repair import check_others, check_repair
 from routing import check_routing
 from slice import check_slice
 
@@ -179,6 +179,9 @@ def main():
     if sys.argv[1:] == ["recovery"]:
         check_recovery(lab)
         check_runc(lab)
+        return
+    if sys.argv[1:] == ["repair-others"]:
+        check_others(lab)
         return
     if sys.argv[1:] == ["repair"]:
         def small():
