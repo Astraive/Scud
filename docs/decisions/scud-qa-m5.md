@@ -1,6 +1,6 @@
 # SCUD-QA-M5: records, recovery and their boundaries
 
-**Recommendation: No-go for now.** At `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C were corrected in [#244](https://github.com/Astraive/Scud/pull/244), which was merged on 28 December. Criterion 3 is still not met, because the limits have no issues. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M1 to M4 first. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M4 are not decided yet.
+**Recommendation: No-go for now.** At `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C were corrected in [#244](https://github.com/Astraive/Scud/pull/244), which was merged on 28 December. All jobs passed again on `main` at `33924f9d`, in one run of each workflow: [Arch root](https://github.com/Astraive/Scud/actions/runs/52298704728) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52298704729). Criterion 3 is still not met, because the limits have no issues. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M1 to M4 first. M0 was [decided as passed](scud-qa-m0.md) on 28 December 2026. This gate and M1 to M4 are not decided yet.
 
 | Field | Value |
 | --- | --- |
@@ -55,7 +55,7 @@ Every power cut is a killed QEMU process.
 | Criterion | Result |
 | --- | --- |
 | 1. A result for each cell, from runs of one commit, with each inventory before and after | Met by this page and the jobs above. The [receipts](../../tests/receipts/scud-txn-002.md) of the author name older commits. |
-| 2. Every mandatory row passes | **Not met** at `c442c661`: the rows about `scud update --all` and about the report. Met since #244. |
+| 2. Every mandatory row passes | **Not met** at `c442c661`: the rows about `scud update --all` and about the report. Met at `a959fba9`, and on `main` at `33924f9d`. |
 | 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met.** Finding A was corrected in #244. The limits below have neither an issue nor a deferral. |
 | 4. Open for missing evidence, with the smallest retest | Met by this page |
 
@@ -93,7 +93,7 @@ Every power cut is a killed QEMU process.
 
 ## Smallest retests
 
-The first four were made for #244, see above. They have to be green once more on `main` after its merge.
+The first four were made for #244, see above. They passed once more on `main` at `33924f9d`, after its merge: [every root in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52298704729/job/161739886067), [failures and repair on the runner](https://github.com/Astraive/Scud/actions/runs/52298704729/job/161739886274), [power cut and repair in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52298704729/job/161739886139). In that power cut Ubuntu had the usual end again.
 
 | Missing | Retest |
 | --- | --- |
