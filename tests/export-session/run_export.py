@@ -242,10 +242,15 @@ def observe_window(machine, host, export, application, bind, record):
     # The boundary: whoever opens the entry has no permission for the display.
     bind(export["files"][0]["path"], "export XAUTHORITY=/nowhere\n")
     refused = open_entry(machine, export["id"], root, application, 20)
-    record["withoutPermission"] = {"windows": refused["windows"], "program": refused["program"]}
+    ended = machine.user(f"podman events --stream=false --since {refused['started']} --filter container={container['Id']} "
+                         "--filter event=exec_died --format json")
+    codes = sorted({json.loads(line).get("ContainerExitCode") for line in ended.splitlines()})
+    record["withoutPermission"] = {"windows": refused["windows"], "exitCodes": codes}
+    print(json.dumps(record["withoutPermission"]))
+    # Scud's own questions end with 0. So the program was started, and gave up by itself.
+    require([] if any(codes) else [str(codes)], "without the user's permission for the display the program ends with a failure")
     require([] if not refused["windows"] and steady(machine) == empty else [str(refused["windows"])],
-            "without the user's permission for the display no window opens")
-    wait_for(lambda: not program_of(machine, refused["chain"].get("job", "none")), 30)
+            "and no window opens")
 
 
 def exported_entry(machine, pins, prepared, reboot):

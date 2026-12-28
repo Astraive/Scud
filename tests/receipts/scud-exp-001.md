@@ -108,6 +108,29 @@ The picture is what QEMU's graphics card showed, SHA-256 `0831c7174be2cea56dabbc
 
 **Attempts that stopped before:** twice to measure the inventory of the prepared host, which is pinned now. Twice because the editor and the desktop were both black, so that too few pixels differed; the desktop is grey now. Once because Podman had recorded the end of one command twice, both times with 0. Twice at Scud's own state directory and at the home that `scud env remove` keeps, which the test had not named. None needed a change of Scud.
 
+## A program with its own window
+
+The same test opened a second entry on 2026-12-28, at revision `9ba51516`, in [a disposable Arch VM](https://github.com/Astraive/Scud/actions/runs/52312766336/job/161787244777) under **KVM**, in the same X11 session. Before that it checked the editor again, with the same picture as above. This is Scud's own test too, and not the graphical M0 proof.
+
+![The screen of the virtual machine: the calculator galculator in a window of its own on a grey desktop](export-own-window.png)
+
+The picture has the SHA-256 `a79beec87ae96708527a82cc64b0769fedbe46099ccca6e135c24422de5fd7a8`.
+
+| Ticket | Expected | Observed |
+| --- | --- | --- |
+| GRANT-003, XDG-002 | Without a decision of the user there is no window. | `scud export galculator --desktop --env work`: `desktop-entry-unsupported`, and no file. With `--share display` it succeeded with the warning `display-shared`. The entry has `Terminal=false`. |
+| EXP-004 | One visible window belongs to the program of the export. | A key ran `gio launch` with the entry. One new window: `Galculator`, `IsViewable`. It names process 20, which is the number that `/usr/bin/galculator` had in the container, in the mount namespace of Scud's root with `ubuntu 24.04`. `galculator` 2.1.4-1.2build2 has the program, and `scud launch` with the ID of the export had started it. 113,439 pixels in the window were not as before. |
+| GRANT-003 | The root gets nothing of the session. | The program had `DISPLAY=:11177` and no `XAUTHORITY`. `/tmp/.X11-unix` of the root had only that socket, with mode 600. The session's display is `:0`. The one mount of the root was `/home`. |
+| EXP-004 | Closing it leaves nothing. | `Alt+F4` closed the window. The exit code was 0, every pixel was as before, and `/tmp/.X11-unix` of the root was empty. |
+| GRANT-003 | The user's own permission counts. | With `XAUTHORITY` leading nowhere, the same entry opened no window. |
+| EXP-004, XDG-005 | Only the entries go. | `scud unexport` kept no file of either. After a restart every launcher was as before. Empty directories for icons stayed. After the removal of the environment and Scud's records, the account and the host's packages were as before the first command. |
+
+**Attempts that stopped before:** one because the test asked the shell of the host for the sockets of the root, and one because it had not expected the empty directories for icons. None needed a change of Scud.
+
+Fixtures: [display.rs](../../crates/scud-runtime/src/display.rs) has a stand-in for an X server: the cookie of another machine, server or kind is not taken, the server gets the user's cookie in both orders of bytes and the program never sees it, an open file and 300,000 bytes arrive, and the socket goes with the program. [desktop.rs](../../crates/scud-cli/tests/exports/desktop.rs): `--share` with any other word is `share-refused`, without a screen nothing is started, and the same request without the word takes the screen back.
+
+**Not run:** Wayland and Xwayland, a desktop environment, Qt, a program of Fedora, Debian or Kali, a program that starts another one and ends, shared memory of a real X server, and graphics acceleration.
+
 ## Review record
 
 The command `jq-ubuntu-24.04` in the VM:
@@ -128,6 +151,6 @@ The test removed its environments and with them all exports, and found none of t
 
 ## Not run
 
-- A physical screen, a person in front of it, Wayland, the menu of a desktop environment, and another terminal than `xterm`. Opening a file with an entry was seen with a script in the place of the terminal only.
+- A physical screen, a person in front of it, Wayland, sound, the menu of a desktop environment, and another terminal than `xterm`. Opening a file with an entry was seen with a script in the place of the terminal only.
 - A physical computer.
 - Starting in the caller's directory (LAUNCH-003). It is a change of its own.
