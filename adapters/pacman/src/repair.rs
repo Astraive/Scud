@@ -175,6 +175,36 @@ fn done_again<'l>(log: &'l str, receipt: &Receipt) -> BTreeSet<&'l str> {
     done
 }
 
+/// The packages that an operation has installed for the first time, and whose `post_install`
+/// nobody saw finish. pacman writes a package down right before that script, so whatever it wrote
+/// after that is the sign.
+fn first_installed<'r>(log: &str, receipt: &'r Receipt) -> Vec<&'r str> {
+    let mark = mark(receipt.operation_id.as_deref().unwrap_or_default());
+    let own = lines(log)
+        .skip_while(|line| !line.is_start_of(&mark))
+        .skip(1)
+        .take_while(|line| !line.is_start());
+    let (mut finished, mut last) = (BTreeSet::new(), None);
+    for event in own.filter_map(|line| line.event()) {
+        let words: Vec<_> = event.splitn(3, ' ').collect();
+        match words[..] {
+            ["transaction", "completed"] => finished.extend(last.take()),
+            [
+                "installed" | "reinstalled" | "upgraded" | "downgraded" | "removed",
+                name,
+                version,
+            ] if version.starts_with('(') => finished.extend(last.replace(name)),
+            _ => {}
+        }
+    }
+    let changes = receipt.outcome.iter().flat_map(|outcome| &outcome.changes);
+    let new = changes.filter(|change| change.before.is_none());
+    let new = new.filter_map(|change| change.after.as_ref());
+    new.map(|package| package.name.as_str())
+        .filter(|name| !finished.contains(name))
+        .collect()
+}
+
 /// Why some removals stay open, and what ends that. Asking for the repair while the packages are
 /// installed needs nothing but them, even if the log does not go back that far any more.
 fn stays_open(removed: &[&str]) -> String {
@@ -302,6 +332,25 @@ impl PacmanBackend {
                     "the scripts and hooks of the removal of {}, in whose place {new} comes, are \
                      not run again",
                     gone.name
+                ));
+            }
+        }
+        let new = open
+            .iter()
+            .flat_map(|receipt| first_installed(&log, receipt));
+        let new: BTreeSet<_> = new.filter(|name| names.contains(name)).collect();
+        for package in installed
+            .iter()
+            .filter(|one| new.contains(one.name.as_str()))
+        {
+            let record = format!("local/{}-{}/install", package.name, package.version_raw);
+            let script = fs::read_to_string(database.join(record)).unwrap_or_default();
+            if script.contains("post_install") {
+                proposal.remarks.push(format!(
+                    "`post_install` of {0} may not have finished. pacman runs it only for a \
+                     package that is not installed, and `post_upgrade` now. To run it, remove {0} \
+                     after the repair and install it once more",
+                    package.name
                 ));
             }
         }
@@ -444,5 +493,44 @@ impl PacmanBackend {
         Ok(lines
             .map(|line| format!("this file is missing: {line}"))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn a_script_of_a_new_package_has_finished_if_pacman_went_on() {
+        let text = include_str!("../../synthetic/tests/results/install-receipt.json");
+        let mut result: Value = serde_json::from_str(text).unwrap();
+        let mut receipt = result["payload"]["receipt"].take();
+        receipt["operationId"] = json!("7");
+        let package = |name: &str| json!({ "name": name, "arch": "x86_64", "versionRaw": "1-1", "reason": "explicit" });
+        receipt["outcome"]["changes"] = json!([
+            { "before": null, "after": package("dep") },
+            { "before": null, "after": package("app") },
+            { "before": package("old"), "after": package("old") },
+        ]);
+        let receipt: Receipt = serde_json::from_value(receipt).unwrap();
+        let line =
+            |source: &str, text: &str| format!("[2026-12-22T14:07:00+0100] [{source}] {text}\n");
+        let start = line("PACMAN", &format!("Running 'pacman -S {}'", mark("7")));
+        let [dep, app] =
+            ["dep", "app"].map(|name| line("ALPM", &format!("installed {name} (1-1)")));
+        let said = line("ALPM-SCRIPTLET", "transaction completed");
+        let end = line("ALPM", "transaction completed");
+        let next = line("PACMAN", "Running 'pacman -S other'") + &end;
+        for (log, expected) in [
+            // The log does not go back that far.
+            (next.clone(), &["dep", "app"][..]),
+            ([&*start, &dep, &said, &next].concat(), &["dep", "app"]),
+            ([&*start, &dep, &app, &said].concat(), &["app"]),
+            ([&*start, &dep, &app, &end].concat(), &[]),
+        ] {
+            assert_eq!(first_installed(&log, &receipt), expected, "{log}");
+        }
     }
 }

@@ -659,6 +659,7 @@ version = "0.0.0"
 dependencies = [
  "rustix",
  "scud-core",
+ "serde_json",
  "tempfile",
 ]
 

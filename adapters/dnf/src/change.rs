@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use scud_core::{
     ActionCause, AuthorizedPlan, BackendFailure, Blocker, BlockerCode, ChangeRequest, Completion,
     Component, Digest, Effect, Ending, Evidence, Impact, Inputs, InstalledPackage, Leftovers,
-    PackageChange, Plan, Proposal, Repository, SignatureVerdict, SourceId, SourceTrust,
+    PackageChange, Plan, Proposal, Receipt, Repository, SignatureVerdict, SourceId, SourceTrust,
     TargetIdentity,
 };
 use scud_runtime::Finished;
@@ -204,8 +204,17 @@ impl DnfBackend<'_> {
                     fill(&mut proposal, solution, &used);
                 }
                 PackageChange::Repair(open) => {
-                    let has_ended = has_ended(root, progress)?;
-                    match repair::request(open, &installed, has_ended) {
+                    let history = history(root, progress)?;
+                    let removals = removals(root, &history, open, progress)?;
+                    let is_removed_since = |id: &str, name: &str| {
+                        let own = entry(&history, id).map(|entry| entry.id);
+                        own.is_some_and(|own| {
+                            let mut later = removals.iter().filter(|(id, _)| *id > own);
+                            later.any(|(_, removed)| removed == name)
+                        })
+                    };
+                    let has_ended = last_has_ended(&history);
+                    match repair::request(open, &installed, has_ended, &is_removed_since) {
                         Repair::Nothing => proposal.nothing_to_do = true,
                         Repair::NoWay(reason) => {
                             let code = BlockerCode::Incomplete;
@@ -575,6 +584,61 @@ fn history(root: &scud_runtime::Root, progress: Progress) -> Result<Vec<Entry>> 
     serde_json::from_str(&text).map_err(|_| malformed())
 }
 
+/// What DNF says about the packages of one transaction.
+#[derive(Debug, Deserialize)]
+struct Details {
+    id: u64,
+    packages: Vec<Change>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Change {
+    nevra: String,
+    action: String,
+}
+
+/// The packages that transactions with an end have removed, each with the number of the
+/// transaction, as far back as the oldest of these operations. DNF calls no transaction ended in
+/// which RPM did not come to the last script.
+fn removals(
+    root: &Root,
+    history: &[Entry],
+    open: &[Receipt],
+    progress: Progress,
+) -> Result<Vec<(u64, String)>> {
+    let is_removal = |receipt: &&Receipt| {
+        let mut actions = receipt.plan.proposal.actions.iter();
+        actions.any(|action| action.effect == Effect::Remove)
+    };
+    let ids = open.iter().filter(is_removal);
+    let ids = ids.filter_map(|receipt| receipt.operation_id.as_deref());
+    let Some(oldest) = ids.filter_map(|id| Some(entry(history, id)?.id)).min() else {
+        return Ok(Vec::new());
+    };
+    let ended = history
+        .iter()
+        .filter(|entry| entry.id > oldest && entry.status == "Ok");
+    let ended: Vec<_> = ended.map(|entry| entry.id.to_string()).collect();
+    if ended.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ended: Vec<_> = ended.iter().map(String::as_str).collect();
+    let question = r#"dnf5 --quiet history info --json "$@""#;
+    removed(&root.script(question, &ended, progress)?)
+}
+
+fn removed(text: &str) -> Result<Vec<(u64, String)>> {
+    let details: Vec<Details> = serde_json::from_str(text).map_err(|_| malformed())?;
+    let mut found = Vec::new();
+    for Details { id, packages } in details {
+        let removed = packages.iter().filter(|change| change.action == "Remove");
+        // The version, with its release and architecture, has no hyphen but the one between them.
+        let names = removed.filter_map(|change| change.nevra.rsplitn(3, '-').nth(2));
+        found.extend(names.map(|name| (id, name.to_owned())));
+    }
+    Ok(found)
+}
+
 /// RPM adds a package to its database after its files, so what stopped in the middle can look
 /// complete there. DNF writes that it starts before RPM does, and how it ended after the last
 /// script. A later transaction that ended is a repair.
@@ -685,6 +749,16 @@ mod tests {
         assert_eq!(entry(&history, "a-10").unwrap().status, "Ok");
         assert_eq!(entry(&history, "a-1").unwrap().status, "Started");
         assert!(entry(&history, "a").is_none());
+    }
+
+    #[test]
+    fn only_what_a_transaction_has_removed_is_gone_because_of_it() {
+        let text = r#"[{"id":7,"status":"Ok","packages":[
+            {"nevra":"python3-foo-0:1.0-2.fc45.noarch","action":"Remove","reason":"User","repository":"@System"},
+            {"nevra":"nano-0:8.5-1.fc45.x86_64","action":"Install","reason":"User","repository":"fedora"}]},
+            {"id":9,"packages":[]}]"#;
+        assert_eq!(removed(text).unwrap(), [(7, "python3-foo".to_owned())]);
+        assert!(removed("{}").is_err());
     }
 
     #[test]

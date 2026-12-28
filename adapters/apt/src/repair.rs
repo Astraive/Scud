@@ -46,10 +46,14 @@ test -z "$stuck" || (
     dpkg --force-confdef --force-confold --configure --pending &&
     { test -z "$dependencies" || apt-mark auto $dependencies > /dev/null; }"#;
 
-/// Prints each file of some packages that has other contents than the packaged ones, with a mark
-/// for configuration files. A missing one says nothing, because the images leave out some.
-const CHANGED: &str = r#"for name; do
-    dpkg --verify "$name" | sed -n "s|^..5...... |$name |p"
+/// Prints dpkg's rules about the files that it leaves out, an empty line, and each file of some
+/// packages that has other contents than the packaged ones or is missing, with a mark for
+/// configuration files. dpkg reads the files with its rules in the order of their names.
+const CHANGED: &str = r#"sed -n 's/^ *\(path-[a-z]*\)[ =]*/\1 /p' $(LC_ALL=C ls /etc/dpkg/dpkg.cfg.d/* 2> /dev/null) \
+    /etc/dpkg/dpkg.cfg /dev/null
+echo
+for name; do
+    dpkg --verify "$name" | sed -n "s|^..5...... |$name |p; s|^missing   |missing $name |p"
 done"#;
 
 /// The package lists, and what keeps Scud from using them.
@@ -224,12 +228,55 @@ pub fn plan(
     Ok(())
 }
 
-/// The packages in lines like `libjq1   /usr/lib/libjq.so` and `nano c /etc/nanorc`. Somebody may
-/// have changed a configuration file.
+/// The packages in lines like `libjq1   /usr/lib/libjq.so`, `missing libjq1   /usr/lib/libjq.so` and
+/// `nano c /etc/nanorc`. Somebody may have changed or deleted a configuration file, and dpkg itself
+/// has left out what its rules say, such as the documentation.
 fn damaged(changed: &str) -> BTreeSet<String> {
-    let lines = changed.lines().filter_map(|line| line.split_once(' '));
-    let lines = lines.filter(|(_, rest)| !rest.starts_with("c "));
-    lines.map(|(name, _)| name.to_owned()).collect()
+    let (rules, files) = changed.split_once("\n\n").unwrap_or(("", changed));
+    let rules: Vec<_> = rules
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    let mut found = BTreeSet::new();
+    for line in files.lines() {
+        let missing = line.strip_prefix("missing ");
+        let Some((name, rest)) = missing.unwrap_or(line).split_once(' ') else {
+            continue;
+        };
+        let is_left_out = missing.is_some() && is_left_out(rest.trim_start(), &rules);
+        if !rest.starts_with("c ") && !is_left_out {
+            found.insert(name.to_owned());
+        }
+    }
+    found
+}
+
+/// Whether dpkg does not unpack a file. The last rule that fits decides.
+fn is_left_out(path: &str, rules: &[(&str, &str)]) -> bool {
+    let mut rules = rules.iter().rev();
+    let last = rules.find(|(_, pattern)| fits(pattern, path));
+    last.is_some_and(|(rule, _)| *rule == "path-exclude")
+}
+
+/// The patterns of dpkg, in which `*` also stands for `/`. One with a set of characters or an
+/// escaped one, which no image has, fits everything, so that nothing is called damaged by mistake.
+fn fits(pattern: &str, path: &str) -> bool {
+    if pattern.contains(['[', '\\']) {
+        return true;
+    }
+    match pattern.split_at_checked(1) {
+        None => path.is_empty() && pattern.is_empty(),
+        Some(("*", rest)) => {
+            let mut ends = path.char_indices().map(|(at, _)| at).chain([path.len()]);
+            ends.any(|at| fits(rest, &path[at..]))
+        }
+        Some((first, rest)) => {
+            let mut left = path.chars();
+            let next = left.next();
+            (first == "?" && next.is_some() || next.is_some_and(|one| first == one.to_string()))
+                && fits(rest, left.as_str())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -241,7 +288,32 @@ mod tests {
     #[test]
     fn a_changed_configuration_file_is_no_damage() {
         let text = "libjq1   /usr/lib/libjq.so\nnano c /etc/nanorc\nlibjq1   /usr/lib/other\n";
-        assert_eq!(damaged(text), ["libjq1".to_owned()].into());
+        assert_eq!(damaged(&format!("\n{text}")), ["libjq1".to_owned()].into());
+        assert_eq!(damaged("\nmissing nano c /etc/nanorc\n"), BTreeSet::new());
+    }
+
+    #[test]
+    fn a_missing_file_is_damage_unless_dpkg_left_it_out() {
+        // The rules of Ubuntu's image, and one of somebody else.
+        let rules = "path-exclude /usr/share/man/*\npath-exclude /usr/share/doc/*\n\
+            path-include /usr/share/doc/*/copyright\npath-include /usr/share/doc/*/changelog.Debian.*\n\
+            path-exclude /opt/?/data\n";
+        for (path, is_damaged) in [
+            ("/usr/bin/nano", true),
+            ("/usr/share/man/man1/nano.1.gz", false),
+            ("/usr/share/doc/nano/examples/a", false),
+            ("/usr/share/doc/nano/copyright", true),
+            ("/usr/share/doc/nano/changelog.Debian.gz", true),
+            ("/opt/a/data", false),
+            ("/opt/ab/data", true),
+            ("/opt/a/data/more", true),
+        ] {
+            let found = damaged(&format!("{rules}\nmissing nano   {path}\n"));
+            assert_eq!(found.contains("nano"), is_damaged, "{path}");
+        }
+        // Without a rule there is no reason for a missing file.
+        assert!(!damaged("\nmissing nano   /usr/share/man/a\n").is_empty());
+        assert!(damaged("path-exclude /usr/[a-z]*\n\nmissing nano   /opt/a\n").is_empty());
     }
 
     #[test]
