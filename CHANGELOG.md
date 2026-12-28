@@ -6,6 +6,7 @@
 - Added a [walkthrough](docs/try-scud.md), and the README says what works and what does not.
 - Recorded the approved command-line run of the proof with existing tools: an Arch host started the `jq` of an Ubuntu guest, and its own packages stayed the same. No Scud command took part.
 - Recorded the approved graphical run of the same proof: a calculator of the Ubuntu guest opened one window in a session of the Arch host and closed normally. The host was a virtual machine without a physical screen, and no Scud command took part.
+- An independent AI agent decided the [M0 gate](docs/decisions/scud-qa-m0.md) as passed: existing tools can start commands and windows of another distribution while the host keeps its own packages. This is no claim about Scud.
 - Added the Rust workspace with a read-only `scud` command line, versioned settings and JSON results.
 - Added `scud search`, `scud info` and `scud list` for the native packages of an Arch system, read through pacman 7 without changing anything. `scud list` keeps a dated record and shows what changed outside Scud.
 - Added `scud env`, which checks whether a machine can hold environments of other distributions, and creates, rebuilds, renames and removes Ubuntu 24.04 environments in rootless Podman 4.9 or 6.2.

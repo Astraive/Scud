@@ -4,7 +4,7 @@ A gate answers a specific question about **one named target and revision**. A re
 
 ## M0: separate inventories and transparent launch
 
-The [existing-tool proof](../../../architecture/environment-architecture.md#16-proof-of-concept) tests feasibility with an approved disposable Linux environment. It does not test a Scud binary.
+The [existing-tool proof](../../../architecture/environment-architecture.md#16-proof-of-concept) tests feasibility with an approved disposable Linux environment. It does not test a Scud binary. The [decision](../../../decisions/scud-qa-m0.md) of 2026-12-28 has the result and its limits.
 
 | Criterion | Required receipt | Insufficient on its own |
 | --- | --- | --- |
