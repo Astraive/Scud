@@ -9,6 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PLAIN = "chore(git): add repository hooks"
+CLAUDE = "Co-authored-by: Claude <noreply@anthropic.com>"
 
 
 class Hooks(unittest.TestCase):
@@ -88,6 +89,27 @@ class Hooks(unittest.TestCase):
                         PLAIN + "\n\n  Co-AUTHORED-by: Someone <someone@example.org>"):
             with self.subTest(message=message):
                 self.assertIn("ERROR", self.commit(message, fails=True))
+
+    def test_only_claude_may_be_coauthor(self):
+        self.install()
+        for message in (PLAIN + "\n\n" + CLAUDE, PLAIN + "\n\nDetails.\n\nRefs #1\n" + CLAUDE):
+            with self.subTest(message=message):
+                self.commit(message)
+                self.assertEqual(self.git("log", "-1", "--format=%B"), message)
+        for tail in (CLAUDE + "\n" + CLAUDE, CLAUDE + "\nRefs #1", CLAUDE.replace("Claude", "Claude Model"),
+                     CLAUDE.replace("anthropic.com", "example.org"), CLAUDE.lower(), "  " + CLAUDE,
+                     "Co-authored-by: Someone <someone@example.org>\n" + CLAUDE):
+            with self.subTest(tail=tail):
+                self.assertIn(CLAUDE, self.commit(PLAIN + "\n\n" + tail, fails=True))
+
+    def test_coauthor_above_the_comments_of_an_editor(self):
+        self.install()
+        self.commit(PLAIN + "\n\n" + CLAUDE)
+        self.env["GIT_EDITOR"] = "true"
+        (self.repo / "notes.txt").write_text("staged\n")
+        self.git("add", "notes.txt")
+        self.git("commit", "--amend", "--verbose")
+        self.assertEqual(self.git("log", "-1", "--format=%B"), PLAIN + "\n\n" + CLAUDE)
 
     def test_index_not_worktree(self):
         self.install()

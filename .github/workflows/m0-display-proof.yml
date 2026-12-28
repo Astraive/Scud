@@ -3,7 +3,7 @@ name: M0 display proof
   pull_request:
     paths:
       - tests/display/**
-      - tests/receipts/m0-display-rehearsals.json
+      - tests/receipts/m0-display-*.json
       - docs/decisions/scud-display-001.md
       - .github/workflows/m0-display-proof.yml
   workflow_dispatch:

@@ -37,7 +37,7 @@ The graphical manifest is used now, by a [rehearsal](scud-display-001.md) of its
 | Mounts of the approved guest (VM) | Only declared paths, and no ordinary home. | 13 bind-mount sources, all declared. The only home was the synthetic `/home/scudlab`. |
 | A manifest that maps an ordinary home (fixture, run in the same job) | A home with personal data disqualifies the target. | Refused, as on 2026-12-22. |
 
-The session of the graphical run is still seen in rehearsals only. An approved graphical run is **Not run**; it needs [its own approval](../../docs/decisions/scud-display-001.md).
+On that date the session of the graphical run had been seen in rehearsals only. The [approved graphical run](scud-feas-003.md) followed on 2026-12-27, with [its own approval](../../docs/decisions/scud-display-001.md).
 
 ## Review record
 

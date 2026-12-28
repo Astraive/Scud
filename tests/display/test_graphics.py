@@ -1,5 +1,5 @@
 """Offline checks: python3 -B -m unittest discover -s tests/display -v. All data is synthetic, except the
-records of the rehearsals."""
+records of the rehearsals and of the approved run."""
 
 import hashlib
 import json
@@ -179,6 +179,58 @@ class Rehearsals(unittest.TestCase):
     def test_the_picture_is_the_one_of_the_record(self):
         picture = (self.RECEIPTS / "m0-display-window.png").read_bytes()
         self.assertEqual(hashlib.sha256(picture).hexdigest(), self.A["observations"]["screen"]["pngSha256"])
+
+
+class Approved(unittest.TestCase):
+    """The committed record of the approved run, as its log printed it."""
+    RECORD = json.loads((Rehearsals.RECEIPTS / "m0-display-approved.json").read_text())
+    RUN, SEEN = RECORD["run"], RECORD["observations"]
+
+    def test_the_approval_is_the_documented_text_for_this_display(self):
+        text = (HERE.parents[1] / "docs/decisions/scud-display-001.md").read_text()
+        body = text.split("```text\n")[1].split("\n```")[0].replace("@<login>", self.RUN["baselineOwner"])
+        # Equal hashes: the comment had exactly this target ID, this scope and this baseline owner.
+        self.assertEqual(evidence.sha256(body), self.RUN["approvalBodySha256"])
+        comment = {"issue_url": "issue", "author_association": "MEMBER", "created_at": "t", "updated_at": "t",
+                   "body": body}
+        self.assertEqual(
+            graphics.approval_problems(comment, "issue", self.RUN["targetId"], evidence.APPROVED_REF), [])
+        self.assertEqual(self.RUN["targetId"], evidence.sha256((HERE / "display.json").read_text()))
+        self.assertEqual((self.RUN["status"], self.RUN["baseTargetId"]), ("approved", DISPLAY["baseTargetId"]))
+        self.assertRegex(self.RUN["approval"], r"^https://github\.com/Astraive/Scud/issues/8#issuecomment-\d+$")
+
+    def test_the_steps_are_in_the_required_order(self):
+        times = [self.RUN["approvedAt"], self.RUN["preparationCutoff"], self.RUN["startedAt"],
+                 self.SEEN["installedAt"], self.RECORD["teardown"]["tornDownAt"]]
+        self.assertEqual(times, sorted(times))
+
+    def test_what_it_saw_is_accepted(self):
+        seen, application = self.SEEN, DISPLAY["application"]
+        allocation = json.loads((HERE.parent / "proof/allocation-gui.json").read_text())
+        self.assertEqual(evidence.allocation_problems(allocation, seen["sharedPaths"]), [])
+        self.assertEqual({self.RUN["preparedInventorySha256"], *seen["nativeInventorySha256"].values()},
+                         {DISPLAY["preparedInventorySha256"]})
+        self.assertEqual(set(seen["nativeInventorySha256"]), {"beforeGuest", "afterInstall", "beforeCleanup", "afterCleanup"})
+        self.assertEqual([change.split()[0] for change in seen["guestDelta"]], [application["package"], "libquadmath0"])
+        self.assertEqual(graphics.session_problems(seen["session"], DISPLAY["session"]), [])
+        self.assertEqual(graphics.window_problems(seen["window"], seen["process"], seen["container"], application,
+                                                  "24.04", seen["changedPixels"]), [])
+        self.assertEqual(graphics.close_problems({}, False, seen["close"]["exitCodes"], seen["close"]["pixelsLeft"]), [])
+        self.assertIn(f" -n {seen['containerName']} ", seen["entry"]["exec"][0])
+        self.assertLessEqual({seen["entry"]["path"], f"container:{seen['container']['id']}"}, set(seen["owned"]))
+
+    def test_the_committed_picture_is_what_its_screen_showed(self):
+        picture = (Rehearsals.RECEIPTS / "m0-display-window.png").read_bytes()
+        self.assertEqual(hashlib.sha256(picture).hexdigest(), self.SEEN["screen"]["pngSha256"])
+
+    def test_its_teardown_settles_no_other_run(self):
+        cli = json.loads((Rehearsals.RECEIPTS / "m0-cli-approved.json").read_text())
+        self.assertEqual(evidence.discharge_problems(self.RUN, self.RECORD["teardown"]), [])
+        for other in (Rehearsals.A, Rehearsals.B, cli):
+            for run, teardown in ((other["run"], self.RECORD["teardown"]), (self.RUN, other["teardown"])):
+                problems = evidence.discharge_problems(run, teardown)
+                self.assertIn("runId differs or is missing", problems)
+                self.assertIn("overlayId differs or is missing", problems)
 
 
 if __name__ == "__main__":
