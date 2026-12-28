@@ -1,6 +1,15 @@
 # SCUD-DISPLAY-001: display session of the graphical proof
 
-**Proposed. Nobody has approved it.** [Issue #15](https://github.com/Astraive/Scud/issues/15). A graphical run needs a named interactive session that nobody uses for anything else. This page defines one inside the disposable virtual machine, and has the text with which the repository owner would approve it. The [harness](../../tests/display/run_display.py) runs as a rehearsal until then. A rehearsal tests the harness. It is no result of [#8](https://github.com/Astraive/Scud/issues/8), and says `rehearsal` in its record.
+**Approved on 2026-12-27 for one graphical run, and used by that run on the same day.** [Issue #15](https://github.com/Astraive/Scud/issues/15). A graphical run needs a named interactive session that nobody uses for anything else. This page defines one inside the disposable virtual machine, and has the text that the repository owner agreed to. It covers nothing else.
+
+| Approval | Value |
+| --- | --- |
+| Comment | [8123692487](https://github.com/Astraive/Scud/issues/8#issuecomment-8123692487) on issue #8, unedited; GitHub names no app for it. Its text is [the one below](#what-the-owner-would-post) with `@NeerajCodz` in the last line, SHA-256 `9459e820f9202ae1059df0409870f5230963de2b868538b3444eeceac63c0097`. |
+| Account and time | `NeerajCodz`, a member of the organization, `2026-12-27T15:22:26Z` |
+| Accountable person | `@NeerajCodz`, named in the comment as the baseline owner |
+| Run | [gui-52139534296-1](https://github.com/Astraive/Scud/actions/runs/52139534296) at `c442c6619a14845870f02e27bbc191d114f3d838`: the [receipt](../../tests/receipts/scud-feas-003.md) and the [record](../../tests/receipts/m0-display-approved.json) |
+
+The approval is used up. Another approved run needs a new comment. Without one, the [harness](../../tests/display/run_display.py) runs as a rehearsal. A rehearsal tests the harness. It is no result of [#8](https://github.com/Astraive/Scud/issues/8), and says `rehearsal` in its record.
 
 ## The session
 
@@ -38,7 +47,7 @@ Scope: Graphical run only
 Baseline owner: @<login>
 ```
 
-Then start the workflow **M0 display proof** on `main` with that comment's ID as `approval-comment`. The ID is the SHA-256 of `display.json`, so any change needs a new approval. The [rules for the comment](scud-lab-001-approval.md#what-the-owner-would-post) are those of the CLI run, and an approval of either run is none of the other. The CLI run came first, with [its own approval](scud-lab-001-approval.md) of the pair for that run only. The harness does not check that: before starting the graphical run, a person has to check that the CLI approval and [its run](https://github.com/Astraive/Scud/actions/runs/51797511505) exist. This text still has to be posted.
+Then start the workflow **M0 display proof** on `main` with that comment's ID as `approval-comment`. The ID is the SHA-256 of `display.json`, so any change needs a new approval. The [rules for the comment](scud-lab-001-approval.md#what-the-owner-would-post) are those of the CLI run, and an approval of either run is none of the other. The CLI run came first, with [its own approval](scud-lab-001-approval.md) of the pair for that run only. The harness does not check that: before starting a graphical run, a person has to check that the CLI approval and [its run](https://github.com/Astraive/Scud/actions/runs/51797511505) exist. For the approved run they did, since 2026-12-24 and 2026-12-25.
 
 ## Limits
 
