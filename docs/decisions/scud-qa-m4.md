@@ -1,6 +1,6 @@
 # SCUD-QA-M4: exports, ownership and the first slice
 
-**Recommendation: Pass for commands and programs that run in a terminal, once M0 to M3 are decided and programs with windows have a recorded disposition.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed. The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet. Nothing here replaces that decision.
+**Recommendation: Pass for commands and programs that run in a terminal, once M0 to M3 are decided and programs with windows have a recorded disposition.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed ([receipt](../../tests/receipts/scud-feas-003.md)). The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet. Nothing here replaces that decision.
 
 | Field | Value |
 | --- | --- |

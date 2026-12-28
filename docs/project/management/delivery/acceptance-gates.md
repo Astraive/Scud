@@ -33,7 +33,7 @@ For portability, distinguish a declarative manifest from a resolved lock, an off
 
 ## Reviews
 
-Each page is the review of an independent AI agent, not of a person, and only a recommendation. **No gate has been decided**, M0 included, whose [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) was made on 27 December. A gate counts only after the ones before it. Whoever decides one writes the decision, the date and who made it into the last column before its issue is closed. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
+Each page is the review of an independent AI agent, not of a person, and only a recommendation. **No gate has been decided**, M0 included, whose [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) was made on 27 December ([receipt](../../../../tests/receipts/scud-feas-003.md)). A gate counts only after the ones before it. Whoever decides one writes the decision, the date and who made it into the last column before its issue is closed. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
 
 | Gate | Recommendation on 27 December 2026 | Decision |
 | --- | --- | --- |
