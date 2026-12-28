@@ -17,6 +17,8 @@ SEVERAL = "test $(cat /var/lib/dpkg/status /var/lib/dpkg/updates/* 2> /dev/null 
 TWICE = "rpm -qa --queryformat '%{NAME}\\n' | grep -v gpg-pubkey | sort | uniq -d | grep -q ."
 # How many transactions have no end. DNF writes down that one begins before RPM starts.
 BEGUN = "dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l"
+# One more than there were. One that was cut off never gets an end.
+BEGINS = f"test $({BEGUN}) -gt $(cat /root/begun)"
 INCOMPLETE = "dpkg-query -W -f '${Package} ${db:Status-Status}\\n' | grep -v ' installed$\\| config-files$' | cut -d ' ' -f 1"
 # Every state that dpkg leaves behind, with a package of `build-essential` for each, and how a repair ends it. While dpkg
 # replaces files, and in the script before that, the package has the flag `reinstreq`, and dpkg configures no such package.
@@ -425,7 +427,9 @@ def full_records(subject, package):
     expect(subject.inside(count) == started and subject.native() == before, f"so {subject.tool} was not started, as its own log shows")
     lab.text(f"rm {place}/filler")
 
-    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED if has_apt else f"{BEGUN} | grep -qx 1")
+    if not has_apt:
+        subject.inside(f"{BEGUN} > /root/begun")
+    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED if has_apt else BEGINS)
     lab.user(f"head -c 10M /dev/zero > {place}/filler")
     result = subject.come_back()
     subject.says(result)
@@ -575,10 +579,12 @@ def a_file_is_gone(subject):
 
 def killed_alone(subject, package):
     """The package manager of a root is gone, and Scud and the root are still there."""
-    program, moment = ("dpkg", UNPACKED) if subject.tool == "apt" else ("dnf5", f"{BEGUN} | grep -qx 1")
+    program, moment = ("dpkg", UNPACKED) if subject.tool == "apt" else ("dnf5", BEGINS)
     heading(f"{subject.name}: {program} alone is killed")
     host, before = subject.lab.host(), subject.native()
     plan = subject.plan(f"install {package}")
+    if program == "dnf5":
+        subject.inside(f"{BEGUN} > /root/begun")
     subject.behind(f"install {package} --plan {plan['id']}", moment)
     print("     " + subject.lab.operator(f"sudo pkill --signal KILL --exact {program}; echo ended with $?").stdout.strip())
     result = subject.come_back()
