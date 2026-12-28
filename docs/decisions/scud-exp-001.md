@@ -67,7 +67,7 @@ Choices that were not taken: sharing `/tmp/.X11-unix` as other tools do, because
 ## Limits
 
 - **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. A program starts in the directory of its caller if that is in a shared one, and in `/home` otherwise. Its arguments stay as they are, so a file has to be named relative to that directory: an editor that is opened with a complete path of the host finds nothing under it.
-- **A program with a window needs an X11 server on the host.** In a Wayland session that is Xwayland, which was not tested. There is no sound, no D-Bus, no clipboard manager and no portal of the desktop, so a dialog of the program shows the files of the environment.
+- **A program with a window needs an X11 server on the host.** In a Wayland session that is Xwayland, which was not tested. There is no sound, no D-Bus and no portal of the desktop, so a dialog of the program shows the files of the environment.
 - **A program that starts another one and ends takes the screen with it**, because the way to the screen ends with the program that the export started.
 - An X server can hand a program a file of the graphics card, and Scud passes on whatever files the server sends. The environment has no driver for it. Acceleration was not tested.
 - If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
