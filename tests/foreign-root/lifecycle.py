@@ -304,7 +304,7 @@ def shares(lab):
                           (f"project={home}/scud-lab/link", "hidden directory"), ("project=/etc", "not yours"),
                           ("project=/run/user/$(id -u)", "sockets"),
                           (f"project={home}/scud-lab --share project={home}/scud-lab/app", "one inside the other"),
-                          ("home", "keys and passwords"), ("display", "on the host"), ("devices", "on the host")):
+                          ("home", "keys and passwords"), ("display", "scud export"), ("devices", "on the host")):
         refused = lab.scud(f"{create} --share {asked} --yes")
         message = refused["diagnostics"][0]["message"]
         expect(refused["codes"] == ["share-refused"] and reason in message and lab.held() == held, f"--share {asked}: {message}")
