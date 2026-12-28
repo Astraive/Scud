@@ -681,6 +681,8 @@ def before_power_cut(lab, distribution):
     if subject.tool == "apt":
         # There are few packages, and the update must not be over before the power fails.
         subject.holds_up("update", "hello")
+        # That can be the first package, and then dpkg unpacks none before it.
+        moment = f"test -e /root/waits || {UNPACKED}"
     lab.user(f"nohup scud update --no-checkpoint --env {subject.name} --plan {plan['id']} > /dev/null 2>&1 & "
              f"until podman exec {subject.root} sh -c {shlex.quote(moment)} 2> /dev/null; do :; done")
     return subject, before
