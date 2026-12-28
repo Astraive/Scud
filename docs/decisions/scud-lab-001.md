@@ -1,6 +1,6 @@
 # SCUD-LAB-001: disposable Arch host and Ubuntu guest
 
-**Approved on 2026-12-24 for one CLI run, which was made on 2026-12-25.** The [approved sheet](#2026-12-25-utc-approved-sheet) is at the end; the sections before it are kept as they were written. The graphical run is not approved. [Issue #10](https://github.com/Astraive/Scud/issues/10) is the target-selection part of [SCUD-FEAS-001](https://github.com/Astraive/Scud/issues/6). An experiment stays blocked until the owner approves the exact pair for it. This is an [existing-tool proof](../architecture/environment-architecture.md#16-proof-of-concept), not an implementation of Scud.
+**Approved on 2026-12-24 for one CLI run, which was made on 2026-12-25.** The [approved sheet](#2026-12-25-utc-approved-sheet) is at the end; the sections before it are kept as they were written. The graphical run on the same pair has [an approval of its own](scud-display-001.md). [Issue #10](https://github.com/Astraive/Scud/issues/10) is the target-selection part of [SCUD-FEAS-001](https://github.com/Astraive/Scud/issues/6). An experiment stays blocked until the owner approves the exact pair for it. This is an [existing-tool proof](../architecture/environment-architecture.md#16-proof-of-concept), not an implementation of Scud.
 
 ## Candidate inputs
 
