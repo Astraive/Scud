@@ -28,5 +28,6 @@ Nothing here has been released. The first two pages are about what `main` does. 
 - [Debian decision](decisions/scud-debian-001.md), [Kali decision](decisions/scud-rolling-001.md): which release, which archive, and until when
 - [Fedora decision](decisions/scud-rpm-001.md): how Scud plans and applies a change with DNF and RPM
 - [Access decision](decisions/scud-grant-001.md): what an environment can reach of the machine, and which packages belong to the host
+- [Receipts](../tests/receipts/README.md): the observations of each run, and the present ID of the commits that they name
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)
