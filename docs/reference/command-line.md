@@ -188,7 +188,7 @@ sudo scud repair       # the same, with the question whether to do it
 - **pacman's lock after a power failure.** Scud blocks the plan with `lock-left-behind` and leaves the file where it is. Make sure that no package manager runs, delete it, and repeat the command.
 - **An Arch machine that does not start any more.** While pacman updates the kernel, there is none in `/boot`. If the power fails then, start a rescue system, change into the installed one with `arch-chroot`, and run these commands there.
 - **Repeating an interrupted installation** in Ubuntu, Debian and Kali is still up to you if its package had not had its turn: a repair completes what was begun, and says so.
-- **An interrupted removal.** If the package is still there, a repair installs it again, so that it is whole. If it is gone and pacman was stopped in its last hook, no repair can run that hook. The operation stays open, also if the repair finishes others, and the answer says how you can end it: install the package once more, ask for the repair, and remove it after that.
+- **An interrupted removal.** If the package is still there, a repair installs it again, so that it is whole. If it is gone and pacman was stopped in its last hook, or RPM in its last script, no repair can run the rest. The operation stays open, also if the repair finishes others, and the answer says how you can end it, with one more installation and removal of the package.
 
 ### A report for somebody else
 

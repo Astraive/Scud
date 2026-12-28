@@ -623,6 +623,12 @@ def wherever(root):
                     shown = lab.scud("repair", "--dry-run")["payload"]
                     expect((shown["repairs"], shown["plan"].get("leftOpen", [])) == (first, second),
                            "the plan names what it finishes and what stays open")
+                    name, script = moment.split(" ", 1)
+                    unsure = [one for one in shown["plan"].get("remarks", []) if one.startswith("`post_install` of ")]
+                    if script == "post_install":
+                        expect(len(unsure) == 1 and f"remove {name} after" in unsure[0], f"and the script that may be missing: {unsure}")
+                    elif moment in (FIRST, LAST):
+                        expect(unsure == [], "and no script is missing")
                     result = lab.scud("repair", "--plan", shown["plan"]["id"])
                     expect(result["status"] == "success" and result["payload"]["receipt"]["repairs"] == first, "it succeeds")
                 expect(lab.own_packages() == expected, f"pacman has {', '.join(sorted(expected))}, each with its reason")
