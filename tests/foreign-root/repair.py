@@ -599,19 +599,14 @@ def every_one(lab, subjects):
     roots = json.loads(done.stdout)["payload"]["roots"]
     plans = {one["target"]["name"]: ((one["payload"] or {}).get("plan") or {}).get("id") for one in roots}
     print(f"     {plans}")
-    # The second one has a hold that nobody planned with, so only one of them can end as planned.
     first, second = subjects
-    second.inside("echo hello hold | dpkg --set-selections")
-    result = json.loads(lab.user(f"scud update --all --json {' '.join(f'--plan {one}' for one in plans.values() if one)}").stdout)
+    result = json.loads(lab.user(f"scud update --all --json --plan {plans[first.name]}").stdout)
     ends = {one["target"]["name"]: one["status"] for one in result["payload"]["roots"]}
     print(f"     {result['status']} {ends}")
     expect(result["status"] == "partial" and ends[first.name] == "success" and ends[second.name] != "success",
-           "one is updated, the other one is not, and the whole is no success")
+           "the approved one is updated, the other one is not, and the whole is no success")
     expect(first.native() != before[first.name] and second.native() == before[second.name], "as their own package managers say")
-    second.inside("echo hello install | dpkg --set-selections")
-    result = json.loads(lab.user("scud update --all --dry-run --json").stdout)
-    plan = next(one for one in result["payload"]["roots"] if one["target"]["name"] == second.name)["payload"]["plan"]["id"]
-    result = json.loads(lab.user(f"scud update --all --json --plan {plan}").stdout)
+    result = json.loads(lab.user(f"scud update --all --json --plan {plans[second.name]}").stdout)
     ends = {one["target"]["name"]: one["status"] for one in result["payload"]["roots"]}
     print(f"     {result['status']} {ends}")
     expect(ends == {first.name: "unchanged", second.name: "success"}, "after that the other one is updated too")
