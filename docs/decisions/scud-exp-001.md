@@ -73,6 +73,7 @@ Choices that were not taken: sharing `/tmp/.X11-unix` as other tools do, because
 - If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
 - **A condition of a Fedora package counts by names alone.** In `(a if b < 2)`, `b` counts with every version, so `scud why` can name a package that does not need `a` now. With `(a unless b >= 2)` it can leave out one that does. DNF checks the versions itself before a removal.
 - Only environments have exports. A package of the host needs none.
+- The directories for icons that Scud has made stay, without a file of Scud in them.
 - The record is per user. There are no exports for all users of a machine.
 - `scud launch` asks dpkg or RPM before each start, which costs a fraction of a second beside the start of an idle root.
 - Exports of a removed environment are retired by `scud env remove`. If its record is lost another way, they stay, start nothing and are reported by `scud exports`.
