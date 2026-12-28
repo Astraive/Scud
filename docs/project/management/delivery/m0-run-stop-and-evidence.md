@@ -2,12 +2,12 @@
 
 This is the evidence protocol for [SCUD-FEAS-001](https://github.com/Astraive/Scud/issues/6), not a target approval or run receipt. The [M0 gate](acceptance-gates.md#m0-separate-inventories-and-transparent-launch) and reviewed target and permissions govern execution.
 
-| Input or permission on 2026-12-27 | State |
+| Input or permission on 2026-12-28 | State |
 | --- | --- |
 | Target pair | [Approved](../../../decisions/scud-lab-001-approval.md) on 2026-12-24 for one CLI run, and as part of the [display target](../../../decisions/scud-display-001.md) on 2026-12-27 for one graphical run |
 | CLI run | [Made](../../../../tests/receipts/scud-proof-001.md) on 2026-12-25. Another one needs a new approval. |
 | Graphical run | [Made](../../../../tests/receipts/scud-feas-003.md) on 2026-12-27. Another one needs a new approval. |
-| [M0 gate](https://github.com/Astraive/Scud/issues/9) | Open. Both runs are made. It needs its own independent reviewer. |
+| [M0 gate](https://github.com/Astraive/Scud/issues/9) | [Pass](../../../decisions/scud-qa-m0.md) for the scope of both runs, decided on 2026-12-28 by an independent AI agent |
 
 ## What is compared
 
