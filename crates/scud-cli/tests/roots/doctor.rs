@@ -93,11 +93,6 @@ impl Shell {
         self.ask(line);
     }
 
-    fn host_has(&self, field: &str, value: Value) {
-        let mut host = self.host.lock().unwrap();
-        host.as_mut().unwrap()["environments"][0][field] = value;
-    }
-
     fn quietly(&self, line: &str) {
         let run = || drop(self.start(&line.split_whitespace().collect::<Vec<_>>(), false));
         assert!(

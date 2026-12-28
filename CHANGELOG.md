@@ -6,6 +6,7 @@
 - Added a [walkthrough](docs/try-scud.md), and the README says what works and what does not.
 - Recorded the approved command-line run of the proof with existing tools: an Arch host started the `jq` of an Ubuntu guest, and its own packages stayed the same. No Scud command took part.
 - Recorded the approved graphical run of the same proof: a calculator of the Ubuntu guest opened one window in a session of the Arch host and closed normally. The host was a virtual machine without a physical screen, and no Scud command took part.
+- An independent AI agent decided the [M0 gate](docs/decisions/scud-qa-m0.md) as passed: existing tools can start commands and windows of another distribution while the host keeps its own packages. This is no claim about Scud.
 - Added the Rust workspace with a read-only `scud` command line, versioned settings and JSON results.
 - Added `scud search`, `scud info` and `scud list` for the native packages of an Arch system, read through pacman 7 without changing anything. `scud list` keeps a dated record and shows what changed outside Scud.
 - Added `scud env`, which checks whether a machine can hold environments of other distributions, and creates, rebuilds, renames and removes Ubuntu 24.04 environments in rootless Podman 4.9 or 6.2.
@@ -38,6 +39,7 @@
 - The record of environments has a new format. The old file is kept as `registry.json.format-1`, and an older Scud refuses the new one.
 - `scud reconcile` can close an operation whose environment was rebuilt or removed before anybody looked at it, and until then it blocks nothing.
 - Added `scud repair`, which finishes what an interrupted or failed change left behind, for the host with pacman and for an environment with its own package manager. It shows its plan first, names the operations that it finishes and those that stay open, and never removes a lock, overwrites a file or forces anything. `scud doctor` names it as the way on.
+- In Fedora, a removal whose last script nobody saw finish stays open until its package is back, as on Arch, and the plan of a repair names scripts that do not run again.
 - A full disk, a lost network and a power failure end with what really happened: the message has the cause if the package manager named one, a missing download changes nothing, and a change whose record cannot be written stays open until `scud reconcile` has looked.
 - **Changed:** a change that pacman had begun is `needs-repair` if nobody saw its end, also if no package differs yet. It used to be `not-applied` while a hook before the first package was running, or when such a hook made pacman give up. The same goes for dpkg after a script that failed.
 - Added a [support matrix](docs/reference/support-matrix.md) and the [reviews](docs/project/management/delivery/acceptance-gates.md#reviews) of the gates M1 to M5 by an independent AI agent. They are recommendations, and no gate has been decided.

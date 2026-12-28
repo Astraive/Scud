@@ -8,7 +8,7 @@ Nothing here has been released. The first two pages are about what `main` does. 
 - [Reviews of the gates M1 to M5](project/management/delivery/acceptance-gates.md#reviews) by an independent AI agent
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
-- [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run has [its own session](decisions/scud-display-001.md) and [receipt](../tests/receipts/scud-feas-003.md).
+- [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run has [its own session](decisions/scud-display-001.md) and [receipt](../tests/receipts/scud-feas-003.md). The [M0 decision](decisions/scud-qa-m0.md) says what both show and what they do not.
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
 - [Change decision](decisions/scud-nat-005.md): how Scud plans and applies a change with pacman

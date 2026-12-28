@@ -1,6 +1,6 @@
 # SCUD-NAT-005: plan and apply a change with pacman itself
 
-**Decision: Scud talks to the interactive pacman.** It lets pacman prepare the transaction, reads what pacman selected at the question whether to go on, and agrees only if that is exactly the approved plan. This covers SCUD-NAT-005 to SCUD-NAT-007 and their child tickets. The [command line reference](../reference/command-line.md#changing-packages) describes the behavior, and the [receipt](../../tests/receipts/scud-nat-005.md) has the observations. It was written by Claude; the review by a maintainer is still open.
+**Decision: Scud talks to the interactive pacman.** It lets pacman prepare the transaction, reads what pacman selected at the question whether to go on, and agrees only if that is exactly the approved plan. This covers SCUD-NAT-005 to SCUD-NAT-007 and their child tickets. The [command line reference](../reference/command-line.md#changing-packages) describes the behavior, and the [receipt](../../tests/receipts/scud-nat-005.md) has the observations. It was written by Claude. On 27 December 2026 the owner [approved](https://github.com/Astraive/Scud/issues/35#issuecomment-8123076532) pacman for Arch, with the Arch root of [target.json](../../tests/arch-root/target.json) as its test system. That decided which program Scud uses. No person has reviewed the steps below one by one.
 
 ## Why not another way
 
