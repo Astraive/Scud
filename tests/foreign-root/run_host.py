@@ -1,13 +1,18 @@
 """Check Scud's environments with the Podman of this disposable machine:
 
-    python3 tests/foreign-root/run_host.py [distributions|routes|every-root|recovery|repair]
+    python3 tests/foreign-root/run_host.py [distributions|routes|every-root|recovery|repair|runc-only-disposable-approved]
 
 With `distributions`, only the environments that are not Ubuntu's are checked, and with `routes`, only packages that both
 the host and an environment have. With `every-root`, only the commands that are about all roots at once, with `recovery`,
 only checkpoints and the way back to them, and with `repair`, only failures and what `scud repair` makes of them.
 
-Needs `scud` on the PATH, rootless Podman, crun, runc, skopeo, strace and sudo. It creates two more users and a small
-disk, so run it only on a machine that is thrown away, such as a GitHub runner.
+The ordinary suite needs `scud` on the PATH, rootless Podman, crun, runc, skopeo, strace and sudo. It creates two more
+users and a small disk, so run it only on a machine that is thrown away, such as a GitHub runner.
+
+The default-runtime runc recovery case is Not run in the ordinary recovery suite. Only use
+`runc-only-disposable-approved` after explicit approval of a separately provisioned disposable runc-only host.
+It uses the naturally selected default runc rather than crun, never changes the installed runtime, and exits 2 if the case
+cannot run.
 """
 import hashlib
 import json
@@ -162,25 +167,33 @@ def few_inodes(lab):
 
 
 def main():
+    args = sys.argv[1:]
+    modes = ("distributions", "routes", "every-root", "recovery", "repair", "runc-only-disposable-approved")
+    if len(args) > 1 or (args and args[0] not in modes):
+        print("Expected no arguments or one known test mode; no test was started.", file=sys.stderr)
+        raise SystemExit(2)
     lab = Lab(shell, shell)
-    if sys.argv[1:] == ["distributions"]:
+    if args == ["distributions"]:
         check_distributions(lab)
         return
-    if sys.argv[1:] == ["every-root"]:
+    if args == ["every-root"]:
         # A user whose name and home no report may show.
         check_every_root(Lab(add_user(MARKER), shell))
         return
-    if sys.argv[1:] == ["routes"]:
+    if args == ["routes"]:
         check_routing(lab, native=False)
         check_slice(lab, native=False)
         check_exports(lab, native=False)
         check_fedora_exports(lab, native=False)
         return
-    if sys.argv[1:] == ["recovery"]:
+    if args == ["recovery"]:
         check_recovery(lab)
         check_runc(lab)
         return
-    if sys.argv[1:] == ["repair"]:
+    if args == ["runc-only-disposable-approved"]:
+        result = check_runc(lab, approved_disposable=True)
+        raise SystemExit(0 if result["verdict"] == "Pass" else 2)
+    if args == ["repair"]:
         def small():
             user, disk = with_own_disk("scud-small", "6G")
             return Lab(user, shell), disk
