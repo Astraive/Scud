@@ -618,7 +618,10 @@ def check_others(lab):
     every_one(lab, subjects)
     for subject in subjects:
         another(subject)
-        subject.retire()
+    first, last = subjects
+    # The other one also takes every volume that is left, and with it whatever still uses one.
+    lab.scud(f"remove {first.name} --yes")
+    last.retire()
     print(f"{time.monotonic() - started:.0f} seconds")
     for distribution, package in ((UBUNTU, "gdb"), (FEDORA, "emacs-nw")):
         subject = Broken(lab, distribution)
