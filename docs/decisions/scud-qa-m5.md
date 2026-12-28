@@ -1,6 +1,6 @@
 # SCUD-QA-M5: records, recovery and their boundaries
 
-**Recommendation: No-go for now. Two rows of the table are not met, so criterion 2 is not, and criterion 3 is not met either.** No run lost data of the user. What is missing is small and named at the end. One job of this commit's files failed by chance, see finding C. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M0 to M4 first. The owner approved the graphical run of M0 on [#8](https://github.com/Astraive/Scud/issues/8), and it has no result yet.
+**Recommendation: No-go for now.** On `main` at `c442c661`, two rows of the table were not met, so criterion 2 was not, and criterion 3 was not met either. No run lost data of the user. One job of this commit's files failed by chance, see finding C. **[Since then](#after-the-review)** the two rows and the findings A to C have a correction in [#244](https://github.com/Astraive/Scud/pull/244), which is not merged yet. Criterion 3 is still not met, because the limits have no issues. This is a review by an independent AI agent, not by a person, and not a decision of the owner. The gate also needs M0 to M4 first. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed. The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet.
 
 | Field | Value |
 | --- | --- |
@@ -34,8 +34,8 @@ Every power cut is a killed QEMU process.
 | Power cut in the middle of an update | **Pass**: VM-CUT | **Pass**: BACK-VM, REPAIR-VM | **Pass**: REPAIR-VM | Not run |
 | Repair to a complete root | **Pass**: FAULTS, VM-CUT | **Pass**: REPAIR, REPAIR-VM | **Pass**: REPAIR, REPAIR-VM | Not run |
 | Checkpoint without `/home` and shared directories, and rollback | Not supported. **Pass** for the refusal with its reason: BACK-VM | **Pass**: BACK, BACK-VM | **Pass**: BACK | **Pass**: BACK |
-| `scud update --all`: one succeeds, one fails, one cannot start | **Not run** as asked: ALL-VM | **Not run** as asked: ALL-VM. Pass in ALL. | **Not run** as asked: ALL-VM. Pass in ALL. | Not run |
-| Diagnosis, and a report without the markers | Diagnosis **Pass**: ALL-VM. Report **Not run**. | **Pass**: ALL, [fixture](../../crates/scud-cli/tests/roots/inspect.rs) | Diagnosis **Pass**: ALL. Report **Not run** with markers. | Not run |
+| `scud update --all`: one succeeds, one fails, one cannot start | **Not run** as asked at `c442c661`. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked at `c442c661`, pass in ALL. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | **Not run** as asked at `c442c661`, pass in ALL. **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | Not run |
+| Diagnosis, and a report without the markers | Diagnosis **Pass**: ALL-VM. Report **Not run** at `c442c661`, **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) and a fixture | **Pass**: ALL, [fixture](../../crates/scud-cli/tests/roots/inspect.rs) | Diagnosis **Pass**: ALL. Report with markers **Not run** at `c442c661`, **Pass** at `a959fba9`: [ALL-VM again](#after-the-review) | Not run |
 
 1. dpkg and RPM were killed together with the whole root, and Scud was killed alone. The package manager alone, with Scud still listening, was only killed on Arch.
 2. The disk of Podman's storage was filled, and Podman stopped first. So nobody saw what dpkg or RPM says without room.
@@ -55,8 +55,8 @@ Every power cut is a killed QEMU process.
 | Criterion | Result |
 | --- | --- |
 | 1. A result for each cell, from runs of one commit, with each inventory before and after | Met by this page and the jobs above. The [receipts](../../tests/receipts/scud-txn-002.md) of the author name older commits. |
-| 2. Every mandatory row passes | **Not met**: the rows about `scud update --all` and about the report |
-| 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met**: finding A below, and the limits have neither |
+| 2. Every mandatory row passes | **Not met** at `c442c661`: the rows about `scud update --all` and about the report. Met at `a959fba9` of #244, and so on `main` only once that is merged. |
+| 3. No finding that can lose data or call an unfinished change a success, and an issue or a deferral for each other limit | **Not met.** Finding A is corrected in #244. The limits below have neither an issue nor a deferral. |
 | 4. Open for missing evidence, with the smallest retest | Met by this page |
 
 ## Findings
@@ -67,10 +67,24 @@ Every power cut is a killed QEMU process.
 
 **C. The power cut with Ubuntu does not always end the same way, and the test knows only one of the ends.** The same job [failed](https://github.com/Astraive/Scud/actions/runs/52125186566/job/161178986405) on `cbd9a235`, a commit with exactly the same files. There, the cut left every package of the root complete, where two had changed and three still had the old version. Scud said `needs-repair` with exactly these differences. `scud repair` compared the files, found nothing to finish and answered `unchanged`, as [documented](scud-txn-002.md#scud-repair), and `scud update` would have gone on. The test expects a plan at that point and stops, before the part about Fedora. So this is a gap in the test and no wrong answer of Scud. The rows above rest on the job in the first table, which passed.
 
+## After the review
+
+[#244](https://github.com/Astraive/Scud/pull/244) was made for what this page found. **It is not merged yet.** All jobs of the first table passed at its commit `a959fba9503dd308d1ab5732fa09bd84879985b2`, in the runs [Arch root](https://github.com/Astraive/Scud/actions/runs/52166549904) and [Foreign roots](https://github.com/Astraive/Scud/actions/runs/52166550049). The code after that commit is the same. This section was written by the agent that finished #244 and not by the reviewer above, so another reviewer has to confirm it before the gate is decided.
+
+| Was missing | Job at `a959fba9` | Observed | Now |
+| --- | --- | --- | --- |
+| Three ends beside the host | [Every root in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501090) | One `scud update --all` of a user: Fedora `success`, Ubuntu `partial` with `needs-repair`, the host `unauthorized` because it needs root. The whole was `partial` with exit code 6. dpkg and RPM listed exactly the changes of their entries, and pacman's packages were the same. One repair and one update finished Ubuntu. | Met |
+| A report about the host and Fedora | The same job, and a fixture of the host in [Rust workspace](https://github.com/Astraive/Scud/actions/runs/52166549896/job/161311500341) | The marker was in both complete records and in neither report, as text and as JSON | Met |
+| Finding A | [Failures and repair on the runner](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501148) | RPM was stopped in the last script of a removal in Fedora. Another transaction of DNF ended, and the removal stayed open. It was settled after the package had been installed again. The plan names scripts of a replaced package that do not run again. That is a fixture. | Corrected |
+| Finding B | As for the report | The fixture is in the repository | Corrected |
+| Finding C | [Power cut and repair in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501136) | The test accepts both ends. This run had the usual one, with one incomplete package. **The other one has not come up again in a power cut**, only its steps in the job for finding A. | Corrected, with that limit |
+| An issue or a deferral for each limit | None | Nothing is filed | **Not met** |
+
 ## Limits without an issue
 
 - After a power cut during a kernel update, an Arch machine may not start until somebody helps it from a rescue system. pacman alone has the same gap.
 - A repair with pacman runs `post_upgrade` of a package and not `post_install`.
+- With #244: a removal in Fedora that somebody has finished with DNF alone stays open, because Scud does not read which packages a later transaction had.
 - A checkpoint is on the same disk and in the same Podman, so it is no backup. The host has none.
 - In Ubuntu, Debian and Kali, a repair notices a file with other contents and not one that is missing altogether, because the images leave some out on purpose. That was found by reading the code.
 - `scud inspect --messages` does not recognize an address without `://`.
@@ -78,6 +92,8 @@ Every power cut is a killed QEMU process.
 - The author of the code and this reviewer are both AI agents of the same kind. They can share a blind spot.
 
 ## Smallest retests
+
+The first four were made for #244, see above. They have to be green once more on `main` after its merge.
 
 | Missing | Retest |
 | --- | --- |

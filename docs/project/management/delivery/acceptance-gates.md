@@ -33,12 +33,12 @@ For portability, distinguish a declarative manifest from a resolved lock, an off
 
 ## Reviews
 
-Each page is the review of an independent AI agent, not of a person, and only a recommendation. No gate has been decided. A gate counts only after the ones before it, and M0 has no result of its graphical run yet. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
+Each page is the review of an independent AI agent, not of a person, and only a recommendation. **No gate has been decided**, M0 included, whose [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) was made on 27 December. A gate counts only after the ones before it. Whoever decides one writes the decision, the date and who made it into the last column before its issue is closed. The [support matrix](../../../reference/support-matrix.md) has the tested targets in one place.
 
-| Gate | Recommendation on 27 December 2026 |
-| --- | --- |
-| [M1](../../../decisions/scud-qa-m1.md) | Pass for an Arch host with pacman 7.1 |
-| [M2](../../../decisions/scud-qa-m2.md) | Pass for Ubuntu 24.04, Debian 13, Fedora 45 and Kali 2026.4 on x86_64 |
-| [M3](../../../decisions/scud-qa-m3.md) | Pass, with limits on the age of lists and on RPM sources |
-| [M4](../../../decisions/scud-qa-m4.md) | Pass for commands and programs in a terminal, once programs with windows have a recorded disposition |
-| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: two rows and criteria 2 and 3 are not met |
+| Gate | Recommendation on 27 December 2026 | Decision |
+| --- | --- | --- |
+| [M1](../../../decisions/scud-qa-m1.md) | Pass for an Arch host with pacman 7.1 | None yet |
+| [M2](../../../decisions/scud-qa-m2.md) | Pass for Ubuntu 24.04, Debian 13, Fedora 45 and Kali 2026.4 on x86_64 | None yet |
+| [M3](../../../decisions/scud-qa-m3.md) | Pass, with limits on the age of lists and on RPM sources | None yet |
+| [M4](../../../decisions/scud-qa-m4.md) | Pass for commands and programs in a terminal, once programs with windows have a recorded disposition | None yet |
+| [M5](../../../decisions/scud-qa-m5.md) | No-go for now: the limits have no issues, and the correction of two rows is not merged yet | None yet |

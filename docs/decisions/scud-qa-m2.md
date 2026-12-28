@@ -1,6 +1,6 @@
 # SCUD-QA-M2: environments of other distributions
 
-**Recommendation: Pass for the four roots below on x86_64, once M0 and M1 are decided.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The owner approved the graphical run of M0 on [#8](https://github.com/Astraive/Scud/issues/8), and it has no result yet.
+**Recommendation: Pass for the four roots below on x86_64, once M0 and M1 are decided.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed. The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet.
 
 | Field | Value |
 | --- | --- |
@@ -35,8 +35,9 @@ For each root, the plan has what the root's own solver selects, every file comes
 | Row | Evidence | Observed | Result |
 | --- | --- | --- | --- |
 | Identity of root, runtime and authority | VM, RUNNER, RUNNER-4 | `/etc/os-release` of each root, the digest of each image, the version of Podman and the suites of each root are in the logs | Met |
-| Packages and repositories elsewhere unchanged | `round_trip()` in distributions.py | Digests of the host's package database, repositories and keyrings, and of every other root, are equal before, after the installation and after the removal | Met |
-| Persistent data kept | "The data in /home after a rebuild and after the environment" | A file in `/home` has the same contents, owner, mode and time in all four roots after an installation, a removal and a rebuild. It is still in the volume after the environment is gone. | Met |
+| Packages and repositories elsewhere unchanged | `round_trip()` in distributions.py for Debian, Fedora and Kali, `lifecycle()` in packages.py for Ubuntu | Digests of the host's package database, repositories and keyrings are equal before and after the changes of each root. For Debian, Fedora and Kali those of every other root were compared too, after the installation and after the removal. | Met |
+| Persistent data kept, Debian 13, Fedora 45 and Kali 2026.4 | VM, RUNNER-4: `round_trip()` and "The data in /home after a rebuild and after the environment" | A file in `/home` has the same contents, owner, mode and time after an installation, a removal and a rebuild. It is still in the volume after the environment is gone. | Met |
+| Persistent data kept, Ubuntu 24.04 | VM, RUNNER-4: the same heading. [Exports](../../tests/foreign-root/exports.py) in [another job](https://github.com/Astraive/Scud/actions/runs/52125357305/job/161204722825). [Recovery](../../tests/foreign-root/recovery.py) in [a third one](https://github.com/Astraive/Scud/actions/runs/52125357305/job/161204722690). | The same comparison after a rebuild, and in the volume after the environment is gone. After a removal of a package, and after an update and a rollback, a file in `/home` has the same contents. Owner, mode and time were not compared there, and nothing was compared right after an installation alone. | Met |
 | Lifecycle | [lifecycle.py](../../tests/foreign-root/lifecycle.py) | Create, use, rebuild and remove. A build that is killed leaves nothing usable, and the next command cleans it up. A running or paused root is not removed. | Met |
 | Access and unsupported cases | `shares()`, `unapproved()`, `host_only()` | A whole home, hidden directories, `/etc`, `/run`, display, sound and devices are refused with the reason. Kernels, firmware and boot loaders are refused before the root is started. | Met |
 | Other releases | "Releases and architectures that nobody approved" | Debian 12, `trixie` as a name, `kali-rolling`, Fedora 44 and `rawhide` are refused, and nothing is created | Met |

@@ -1,6 +1,6 @@
 # SCUD-QA-M3: one catalog and the way to a source
 
-**Recommendation: Pass with the limits below, once M0 to M2 are decided.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The owner approved the graphical run of M0 on [#8](https://github.com/Astraive/Scud/issues/8), and it has no result yet.
+**Recommendation: Pass with the limits below, once M0 to M2 are decided.** This is a review by an independent AI agent, not by a person, and not a decision of the owner. The [graphical run](https://github.com/Astraive/Scud/actions/runs/52139534296) of M0, which the owner approved on [#8](https://github.com/Astraive/Scud/issues/8), was made on 27 December and passed. The gate [#9](https://github.com/Astraive/Scud/issues/9) is not decided yet.
 
 | Field | Value |
 | --- | --- |
