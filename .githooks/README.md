@@ -28,7 +28,9 @@ hook files. Check the status again to see any inherited configuration.
   and one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`,
   `ci`, `chore` or `revert`. A single trailing `[TICKET-ID]` is optional.
   Use it only for real ticket work. Reserve ticket-like brackets for uppercase,
-  hyphen-separated IDs. Do not add `Co-authored-by:` trailers.
+  hyphen-separated IDs. The author is the person who owns the change. The only
+  co-author line allowed is `Co-authored-by: Claude <noreply@anthropic.com>`,
+  written exactly so and as the last line. Any other is refused.
 
 The checks do not stage files, rewrite messages or query GitHub. They verify
 ticket syntax, not whether an issue exists. For manual checks and tests:

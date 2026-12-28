@@ -50,7 +50,7 @@ The proposed outer cutoff of `2026-12-22T00:00:00Z` for the Ubuntu APT candidate
 | The approval, read by the harness | It names this target, the CLI run and a baseline owner, and was not edited. | `PASS an organization member's comment approves this target`. The comment is [8023564681](https://github.com/Astraive/Scud/issues/10#issuecomment-8023564681). |
 | Tools and inventory of the prepared host | The pinned ones. | pacman `7.1.0.r9.g54d9411-4`, Podman `6.2.1-1`, Distrobox `1.8.2.6-1`; 209 packages, SHA-256 `3cefea282931b1b18d3c616d29baa5dbf894e8ab03db447555867fab488ab4be` |
 
-The run removed what it had created and its machine was thrown away. The graphical run, and a second use of this approval, are **Not run**.
+The run removed what it had created and its machine was thrown away. A second use of this approval is **Not run**. The graphical run has [its own approval and receipt](scud-feas-003.md).
 
 ## Review record
 

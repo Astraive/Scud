@@ -1,0 +1,179 @@
+{
+  "run": {
+    "runId": "gui-52139534296-1",
+    "nickname": "m0-gui",
+    "status": "approved",
+    "approvedBy": "NeerajCodz",
+    "approvedAt": "2026-12-27T15:22:26Z",
+    "approval": "https://github.com/Astraive/Scud/issues/8#issuecomment-8123692487",
+    "approvalBodySha256": "9459e820f9202ae1059df0409870f5230963de2b868538b3444eeceac63c0097",
+    "baselineOwner": "@NeerajCodz",
+    "targetId": "14d1cbf2c959f26216442a13b01ba19cb8511577e2b5f3945caea0de0816a909",
+    "baseTargetId": "ab5d5db47a3d5b869e40ad6523baa19bfe99a8e8b3c640715f7bd53e6bf4da3e",
+    "harnessRevision": "c442c6619a14845870f02e27bbc191d114f3d838",
+    "resetSha256": "c126ae0685b2b45cc2ddefaa4922de662c89b836a4a9ca9d42da45d93ffa338f",
+    "baseResetSha256": "895fd1c84815de9f3f27fccc907af01dc749c21cf0b2d912ccccf962015c0a1c",
+    "overlayId": "66305:4727187",
+    "tools": {
+      "pacman": "7.1.0.r9.g54d9411-4",
+      "podman": "6.2.1-1",
+      "distrobox": "1.8.2.6-1",
+      "crun": "1.31-1",
+      "jq": "1.8.2-1",
+      "kernel": "7.3.8-arch1-1",
+      "xorg-server": "21.1.26-1",
+      "xorg-xinit": "1.4.4-1",
+      "xorg-xauth": "1.1.5-1",
+      "xorg-xprop": "1.2.8-1",
+      "xorg-xwininfo": "1.1.7-1",
+      "openbox": "3.6.1-14",
+      "ttf-dejavu": "2.37+18+g9b5d1b2f-8"
+    },
+    "preparationCutoff": "2026-12-27T16:46:36Z",
+    "preparedInventorySha256": "5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248",
+    "startedAt": "2026-12-27T16:46:38Z"
+  },
+  "observations": {
+    "session": {
+      "Name": "scudlab",
+      "VTNr": "7",
+      "Seat": "seat0",
+      "Remote": "no",
+      "Service": "scud-lab-display",
+      "Type": "x11",
+      "Class": "user",
+      "Active": "yes"
+    },
+    "grant": {
+      "file": "/run/user/1100/scud-lab-xauthority scudlab 600",
+      "withoutIt": [
+        "xprop:  unable to open display ':0'"
+      ],
+      "server": "scudlab  /usr/lib/Xorg :0 vt7 -keeptty -auth /run/user/1100/scud-lab-xauthority -nolisten tcp -s 0 -dpms -logfile /run/user/1100/scud-lab-xorg.log",
+      "tcp": ""
+    },
+    "window": {
+      "0x600003": {
+        "title": "galculator",
+        "class": "Galculator",
+        "pid": "7983",
+        "map": "IsViewable",
+        "area": [
+          474,
+          236,
+          331,
+          343
+        ]
+      }
+    },
+    "process": {
+      "mountNamespace": "mnt:[4026532331]",
+      "executable": "/usr/bin/galculator",
+      "root": "ubuntu 24.04"
+    },
+    "changedPixels": {
+      "inside": 107912,
+      "outside": 9011
+    },
+    "container": {
+      "id": "cba344346b05ee5d2f7ffdd12f3c76b203ff48d240662f7c4d0c711125468e92",
+      "mountNamespace": "mnt:[4026532331]",
+      "owner": "galculator: /usr/bin/galculator"
+    },
+    "screen": {
+      "size": [
+        1280,
+        800
+      ],
+      "pngSha256": "f03160fc404226d0a78bb27d607fa3a06923fa2753c5d42c23686fbda65bad0f"
+    },
+    "close": {
+      "exitCodes": [
+        0
+      ],
+      "pixelsLeft": 0
+    },
+    "containerName": "scud-lab-gui-52139534296-1",
+    "imageId": "6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+    "guestRelease": "ubuntu 24.04",
+    "entry": {
+      "path": "/home/scudlab/.local/share/applications/scud-lab-gui-52139534296-1-galculator.desktop",
+      "exec": [
+        "Exec=/usr/bin/distrobox-enter  -n scud-lab-gui-52139534296-1  --   galculator "
+      ]
+    },
+    "guestInventorySha256Before": "118f78d4f646c417aa8d25b630fe12ccab3158527f2c3b835e45dbc5f5c5dea1",
+    "guestDelta": [
+      "galculator (amd64): absent -> 2.1.4-1.2build2 installed",
+      "libquadmath0 (amd64): absent -> 14.2.0-4ubuntu2~24.04.2 installed"
+    ],
+    "nativeInventorySha256": {
+      "beforeGuest": "5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248",
+      "afterInstall": "5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248",
+      "beforeCleanup": "5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248",
+      "afterCleanup": "5e7b0d899bd7f26af28dc2f459a827a1e889ce35b084dc2a552fb6d9ca21e248"
+    },
+    "launchers": {
+      "before": 4,
+      "sha256": "d89d35b29ba394a83345018ba29b911ef48ca54e66bce944ee7256fa84c223c1"
+    },
+    "sharedPaths": [
+      "/",
+      "/dev",
+      "/dev/null",
+      "/etc/hostname",
+      "/etc/hosts",
+      "/etc/resolv.conf",
+      "/home/scudlab",
+      "/run/user/1100",
+      "/sys",
+      "/tmp",
+      "/usr/bin/distrobox-export",
+      "/usr/bin/distrobox-host-exec",
+      "/usr/bin/distrobox-init"
+    ],
+    "owned": [
+      "/home/scudlab/.cache/fontconfig",
+      "/home/scudlab/.cache/fontconfig/4c599c202bc5c08e2d34565a40eac3b2-le64.cache-9",
+      "/home/scudlab/.cache/fontconfig/CACHEDIR.TAG",
+      "/home/scudlab/.cache/fontconfig/b505adbf72d7253408dd67084a8aa967-le64.cache-9",
+      "/home/scudlab/.cache/fontconfig/ba1d92d9e40780c65c2952558e6fa6f5-le64.cache-9",
+      "/home/scudlab/.cache/fontconfig/d3b21a501470a17bfd0b9b6aedc735bd-le64.cache-9",
+      "/home/scudlab/.config/galculator",
+      "/home/scudlab/.config/galculator/galculator.conf",
+      "/home/scudlab/.local/share/applications/scud-lab-gui-52139534296-1-galculator.desktop",
+      "/home/scudlab/.local/share/icons",
+      "/home/scudlab/.local/share/icons/galculator.xpm",
+      "/home/scudlab/.local/share/icons/hicolor",
+      "/home/scudlab/.local/share/icons/hicolor/48x48",
+      "/home/scudlab/.local/share/icons/hicolor/48x48/apps",
+      "/home/scudlab/.local/share/icons/hicolor/48x48/apps/galculator.png",
+      "/home/scudlab/.local/share/icons/hicolor/scalable",
+      "/home/scudlab/.local/share/icons/hicolor/scalable/apps",
+      "/home/scudlab/.local/share/icons/hicolor/scalable/apps/galculator.svg",
+      "/home/scudlab/scud-lab-gui-52139534296-1",
+      "/home/scudlab/scud-lab-gui-52139534296-1/disposable-marker",
+      "/home/scudlab/scud-lab-gui-52139534296-1/guest-sources.sh",
+      "container:cba344346b05ee5d2f7ffdd12f3c76b203ff48d240662f7c4d0c711125468e92",
+      "image:sha256:6226d003cc97b3276d3822186efd8a17356b0c186e7210dd1fd8fc71d2ec1969",
+      "volume:618e7108b841e4cd2dddbb3f4e863b4ecc9a51152098590a2c40e95a7e2c1e20",
+      "volume:6ee101fb6d8b1ecfccec9d73eaba2191b2267a8828ff4839ba022b9ea3dbc64a"
+    ],
+    "installedAt": "2026-12-27T16:49:59Z",
+    "notTested": [
+      "sound",
+      "GPU acceleration",
+      "Wayland",
+      "a physical screen"
+    ]
+  },
+  "teardown": {
+    "runId": "gui-52139534296-1",
+    "targetId": "14d1cbf2c959f26216442a13b01ba19cb8511577e2b5f3945caea0de0816a909",
+    "harnessRevision": "c442c6619a14845870f02e27bbc191d114f3d838",
+    "resetSha256": "c126ae0685b2b45cc2ddefaa4922de662c89b836a4a9ca9d42da45d93ffa338f",
+    "overlayId": "66305:4727187",
+    "verdict": "complete",
+    "tornDownAt": "2026-12-27T16:53:48Z"
+  }
+}

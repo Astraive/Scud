@@ -6,7 +6,7 @@ Nothing here has been released. The first two pages are about what `main` does. 
 - [Command line reference](reference/command-line.md) for the commands on `main`
 - [Environment and Execution Architecture](architecture/environment-architecture.md)
 - [Package Management Architecture](architecture/package-management-architecture.md)
-- [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run is not approved.
+- [Proof with existing tools](decisions/scud-lab-001.md): the machine and guest that it uses, and the [receipt](../tests/receipts/scud-proof-001.md) of the approved command-line run. The graphical run has [its own session](decisions/scud-display-001.md) and [receipt](../tests/receipts/scud-feas-003.md).
 - [Crate layout decision](decisions/scud-core-001.md)
 - [Native adapter decision](decisions/scud-nat-001.md): pacman's command line rather than libalpm
 - [Change decision](decisions/scud-nat-005.md): how Scud plans and applies a change with pacman
@@ -26,5 +26,6 @@ Nothing here has been released. The first two pages are about what `main` does. 
 - [Debian decision](decisions/scud-debian-001.md), [Kali decision](decisions/scud-rolling-001.md): which release, which archive, and until when
 - [Fedora decision](decisions/scud-rpm-001.md): how Scud plans and applies a change with DNF and RPM
 - [Access decision](decisions/scud-grant-001.md): what an environment can reach of the machine, and which packages belong to the host
+- [Receipts](../tests/receipts/README.md): the observations of each run, and the present ID of the commits that they name
 - [Naming conventions](standards/naming-conventions.md)
 - [Project management](project/management/README.md)
