@@ -34,6 +34,18 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | A hold | Containers | With `apt-mark hold libjq1` the plan had 6 other actions, and a remark that names `libjq1`. |
 | An operation without an end | VM | Scud and the root were killed while dpkg worked. After that, `ubuntu` was `rejected` with `plan-blocked`, and `fedora` and the host still answered. |
 
+## Three ends beside the host, 2026-12-27
+
+The review of the [gate](https://github.com/Astraive/Scud/issues/235) asked for the three ends in one run with a host. [Every root in an Arch VM](https://github.com/Astraive/Scud/actions/runs/52166550049/job/161311501090) made it at `a959fba9503dd308d1ab5732fa09bd84879985b2`: a **KVM guest** with Podman 6.2.1 and pacman 7.1.0, and roots with Ubuntu 24.04 and Fedora 45.
+
+| Step | Observed |
+| --- | --- |
+| A user updates all three. `ldconfig` in the Ubuntu root fails. | Fedora was `success`, Ubuntu `partial` with `needs-repair`, and the host `unauthorized` with `permission-denied` and its plan for `jq`. The whole was `partial` with exit code 6. RPM listed exactly the 2 changes of its entry and dpkg exactly the 5 of its own. pacman's packages, lists and lock were the same, and Podman had one checkpoint for each environment. |
+| `sudo scud update --all` with the plan of that entry | The host was `success`: `jq` 1.0-1 became 1.8.2-1. |
+| The way on | `scud doctor` had one finding, with `scud repair` for the Ubuntu root. After `ldconfig` was back, one repair and one update gave it the newer package, and then all three were `unchanged`. |
+
+The host could not start because a user may not change it. A host that breaks in the middle of the same command was not run.
+
 ## Fixtures
 
 | Statement | Test |
@@ -59,6 +71,8 @@ Decision: [one command for every root](../../docs/decisions/scud-txn-006.md) · 
 | [VM](https://github.com/Astraive/Scud/actions/runs/51846899991/job/160290440367) | Before any check | Arch's archive did not answer, so Podman could not be installed in the VM. |
 
 The review of the pull request found three more: an interruption was only noticed between two roots, a plan that was approved and could not be carried out was called outdated, and a record that could not be written after a change looked like a refusal. The first two have the tests above. The third one is corrected too, and its test, with a full disk, comes with SCUD-TXN-002.
+
+On 27 December, at `f84f7f77`, [the VM job](https://github.com/Astraive/Scud/actions/runs/52159524762/job/161288936496) stopped before the first update, because `jq` could not be installed on the host. The test hid pacman's message, so the cause is not proven. Twenty minutes earlier [another job](https://github.com/Astraive/Scud/actions/runs/52159524767/job/161288936116) could not get packages from Arch's archive. The test shows the message now.
 
 ## Cleanup
 
