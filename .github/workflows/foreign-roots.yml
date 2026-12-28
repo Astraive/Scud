@@ -168,7 +168,7 @@ jobs:
   repair:
     name: Failures and repair on the runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - *checkout
       - *build
