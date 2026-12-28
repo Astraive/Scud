@@ -222,7 +222,8 @@ def broken(subject):
                  f"! kill -0 $scud; do :; done; sleep {pause}; kill -KILL $scud; podman kill {subject.root}")
         [operation] = subject.scud_reconcile()["payload"]["operations"]
         print(f"     {len(plan['actions'])} packages, after {pause} seconds: {operation['outcome']['state']}")
-        if operation["outcome"]["state"] == "needs-repair":
+        # If dpkg had only just begun, every package is complete, and the environment can be used.
+        if subject.state() == "needs-repair":
             break
     print("     " + "\n     ".join(operation["outcome"]["problems"][:3]))
     expect(subject.state() == "needs-repair", "the root is not whole, and the environment says so")

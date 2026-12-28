@@ -18,7 +18,7 @@ import shlex
 import subprocess
 import sys
 
-from distributions import FEDORA, UBUNTU, check_distributions
+from distributions import DEBIAN, FEDORA, KALI, UBUNTU, check_distributions
 from every_root import check_with_host
 from exports import check_exports, check_fedora_exports
 from freshness import check_freshness
@@ -124,7 +124,7 @@ def main():
             recovery.after_second_cut(subject, kept)
         elif args.part == "repair":
             native = lab.operator("pacman -Q").stdout
-            for distribution in (UBUNTU, FEDORA):
+            for distribution in (UBUNTU, FEDORA, DEBIAN, KALI):
                 subject, before = repair.before_power_cut(lab, distribution)
                 machine = cut_power()
                 repair.after_power_cut(subject, before, native)

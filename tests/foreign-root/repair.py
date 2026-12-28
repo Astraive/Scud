@@ -6,7 +6,7 @@ import json
 import shlex
 import time
 
-from distributions import FEDORA, UBUNTU
+from distributions import DEBIAN, FEDORA, KALI, UBUNTU
 from lifecycle import LABEL, expect, heading
 from recovery import Subject
 
@@ -17,6 +17,8 @@ SEVERAL = "test $(cat /var/lib/dpkg/status /var/lib/dpkg/updates/* 2> /dev/null 
 TWICE = "rpm -qa --queryformat '%{NAME}\\n' | grep -v gpg-pubkey | sort | uniq -d | grep -q ."
 # How many transactions have no end. DNF writes down that one begins before RPM starts.
 BEGUN = "dnf5 --quiet history list --json 2> /dev/null | grep -o Started | wc -l"
+# One more than there were. One that was cut off never gets an end.
+BEGINS = f"test $({BEGUN}) -gt $(cat /root/begun)"
 INCOMPLETE = "dpkg-query -W -f '${Package} ${db:Status-Status}\\n' | grep -v ' installed$\\| config-files$' | cut -d ' ' -f 1"
 # Every state that dpkg leaves behind, with a package of `build-essential` for each, and how a repair ends it. While dpkg
 # replaces files, and in the script before that, the package has the flag `reinstreq`, and dpkg configures no such package.
@@ -176,6 +178,7 @@ def stopped(subject):
     compare(subject, operation, before, left)
     expect(subject.state() == "needs-repair" and "incomplete" in subject.blocked("install nano"), "nothing goes on top of it")
     receipt = subject.repair([operation["operationId"]])
+    only_what_is_damaged(receipt, left)
     expect(not [one for one in receipt["plan"]["actions"] if one["effect"] == "remove"], "no package was removed")
     wanted = {action["name"]: action for action in operation["plan"]["actions"]}
     now = subject.installed()
@@ -220,6 +223,7 @@ def stopped(subject):
     expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "the package is whole again")
 
     every_state(subject)
+    a_file_is_gone(subject)
 
     heading(f"{subject.name}: dpkg begins with a package and gives up by itself")
     before, script = subject.native(), "/var/lib/dpkg/info/nano.prerm"
@@ -411,17 +415,22 @@ def full_records(subject, package):
     place = lab.text("cd ~/.local/share/scud/operations; pwd")
     lab.operator(f"sudo cp -a {place} {place}.kept; sudo mount -t tmpfs -o size=2m,mode=755,uid={user} tmpfs {place}; "
                  f"sudo cp -a {place}.kept/. {place}/")
-    count = "grep -c '^Commandline' /var/log/apt/history.log"
+    has_apt = subject.tool == "apt"
+    count = ("grep -c '^Commandline' /var/log/apt/history.log" if has_apt
+             else "dnf5 --quiet history list --json | grep -o command_line | wc -l")
     started = subject.inside(count)
     plan = subject.plan(f"install {package}")
     lab.user(f"head -c 10M /dev/zero > {place}/filler")
     result = subject.scud(f"install {package} --plan {plan['id']}")
     subject.says(result)
     expect(result["codes"] == ["journal-unusable"] and "No space left on device" in subject.told(result), "nothing is recorded")
-    expect(subject.inside(count) == started and subject.native() == before, "so APT was not started, as its own log shows")
+    expect(subject.inside(count) == started and subject.native() == before, f"so {subject.tool} was not started, as its own log shows")
     lab.text(f"rm {place}/filler")
 
-    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED)
+    if not has_apt:
+        subject.inside(f"{BEGUN} > /root/begun")
+        plan = subject.plan(f"install {package}")
+    subject.behind(f"install {package} --plan {plan['id']}", UNPACKED if has_apt else BEGINS)
     lab.user(f"head -c 10M /dev/zero > {place}/filler")
     result = subject.come_back()
     subject.says(result)
@@ -429,10 +438,11 @@ def full_records(subject, package):
     expect(subject.scud(f"install nano --plan {plan['id']}")["status"] != "success", "nothing else starts")
     lab.text(f"rm {place}/filler")
     operation = subject.settled()
-    now = subject.dpkg()
+    now = subject.installed()
     expect(operation["outcome"]["state"] == "succeeded"
-           and all(now[action["name"]] == [action["afterVersionRaw"], "installed"] for action in plan["actions"]),
-           "with room, `scud reconcile` finds that APT has finished it")
+           and all(now[action["name"]]["versionRaw"] == action["afterVersionRaw"] for action in plan["actions"])
+           and (not has_apt or not subject.inside(INCOMPLETE + " || true")),
+           f"with room, `scud reconcile` finds that {subject.tool} has finished it")
     lab.operator(f"sudo cp -a {place}/. {place}.kept/; sudo umount {place}; sudo cp -a {place}.kept/. {place}/; sudo rm -r {place}.kept")
 
 
@@ -485,7 +495,159 @@ def rpm(subject):
     subject.repair([operation["operationId"]])
     subject.change("remove nano")
     expect("repairs" not in subject.scud("repair")["payload"]["receipt"], "after the way that the message names, nothing is open")
+    beside_a_removal(subject)
     expect(subject.lab.host() == host, "the host's packages are unchanged")
+
+
+def beside_a_removal(subject):
+    """A removal whose script did not finish, and an installation that was cut off after it."""
+    heading(f"{subject.name}: a repair beside a removal that stays open")
+    subject.change("install nano")
+    subject.inside("""place=$(readlink -f "$(command -v ldconfig)"); echo "$place" > /root/place; mv "$place" /root/ldconfig
+        printf '%s\\n' '#!/bin/sh' 'touch /root/waits; sleep 600' > "$place"; chmod 755 "$place"; rm -f /root/waits""")
+    subject.cut_off("remove nano", "test -e /root/waits")
+    removal = subject.settled()["operationId"]
+    subject.inside('mv /root/ldconfig "$(cat /root/place)"; rm /root/place')
+    subject.inside("dnf5 -y --quiet reinstall bash > /dev/null 2>&1")
+    subject.scud_reconcile()
+    subject.inside(f"{BEGUN} > /root/begun")
+    subject.cut_off("install cmake", f"test $({BEGUN}) -gt $(cat /root/begun)")
+    installation = subject.settled()["operationId"]
+    shown = subject.scud("repair --dry-run")["payload"]
+    expect((shown["repairs"], shown["plan"]["leftOpen"]) == ([installation], [removal]),
+           "the plan names the installation as finished and the removal as open")
+    expect(any(removal in one and "nano was removed" in one for one in shown["plan"]["remarks"]), "and says why")
+    done = subject.scud(f"repair --plan {shown['plan']['id']}")
+    expect(done["status"] == "success" and done["payload"]["receipt"]["repairs"] == [installation], "so does the receipt")
+    expect("cmake" in subject.installed() and "nano" not in subject.installed(), "one is there, and the other one stays away")
+    expect(subject.blocked("repair") == {"incomplete"}, "the removal is still open")
+
+    heading(f"{subject.name}: somebody finishes that removal with DNF alone")
+    subject.inside("dnf5 -y --quiet install nano > /dev/null 2>&1 && dnf5 -y --quiet remove nano > /dev/null 2>&1")
+    print("     " + subject.inside("dnf5 --quiet history info --json last"))
+    subject.scud_reconcile()
+    subject.nothing_left([removal])
+
+
+def another(subject):
+    """Debian and Kali, whose dpkg works like the one of Ubuntu and has other packages and rules."""
+    heading(f"{subject.name}: the root stops while dpkg works")
+    host, before = subject.lab.host(), subject.native()
+    subject.cut_off("install build-essential", SEVERAL)
+    operation = subject.settled()
+    left = subject.inside(INCOMPLETE).splitlines()
+    print(f"     dpkg has {left}")
+    expect(operation["outcome"]["state"] == "needs-repair" and left, "it needs repair")
+    compare(subject, operation, before, left)
+    found = json.loads(subject.lab.user("scud doctor --json").stdout)["payload"]["findings"]
+    own = [one["code"] for one in found if one["environmentId"] == subject.environment["environmentId"]]
+    print(f"     scud doctor: {own}")
+    expect("needs-repair" in own, "`scud doctor` names it")
+    only_what_is_damaged(subject.repair([operation["operationId"]]), left)
+    a_file_is_gone(subject)
+    expect(subject.lab.host() == host, "the host's packages are unchanged")
+
+
+def only_what_is_damaged(receipt, left):
+    whole = [one["name"] for one in receipt["plan"]["actions"] if one["effect"] == "reinstall" and one["name"] not in left]
+    expect(whole == [], f"no complete package counts as damaged, although the image leaves out documentation {whole}")
+
+
+def a_file_is_gone(subject):
+    heading(f"{subject.name}: a file of a complete package is gone")
+    if "nano" not in subject.installed():
+        subject.change("install nano")
+    subject.holds_up("remove", "nano")
+    subject.cut_off("remove nano", "test -e /root/waits")
+    operation = subject.settled()
+    subject.inside("touch /root/go; rm /usr/bin/nano /etc/nanorc")
+    print("     " + "; ".join(subject.inside("dpkg --verify nano || true").splitlines()))
+    receipt = subject.repair([operation["operationId"]])
+    expect([(one["effect"], one["name"]) for one in receipt["plan"]["actions"]] == [("reinstall", "nano")],
+           "the package is installed again, and no other one")
+    expect(subject.inside("nano --version | head -1").strip().startswith("GNU nano"), "the program is there again")
+    expect(subject.inside("test -e /etc/nanorc && echo there || echo gone") == "gone", "a deleted configuration file stays away")
+
+    # With the program there, the deleted configuration file is no reason to install anything again.
+    subject.holds_up("remove", "nano")
+    subject.cut_off("remove nano", "test -e /root/waits")
+    operation = subject.settled()
+    subject.inside("touch /root/go")
+    receipt = subject.repair([operation["operationId"]])
+    expect([(one["effect"], one["name"]) for one in receipt["plan"]["actions"]] == [("configure", "nano")],
+           "dpkg only finishes what it had begun")
+
+
+def same_plan(plan, again):
+    """Nothing has changed in between, so an approval of the first one has to count for the second one."""
+    for key in plan.keys() | again.keys():
+        if key not in ("impact", "id") and plan.get(key) != again.get(key):
+            print(f"     {key}\n       {json.dumps(plan.get(key))}\n       {json.dumps(again.get(key))}")
+    expect(plan["id"] == again["id"], "the same request has the same plan")
+
+
+def killed_alone(subject, package):
+    """The package manager of a root is gone, and Scud and the root are still there."""
+    program, moment = ("dpkg", UNPACKED) if subject.tool == "apt" else ("dnf5", BEGINS)
+    heading(f"{subject.name}: {program} alone is killed")
+    host, before = subject.lab.host(), subject.native()
+    if program == "dnf5":
+        subject.inside(f"{BEGUN} > /root/begun")
+    plan = subject.plan(f"install {package}")
+    same_plan(plan, subject.plan(f"install {package}"))
+    subject.behind(f"install {package} --plan {plan['id']}", moment)
+    print("     " + subject.lab.operator(f"sudo pkill --signal KILL --exact {program}; echo ended with $?").stdout.strip())
+    result = subject.come_back()
+    subject.says(result)
+    if result["codes"] == ["stale-plan"]:
+        same_plan(plan, subject.plan(f"install {package}"))
+    expect(result["codes"][0] == "needs-repair" and subject.state() == "needs-repair", "Scud heard it and says that it needs repair")
+    operation = result["payload"]["receipt"]
+    compare(subject, operation, before, subject.inside(INCOMPLETE + " || true").splitlines() if subject.tool == "apt" else [])
+    subject.repair([operation["operationId"]])
+    if package not in subject.installed():
+        subject.change(f"install {package}")
+    expect(subject.lab.host() == host, "the host's packages are unchanged")
+
+
+def every_one(lab, subjects):
+    heading("One command updates Debian and Kali, and each has its own outcome")
+    before = {subject.name: subject.native() for subject in subjects}
+    done = lab.user("scud update --all --dry-run --json")
+    roots = json.loads(done.stdout)["payload"]["roots"]
+    plans = {one["target"]["name"]: ((one["payload"] or {}).get("plan") or {}).get("id") for one in roots}
+    print(f"     {plans}")
+    first, second = subjects
+    result = json.loads(lab.user(f"scud update --all --json --plan {plans[first.name]}").stdout)
+    ends = {one["target"]["name"]: one["status"] for one in result["payload"]["roots"]}
+    print(f"     {result['status']} {ends}")
+    expect(result["status"] == "partial" and ends[first.name] == "success" and ends[second.name] != "success",
+           "the approved one is updated, the other one is not, and the whole is no success")
+    expect(first.native() != before[first.name] and second.native() == before[second.name], "as their own package managers say")
+    result = json.loads(lab.user(f"scud update --all --json --plan {plans[second.name]}").stdout)
+    ends = {one["target"]["name"]: one["status"] for one in result["payload"]["roots"]}
+    print(f"     {result['status']} {ends}")
+    expect(ends == {first.name: "unchanged", second.name: "success"}, "after that the other one is updated too")
+
+
+def check_others(lab):
+    started = time.monotonic()
+    subjects = [Broken(lab, distribution) for distribution in (DEBIAN, KALI)]
+    every_one(lab, subjects)
+    for subject in subjects:
+        another(subject)
+    first, last = subjects
+    # The other one also takes every volume that is left, and with it whatever still uses one.
+    lab.scud(f"remove {first.name} --yes")
+    last.retire()
+    print(f"{time.monotonic() - started:.0f} seconds")
+    for distribution, package in ((UBUNTU, "gdb"), (FEDORA, "emacs-nw")):
+        subject = Broken(lab, distribution)
+        killed_alone(subject, package)
+        if distribution is FEDORA:
+            full_records(subject, "cmake")
+        subject.retire()
+    print(f"{time.monotonic() - started:.0f} seconds")
 
 
 def check_repair(lab, small=None):
@@ -519,6 +681,8 @@ def before_power_cut(lab, distribution):
     if subject.tool == "apt":
         # There are few packages, and the update must not be over before the power fails.
         subject.holds_up("update", "hello")
+        # That can be the first package, and then dpkg unpacks none before it.
+        moment = f"test -e /root/waits || {UNPACKED}"
     lab.user(f"nohup scud update --no-checkpoint --env {subject.name} --plan {plan['id']} > /dev/null 2>&1 & "
              f"until podman exec {subject.root} sh -c {shlex.quote(moment)} 2> /dev/null; do :; done")
     return subject, before
