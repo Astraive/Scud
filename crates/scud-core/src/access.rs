@@ -146,7 +146,10 @@ impl Resource {
         match self {
             Self::Home => "a volume of its own at /home, and nothing of yours",
             Self::Project => "none of your directories",
-            Self::Display => "no display, so no window and no picture of the screen",
+            Self::Display => {
+                "no display, so no window and no picture of the screen; only a program that is \
+                 exported with it has yours while it runs"
+            }
             Self::Sound => "neither sound nor microphone",
             Self::Network => {
                 "a network of its own that leads to the Internet and to your local network; nothing \
@@ -161,9 +164,10 @@ impl Resource {
         match self {
             Self::Project => None,
             Self::Home => Some("your home has keys and passwords; share the project's directory"),
-            Self::Display | Self::Sound => {
-                Some("programs with windows or sound have to be installed on the host")
+            Self::Display => {
+                Some("export the one program that needs it with `scud export --share display`")
             }
+            Self::Sound => Some("a program with sound has to be installed on the host"),
             Self::Network => Some("a service that others have to reach belongs on the host"),
             Self::Devices => Some("a program that needs a device has to be installed on the host"),
         }

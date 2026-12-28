@@ -27,6 +27,9 @@ pub struct Export {
     pub state: ExportState,
     /// Why it is not active.
     pub reason: Option<String>,
+    /// Whether the program gets the user's screen while it runs.
+    #[serde(default)]
+    pub display: bool,
     /// The files, and what Scud wrote into them. Several exports can share an icon.
     pub files: Vec<ManagedFile>,
     /// The file types that somebody chose this desktop entry for.

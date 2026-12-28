@@ -43,6 +43,7 @@ fn create(exports: &Exports, name: &str) -> Result<ExportEffect, Problem> {
         now: Timestamp::from(SystemTime::now()),
         overrides: false,
         may_wait: false,
+        display: false,
         desktop: None,
     };
     exports.create(&draft).map(|change| change.effect)

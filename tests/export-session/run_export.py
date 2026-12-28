@@ -1,6 +1,8 @@
-"""Open a desktop entry of `scud export` in a graphical session of a disposable Arch VM:
+"""Open desktop entries of `scud export` in a graphical session of a disposable Arch VM:
 
     python3 tests/export-session/run_export.py --work-dir DIR --host-image FILE --scud FILE
+
+One program needs a terminal, and one opens a window of its own on the display that the export got.
 
 It is a test of Scud itself. It is not the graphical M0 proof, which needs an approval and uses existing tools only. The
 host and the session are those of tests/proof and tests/display, whose pins this file reads and never changes. What is
@@ -49,7 +51,13 @@ def chain(running, window_pid, export_id, root, executable):
     below = {window_pid}
     while more := {pid for pid, (parent, _) in running.items() if parent in below} - below:
         below |= more
-    for pid in below:
+    found = started(running, below, export_id, root, executable)
+    return {"terminal": running[window_pid][1], **found} if found else {}
+
+
+def started(running, candidates, export_id, root, executable):
+    """The one of these processes that is Scud with this export, and Podman below it."""
+    for pid in candidates:
         command = running.get(pid, ("", ""))[1]
         if command.split()[1:3] != ["launch", export_id]:
             continue
@@ -57,7 +65,7 @@ def chain(running, window_pid, export_id, root, executable):
             words = client.split()
             job = re.search(r" --env=SCUD_JOB=(\w+) ", client)
             if parent == pid and job and words[1:2] == ["exec"] and words[-2:] == [root, executable]:
-                return {"terminal": running[window_pid][1], "scud": command, "podman": client, "job": job[1]}
+                return {"scud": command, "podman": client, "job": job[1]}
     return {}
 
 
@@ -69,6 +77,12 @@ def program_of(machine, job):
 
 def running(machine):
     return processes(machine.operator("ps -ewwo pid=,ppid=,args="))
+
+
+def number_inside(machine, pid):
+    """The number that a process has in its container, where a program takes it from for its window."""
+    text = machine.operator(f"sed -n 's/^NSpid://p' /proc/{int(pid)}/status 2>/dev/null || true")
+    return text.split()[-1] if text.split() else None
 
 
 def open_entry(machine, export_id, root, application, seconds):
@@ -83,7 +97,11 @@ def open_entry(machine, export_id, root, application, seconds):
         now = running(machine)
         for one, window in machine.windows().items():
             seen["passing"] |= {} if one in before else {one: window["class"]}
-            seen["chain"] = chain(now, window["pid"], export_id, root, application["executable"]) or seen["chain"]
+            if application["windowClass"] == "XTerm":
+                seen["chain"] = chain(now, window["pid"], export_id, root, application["executable"]) or seen["chain"]
+        if application["windowClass"] != "XTerm":
+            # The window belongs to the program itself, so the export is found by its process.
+            seen["chain"] = started(now, now, export_id, root, application["executable"]) or seen["chain"]
         programs = program_of(machine, seen["chain"]["job"]) if seen["chain"] else []
         if len(programs) == 1 and machine.process_facts(programs[0]).get("executable") == application["executable"]:
             [seen["program"]] = programs
@@ -91,6 +109,8 @@ def open_entry(machine, export_id, root, application, seconds):
             monitor = now.get(now.get(seen["program"], ("", ""))[0], ("", ""))[1]
             execution = re.search(r"conmon .* -u ([0-9a-f]{64}) ", monitor)
             seen["execution"] = execution and execution[1]
+    # A program that runs may still be about to open its window.
+    wait_for(lambda: machine.windows().keys() - before.keys(), 30 if seen["program"] else 0)
     after = machine.windows()
     seen["windows"] = {one: after[one] for one in after.keys() - before.keys()}
     return seen
@@ -165,6 +185,67 @@ def observe(machine, host, export, pins, record):
     require([] if now["state"] == "disabled" else [now["state"]], "the key did reach Scud, which found no program")
 
 
+def sockets(host):
+    """What the root has at the place where programs look for a display."""
+    return host.inside("work", "ls -A /tmp/.X11-unix 2>/dev/null || true").split()
+
+
+def observe_window(machine, host, export, application, bind, record):
+    """The same for a program that opens its own window. It gets the display of the session, and nobody else does."""
+    root = host.roots["work"]
+    owner = host.inside("work", f"dpkg-query -S {application['executable']}")
+    release = host.lab.environment("work")["generations"][-1]["release"]
+    empty = steady(machine)
+    require([] if not machine.windows() else ["there is one"], "the session has no window before the entry is opened")
+    seen = open_entry(machine, export["id"], root, application, 90)
+    window = next(iter(seen["windows"].values()), {})
+    shown = steady(machine)
+    changed = graphics.changed_pixels(empty, shown, window.get("area") or (0, 0, 0, 0))
+    [container] = json.loads(machine.user(f"podman inspect {root}"))
+    guest = {"mountNamespace": machine.process_facts(container["State"]["Pid"] or 0).get("mountNamespace"), "owner": owner}
+    process = machine.process_facts(seen["program"] or 0)
+    inside = number_inside(machine, seen["program"] or 0)
+    environ = machine.operator(f"sudo cat /proc/{int(seen['program'] or 0)}/environ 2>/dev/null | tr '\\0' '\\n' || true")
+    display = [line for line in environ.splitlines() if line.startswith(("DISPLAY=", "XAUTHORITY=", "WAYLAND_DISPLAY="))]
+    listening = machine.user(f"podman exec {root} stat --format '%n %a %F' /tmp/.X11-unix/* 2>&1 || true").splitlines()
+    picture = graphics.png(shown)
+    record |= seen | {"process": process, "numberInside": inside, "variables": display, "sockets": listening,
+                      "mounts": container["Mounts"], "changedPixels": changed,
+                      "container": guest | {"id": container["Id"], "name": root},
+                      "screen": {"size": shown[:2], "pngSha256": hashlib.sha256(picture).hexdigest()}}
+    print(json.dumps(record, indent=2))
+    print("::group::The screen with the window, as base64 of a PNG\n" + base64.b64encode(picture).decode() + "\n::endgroup::")
+    problems = launch_problems(seen, process, guest, application, release, changed)
+    require(problems, "one new window shows the program, which this export started in Scud's root")
+    require([] if inside and window["pid"] == inside else [f"{window['pid']} is not {inside}"],
+            "the window says that it is this process")
+    own = machine.session["display"]
+    number = display[0].removeprefix("DISPLAY=:").split(".")[0] if len(display) == 1 else ""
+    require([] if number and display[0] != f"DISPLAY={own}" and listening == [f"/tmp/.X11-unix/X{number} 600 socket"]
+            else [str(display), str(listening)], "it has one socket of Scud, and neither the session's nor its permission")
+    require([] if [mount["Destination"] for mount in container["Mounts"]] == ["/home"] else [str(container["Mounts"])],
+            "nothing of the session is mounted in the root")
+
+    machine.press("alt", "f4")
+    wait_for(lambda: not machine.windows(), 30)
+    wait_for(lambda: not machine.process_facts(seen["program"]), 30)
+    closed = steady(machine)
+    codes = sorted(set(exit_codes(machine, container["Id"], seen["started"], {seen["execution"]})))
+    left = graphics.changed_pixels(empty, closed, (0, 0, 0, 0))["outside"]
+    record["close"] = {"exitCodes": codes, "pixelsLeft": left, "socketsLeft": sockets(host)}
+    require(graphics.close_problems(machine.windows(), bool(machine.process_facts(seen["program"])), codes, left),
+            "the program ended with 0 when its window was closed, and the screen is as before")
+    require(record["close"]["socketsLeft"], "nothing in the root leads to the display any more")
+
+    # The boundary: whoever opens the entry has no permission for the display.
+    bind(export["files"][0]["path"], "export XAUTHORITY=/nowhere\n")
+    refused = open_entry(machine, export["id"], root, application, 20)
+    record["withoutPermission"] = {"windows": refused["windows"], "program": refused["program"]}
+    require([] if not refused["windows"] and steady(machine) == empty else [str(refused["windows"])],
+            "without the user's permission for the display no window opens")
+    wait_for(lambda: not program_of(machine, refused["chain"].get("job", "none")), 30)
+
+
 def exported_entry(machine, pins, prepared, reboot):
     record, application = {}, pins["application"]
     native = machine.inventory()
@@ -181,6 +262,8 @@ def exported_entry(machine, pins, prepared, reboot):
     lab = Lab(run("scudlab"), run("laboperator"))
     host = Host(lab, True, names=("work",))
     host.change(f"install {application['package']} --env work")
+    windowed = pins["window"]
+    host.change(f"install {windowed['package']} --env work")
     installed, installed_launchers = machine.resources(), machine.launchers()
     require(graphics.launcher_problems(launchers, installed_launchers, set()), "without an export there is no new entry")
     result, export = host.export(f"{application['package']} --desktop --env work")
@@ -191,19 +274,38 @@ def exported_entry(machine, pins, prepared, reboot):
     print(text)
     require([] if machine.launchers().keys() - launchers.keys() == {entry} and f" launch {export['id']} -- " in text
             and "\nTerminal=true\n" in text else ["it is another one"], "the one new entry starts this export")
-    # The key does what a menu does, and names no program.
-    opener = base64.b64encode(f"#!/bin/sh\nexec gio launch {entry}\n".encode()).decode()
-    machine.operator(f"echo {opener} | base64 -d | sudo install -m 755 /dev/stdin {OPENER}")
+
+    def bind(path, variables=""):
+        """The key does what a menu does, and names no program."""
+        opener = base64.b64encode(f"#!/bin/sh\n{variables}exec gio launch {path}\n".encode()).decode()
+        machine.operator(f"echo {opener} | base64 -d | sudo install -m 755 /dev/stdin {OPENER}")
+
+    bind(entry)
     record |= {"export": export, "entry": text, "packages": [
         one for one in host.scud("list --env work")["payload"]["packages"] if one["name"] == application["package"]]}
     observe(machine, host, export, pins, record)
 
-    retired = host.scud(f"unexport {export['name']}")
-    require([] if retired["status"] == "success" and retired["payload"]["change"]["keptFiles"] == [] else [json.dumps(retired)],
-            "`scud unexport` kept no file")
+    refused, _ = host.export(f"{windowed['package']} --desktop --env work")
+    require([] if refused["codes"] == ["desktop-entry-unsupported"] else [json.dumps(refused)],
+            "a program with a window needs the display, which nobody gave it")
+    result, second = host.export(f"{windowed['package']} --desktop --share display --env work")
+    require([] if result["status"] == "success" and result["codes"] == ["display-shared"] else [json.dumps(result)],
+            "with the display it has an entry, and the answer says what that means")
+    second_entry = second["files"][0]["path"]
+    text = machine.user(f"cat {second_entry}")
+    print(text)
+    require([] if "\nTerminal=false\n" in text else ["it has a terminal"], "the entry opens no terminal")
+    bind(second_entry)
+    record["window"] = {"export": second, "entry": text}
+    observe_window(machine, host, second, windowed, bind, record["window"])
+
+    for one in (export, second):
+        retired = host.scud(f"unexport {one['name']}")
+        require([] if retired["status"] == "success" and retired["payload"]["change"]["keptFiles"] == []
+                else [json.dumps(retired)], "`scud unexport` kept no file")
     machine = machines["now"] = reboot()
     machine.wait_for_session()
-    require(graphics.launcher_problems(installed_launchers, machine.launchers(), {entry}),
+    require(graphics.launcher_problems(installed_launchers, machine.launchers(), {entry, second_entry}),
             "in a fresh session the launchers are the ones from before the export")
     after = machine.resources()
     records = {STATE} | {name for name in after.keys() | installed.keys()

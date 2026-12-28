@@ -8,10 +8,10 @@ use scud_core::{
     EnvironmentError, EnvironmentRecord, Error, Export, ExportChange, ExportEffect, ExportError,
     ExportKind, ExportState, Finding, FindingCode, HandlerChange, HandlerChoice, InspectedExport,
     InstalledPackage, Operation, OutcomeState, Owner, PackageSelector, Payload, Provider, Receipt,
-    Retry, Router, Severity, Status, TargetIdentity, Timestamp,
+    Resource, Retry, Router, Severity, ShareRequest, Status, TargetIdentity, Timestamp,
 };
 use scud_exports::{DesktopFile, Draft, Exports, Icon, command_name, desktop_name};
-use scud_runtime::{Ended, Environments, Job, Streams};
+use scud_runtime::{Display, Ended, Environments, Job, Streams};
 use scud_store::EnvironmentRegistry;
 
 use crate::{Context, VERSION, intents};
@@ -37,6 +37,9 @@ pub struct ExportArguments {
     /// Let the name win over a command that your shell finds now.
     #[arg(long = "override")]
     pub overrides: bool,
+    /// Let the program show windows on your screen while it runs. `display` is the only word here.
+    #[arg(long, value_name = "WHAT")]
+    pub share: Option<String>,
     /// Only show what would be made.
     #[arg(long)]
     pub dry_run: bool,
@@ -137,6 +140,20 @@ fn choose(
     }
 }
 
+/// Whether the program of an export shall have the user's screen.
+fn wants_display(asked: &ExportArguments) -> Result<bool, EnvironmentError> {
+    let Some(word) = &asked.share else {
+        return Ok(false);
+    };
+    let request: ShareRequest = word.parse()?;
+    match request.resource {
+        Resource::Display => Ok(true),
+        other => Err(EnvironmentError::ShareRefused(vec![format!(
+            "an export can only have the display, and not {other}"
+        )])),
+    }
+}
+
 /// An installed package in the environment that a request is about.
 struct Installed {
     target: TargetIdentity,
@@ -173,6 +190,7 @@ fn record_of(router: &Router, target: &TargetIdentity) -> Option<EnvironmentReco
 fn desktop_file(
     path: &str,
     installed: &Installed,
+    display: bool,
     router: &Router,
     progress: Progress,
 ) -> Result<(DesktopFile, String), Error> {
@@ -181,7 +199,8 @@ fn desktop_file(
         |path: &str, limit| router.read_entry(&installed.target, path, limit, operation, progress);
     let bytes = read(path, DESKTOP_LIMIT)?;
     let refused = |error: ExportError| Error::new(error, Some(operation));
-    let entry = DesktopFile::read(path, &String::from_utf8_lossy(&bytes)).map_err(refused)?;
+    let entry = DesktopFile::read(path, &String::from_utf8_lossy(&bytes), display);
+    let entry = entry.map_err(refused)?;
     let commands = &installed.entries.commands;
     let is_program = |command: &&String| {
         **command == entry.program || command.rsplit('/').next() == Some(&entry.program)
@@ -216,6 +235,7 @@ fn make(
 ) -> Result<ExportChange, Error> {
     let refused = |cause: Cause| Error::new(cause, Some(Operation::Export));
     let exports = exports(context).map_err(refused)?;
+    let display = wants_display(asked).map_err(|error| refused(error.into()))?;
     let (kind, found) = match asked.desktop {
         true => (ExportKind::DesktopEntry, &installed.entries.desktop_files),
         false => (ExportKind::Command, &installed.entries.commands),
@@ -226,7 +246,7 @@ fn make(
     let (desktop, executable) = match kind {
         ExportKind::Command => (None, chosen),
         ExportKind::DesktopEntry => {
-            let (entry, executable) = desktop_file(&chosen, installed, router, progress)?;
+            let (entry, executable) = desktop_file(&chosen, installed, display, router, progress)?;
             (Some(entry), executable)
         }
     };
@@ -243,6 +263,7 @@ fn make(
         now: Timestamp::from((context.now)()),
         overrides: asked.overrides,
         may_wait,
+        display,
         desktop: desktop.as_ref(),
     };
     let made = match asked.dry_run {
@@ -292,6 +313,7 @@ pub fn export(
     let mut envelope = envelope(Operation::Export, change);
     envelope.target = Some(installed.target.clone());
     envelope.diagnostics.extend(not_on_path(asked, context));
+    envelope.diagnostics.extend(shares_display(&envelope));
     Ok(envelope)
 }
 
@@ -318,6 +340,25 @@ fn not_on_path(asked: &ExportArguments, context: &Context) -> Option<Diagnostic>
         message: format!(
             "your shell does not look for commands in {}; add it to PATH",
             places.commands.display()
+        ),
+    })
+}
+
+/// What giving the screen to a program means, for the moment when somebody decides about it.
+fn shares_display(envelope: &Envelope) -> Option<Diagnostic> {
+    let Some(Payload::Export { change }) = &envelope.payload else {
+        return None;
+    };
+    let provider = &change.export.provider;
+    change.export.display.then(|| Diagnostic {
+        severity: Severity::Warning,
+        code: "display-shared".to_owned(),
+        domain: Domain::Target,
+        retry: Retry::Never,
+        message: format!(
+            "while {} runs, every program in {} can show windows on your screen, and under X11 \
+             also see the other windows and each key that you press",
+            provider.executable, provider.environment_id
         ),
     })
 }
@@ -349,6 +390,7 @@ pub fn after_install(
         entry: None,
         name: wish.name.map(str::to_owned),
         overrides: false,
+        share: None,
         dry_run: false,
     };
     let selector = PackageSelector {
@@ -640,6 +682,11 @@ pub fn launch(
             }
             .into());
         }
+        let display = export.display.then(|| {
+            let name = foreign.display.as_deref();
+            Display::find(name, &foreign.displays, foreign.display_grants.as_deref())
+        });
+        let display = display.transpose()?;
         let router = Router::new(context.backends, settings);
         let target = router
             .identify(id)?
@@ -677,6 +724,7 @@ pub fn launch(
                 .clone()
                 .filter(|_| streams == Streams::Terminal),
             directory: foreign.directory.clone(),
+            display,
         };
         let environments = Environments {
             registry: &registry,
@@ -741,11 +789,18 @@ pub fn lines(change: &ExportChange) -> Vec<String> {
     if let Some(reason) = &export.reason {
         line += &format!(" ({reason})");
     }
+    let shares = export
+        .display
+        .then(|| "  with your screen while it runs".to_owned());
     let files = export.files.iter();
     let files = files.map(|file| format!("  {}", file.path.display()));
     let kept = change.kept_files.iter();
     let kept = kept.map(|path| format!("  kept, because somebody changed it: {}", path.display()));
-    std::iter::once(line).chain(files).chain(kept).collect()
+    std::iter::once(line)
+        .chain(shares)
+        .chain(files)
+        .chain(kept)
+        .collect()
 }
 
 pub fn inspected_lines(exports: &[InspectedExport]) -> Vec<String> {
@@ -764,6 +819,9 @@ pub fn inspected_lines(exports: &[InspectedExport]) -> Vec<String> {
         ));
         for finding in findings {
             lines.push(format!("  {}; {}", finding.message, finding.repair));
+        }
+        if export.display {
+            lines.push("  has your screen while it runs".to_owned());
         }
         for chosen in &export.defaults {
             lines.push(format!("  opens {}", chosen.mime_type));

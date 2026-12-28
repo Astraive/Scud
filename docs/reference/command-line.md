@@ -248,7 +248,7 @@ scud env create work --distro debian --release 13 --share project=/home/me/app
 
 - This only shows what the environment could reach. With `--yes` it is created with exactly that.
 - The directory is at `/projects/app` in the environment. Programs in it read, change and delete your files there. With `project:ro=<directory>` they only read.
-- `home`, `display`, `sound`, `network` and `devices` are words that Scud knows and refuses with `share-refused`, and so are your whole home, its hidden directories, the places of the running system such as `/run`, and a directory inside of another shared one. Nothing else is shared in their place.
+- `home`, `display`, `sound`, `network` and `devices` are words that Scud knows and refuses with `share-refused` (only [one export](#commands-and-desktop-entries-of-the-host) can have the display), and so are your whole home, its hidden directories, the places of the running system such as `/run`, and a directory inside of another shared one. Nothing else is shared in their place.
 - If something else is at the place of a shared directory later, such as a symbolic link, the environment does not start, with `share-refused`. Put the directory back, or use `scud env rebuild --private`.
 - `scud env inspect` shows the table at any time.
 - An environment is no virtual machine. Its programs run on the kernel of your machine, as you.
@@ -318,7 +318,8 @@ A package manager knows only whether somebody asked for a package. Scud also kee
 - **After changes.** An update or a rebuild keeps the export as long as the package has that program. `scud remove` and `scud env remove` retire the exports they affect. A failed removal keeps them.
 - **`scud exports`** compares each file with the record and starts nothing. A missing file can be written again with `--repair`. A file that somebody changed, or replaced with a link or a directory, stays as it is, here and when its export is retired. The result then names it.
 - **Together with an installation.** `scud install <package> --export` (and `--as <name>`) exports afterwards. If the name is not free, the package stays, the export waits as `pending` and the result is `partial`. `scud export <package> --as <other name>` finishes it without another installation.
-- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. Only programs for a terminal are supported, because an environment has no access to your screen. The entry opens them in a terminal of the host, so there has to be one that your desktop knows. If the window closes at once, `scud exports <name>` shows whether the program is gone, and `scud launch <ID>` in a terminal repeats the message. It passes on a file that you open with it, but under a path of the host, which the program does not have.
+- **`--desktop`** makes a menu entry from a desktop file of the package, with a PNG icon if it has one. A program that opens a window of its own needs `--share display`. All others open in a terminal of the host, so there has to be one that your desktop knows. If the window closes at once, `scud exports <name>` shows whether the program is gone, and `scud launch <ID>` in a terminal repeats the message. It passes on a file that you open with it, but under a path of the host, which the program does not have.
+- **`--share display`** gives this one export your screen while its program runs, for a command as well. Without it, the desktop file of a program with a window is `desktop-entry-unsupported`. It needs an X11 server on this machine, and [under X11](../decisions/scud-exp-001.md#programs-with-windows) every program in that environment can then also see your other windows and your keys, which the warning `display-shared` says. If there is no such server, nothing starts, with `display-unavailable`. The same request without `--share` takes the screen back. No other word is accepted here. Sound and graphics acceleration are not supported.
 - **Default programs.** An entry never becomes the default for a file type by itself. `scud exports <name> --default-for <type>` shows the current choice and asks, or takes `--yes`. Retiring the entry takes back exactly that choice, unless you have made another one since. An entry that is gone never comes back as a default. If `mimeapps.list` is a link, the file behind it is changed.
 
 The files belong to you: `~/.local/bin`, `$XDG_DATA_HOME/applications` and `$XDG_DATA_HOME/icons/hicolor`. The record is `$XDG_DATA_HOME/scud/exports`.
@@ -394,6 +395,7 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `checkpoint-in-use` | A root was made from this checkpoint and needs it. |
 | `root-missing` | The record has the root, but Podman does not. |
 | `terminal-required` | This needs a terminal for input and output. |
+| `display-unavailable` | The program of an export has your screen, and there is no X11 screen on this machine for it now, or the environment has no place for its socket. |
 | `command-not-found` | The root has no such program. |
 | `environment-name-taken` | The name belongs to another environment or would look like something else. |
 | `environment-busy` | Another Scud command works on the environment. |
@@ -416,11 +418,12 @@ For `scope` and `environment` the strongest layer wins: flags, then user, then s
 | `export-would-shadow` | Your shell finds another command with this name, which `--override` hides, or the system has a desktop entry with this ID. |
 | `export-pending` | The package is installed, and its export waits for a free name or another choice. |
 | `export-disabled` | The program of the export is not there any more. Nothing was started. |
+| `display-shared` | Warning: what a program of the environment can do on your screen while this export runs. |
 | `export-not-on-path` | Warning: your shell does not look for commands where the export is. |
 | `export-files-unusable` | The record or a file of an export cannot be read or written. |
 | `no-entry-point` | The package has no such command or desktop file. |
 | `entry-point-ambiguous` | The package has several. The message names them for `--entry`. |
-| `desktop-entry-unsupported` | The desktop file needs something that Scud cannot give, such as your screen. The message says what. |
+| `desktop-entry-unsupported` | The desktop file needs something that Scud does not know or that the export did not get, such as your screen. The message says what. |
 | `backend-unavailable` | The package authority could not be reached, or a file could not be downloaded. Nothing was changed. |
 | `no-space-left` | There is no room for the change. Nothing was changed. |
 | `package-database-damaged` | The records of some packages in the package manager's own database are incomplete. The message names them. |

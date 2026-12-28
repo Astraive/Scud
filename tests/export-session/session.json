@@ -9,5 +9,11 @@
     "executable": "/usr/bin/micro",
     "desktopFile": "micro.desktop",
     "windowClass": "XTerm"
+  },
+  "window": {
+    "package": "galculator",
+    "executable": "/usr/bin/galculator",
+    "desktopFile": "galculator.desktop",
+    "windowClass": "Galculator"
   }
 }

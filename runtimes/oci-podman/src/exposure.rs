@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::fs::{Dir, Mode, OFlags, ResolveFlags, open, openat2};
+use rustix::{
+    fs::{Dir, Mode, OFlags, ResolveFlags, mkdirat, open, openat, openat2},
+    io::Errno,
+};
 use scud_core::{EnvironmentError, Share};
 use scud_runtime::Container;
 
@@ -167,6 +170,19 @@ pub fn open_inside(pid: u32, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
     let inside = ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS;
     let flags = flags | OFlags::CLOEXEC;
     Ok(openat2(root, path, flags, Mode::empty(), inside)?)
+}
+
+/// The place of the sockets of X servers, seen as the first process of a container does.
+pub fn sockets(pid: u32) -> io::Result<OwnedFd> {
+    const NAME: &str = ".X11-unix";
+    let flags = OFlags::PATH | OFlags::DIRECTORY;
+    let parent = open_inside(pid, "/tmp", flags)?;
+    match mkdirat(&parent, NAME, Mode::from_raw_mode(0o755)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(openat(&parent, NAME, flags, Mode::empty())?)
 }
 
 fn found(

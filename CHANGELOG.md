@@ -42,5 +42,6 @@
 - In Fedora, a removal whose last script nobody saw finish stays open until its package is back, as on Arch, and the plan of a repair names scripts that do not run again.
 - A full disk, a lost network and a power failure end with what really happened: the message has the cause if the package manager named one, a missing download changes nothing, and a change whose record cannot be written stays open until `scud reconcile` has looked.
 - **Changed:** a change that pacman had begun is `needs-repair` if nobody saw its end, also if no package differs yet. It used to be `not-applied` while a hook before the first package was running, or when such a hook made pacman give up. The same goes for dpkg after a script that failed.
+- `scud export --share display` gives one command or menu entry the user's X11 screen while its program runs, so that programs with windows can be exported. The environment itself gets nothing, and Scud says what X11 lets every program in it see meanwhile.
 
 No software releases have shipped.
