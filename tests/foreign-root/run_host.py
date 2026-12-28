@@ -167,28 +167,33 @@ def few_inodes(lab):
 
 
 def main():
+    args = sys.argv[1:]
+    modes = ("distributions", "routes", "every-root", "recovery", "repair", "runc-only-disposable-approved")
+    if len(args) > 1 or (args and args[0] not in modes):
+        print("Expected no arguments or one known test mode; no test was started.", file=sys.stderr)
+        raise SystemExit(2)
     lab = Lab(shell, shell)
-    if sys.argv[1:] == ["distributions"]:
+    if args == ["distributions"]:
         check_distributions(lab)
         return
-    if sys.argv[1:] == ["every-root"]:
+    if args == ["every-root"]:
         # A user whose name and home no report may show.
         check_every_root(Lab(add_user(MARKER), shell))
         return
-    if sys.argv[1:] == ["routes"]:
+    if args == ["routes"]:
         check_routing(lab, native=False)
         check_slice(lab, native=False)
         check_exports(lab, native=False)
         check_fedora_exports(lab, native=False)
         return
-    if sys.argv[1:] == ["recovery"]:
+    if args == ["recovery"]:
         check_recovery(lab)
         check_runc(lab)
         return
-    if sys.argv[1:] == ["runc-only-disposable-approved"]:
+    if args == ["runc-only-disposable-approved"]:
         result = check_runc(lab, approved_disposable=True)
         raise SystemExit(0 if result["verdict"] == "Pass" else 2)
-    if sys.argv[1:] == ["repair"]:
+    if args == ["repair"]:
         def small():
             user, disk = with_own_disk("scud-small", "6G")
             return Lab(user, shell), disk

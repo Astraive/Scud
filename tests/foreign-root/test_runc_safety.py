@@ -168,6 +168,44 @@ class RuncSafetyTest(unittest.TestCase):
                 self.assertEqual(ended.exception.code, status)
 
 
+    def test_unknown_or_extra_mode_refuses_before_any_host_setup(self):
+        # An approval typo must never become the no-argument native suite.
+        for args in (["runc-only-disposable-approve"],
+                     ["runc-only-disposable-approved", "extra"],
+                     ["recovery", "extra"], ["--help"], [""]):
+            with self.subTest(args=args), contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(sys, "argv", ["run_host.py", *args]))
+                stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                names = ("Lab", "pins", "shell", "check", "check_packages", "without_ids", "few_inodes",
+                         "check_distributions", "check_every_root", "add_user", "check_routing", "check_slice",
+                         "check_exports", "check_fedora_exports", "check_recovery", "check_repair", "check_runc")
+                fakes = [stack.enter_context(patch.object(run_host, name)) for name in names]
+                with self.assertRaises(SystemExit) as ended:
+                    run_host.main()
+                self.assertEqual(ended.exception.code, 2)
+                for fake in fakes:
+                    fake.assert_not_called()
+
+    def test_no_arguments_preserve_the_ordinary_runner_suite(self):
+        from unittest.mock import call
+        calls = Mock()
+        lab = Mock()
+        calls.shell.return_value.stdout = "kvm\n"
+        with (patch.object(sys, "argv", ["run_host.py"]),
+              patch.object(run_host, "Lab", return_value=lab) as lab_factory,
+              patch.object(run_host, "pins", calls.pins),
+              patch.object(run_host, "shell", calls.shell),
+              patch.object(run_host, "check", calls.check),
+              patch.object(run_host, "check_packages", calls.check_packages),
+              patch.object(run_host, "without_ids", calls.without_ids),
+              patch.object(run_host, "few_inodes", calls.few_inodes)):
+            run_host.main()
+        lab_factory.assert_called_once_with(calls.shell, calls.shell)
+        self.assertEqual(calls.mock_calls, [call.pins(), call.shell("systemd-detect-virt --vm"),
+                                           call.check(lab, "virtual-machine", "kvm"),
+                                           call.check_packages(lab), call.without_ids(lab), call.few_inodes(lab)])
+
+
 
 if __name__ == "__main__":
     unittest.main()
