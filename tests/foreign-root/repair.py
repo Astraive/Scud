@@ -429,6 +429,7 @@ def full_records(subject, package):
 
     if not has_apt:
         subject.inside(f"{BEGUN} > /root/begun")
+        plan = subject.plan(f"install {package}")
     subject.behind(f"install {package} --plan {plan['id']}", UNPACKED if has_apt else BEGINS)
     lab.user(f"head -c 10M /dev/zero > {place}/filler")
     result = subject.come_back()
@@ -577,18 +578,29 @@ def a_file_is_gone(subject):
            "dpkg only finishes what it had begun")
 
 
+def same_plan(plan, again):
+    """Nothing has changed in between, so an approval of the first one has to count for the second one."""
+    for key in plan.keys() | again.keys():
+        if key not in ("impact", "id") and plan.get(key) != again.get(key):
+            print(f"     {key}\n       {json.dumps(plan.get(key))}\n       {json.dumps(again.get(key))}")
+    expect(plan["id"] == again["id"], "the same request has the same plan")
+
+
 def killed_alone(subject, package):
     """The package manager of a root is gone, and Scud and the root are still there."""
     program, moment = ("dpkg", UNPACKED) if subject.tool == "apt" else ("dnf5", BEGINS)
     heading(f"{subject.name}: {program} alone is killed")
     host, before = subject.lab.host(), subject.native()
-    plan = subject.plan(f"install {package}")
     if program == "dnf5":
         subject.inside(f"{BEGUN} > /root/begun")
+    plan = subject.plan(f"install {package}")
+    same_plan(plan, subject.plan(f"install {package}"))
     subject.behind(f"install {package} --plan {plan['id']}", moment)
     print("     " + subject.lab.operator(f"sudo pkill --signal KILL --exact {program}; echo ended with $?").stdout.strip())
     result = subject.come_back()
     subject.says(result)
+    if result["codes"] == ["stale-plan"]:
+        same_plan(plan, subject.plan(f"install {package}"))
     expect(result["codes"][0] == "needs-repair" and subject.state() == "needs-repair", "Scud heard it and says that it needs repair")
     operation = result["payload"]["receipt"]
     compare(subject, operation, before, subject.inside(INCOMPLETE + " || true").splitlines() if subject.tool == "apt" else [])
