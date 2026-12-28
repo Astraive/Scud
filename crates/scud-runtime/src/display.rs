@@ -19,6 +19,7 @@ use std::{
     },
     path::{Path, PathBuf},
     thread,
+    time::Duration,
 };
 
 use rustix::{
@@ -160,7 +161,12 @@ impl Window {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(failed)?;
         let display = display.clone();
         thread::spawn(move || {
-            for client in listener.incoming().map_while(io::Result::ok) {
+            for client in listener.incoming() {
+                let Ok(client) = client else {
+                    // Such as too many open files, which can be over a moment later.
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
                 let display = display.clone();
                 thread::spawn(move || serve(&client, &display));
             }

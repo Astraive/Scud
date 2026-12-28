@@ -56,11 +56,11 @@ Scud writes an entry of its own instead of copying the package's one.
 | Rule | Reason |
 | --- | --- |
 | The permission belongs to one export and is in its record. Making the same export again without the word takes it back. | A person decides about one program, and not about everything that an environment will ever have. |
-| `scud launch` answers on a socket in the root while the program runs, and passes everything on to the X server that `DISPLAY` names. After that the socket is gone. | Nothing in the root leads to the screen at any other time. A mount would be there for every program, and a root could not start without the server's directory. |
+| `scud launch` answers on a socket in the root while the program runs, and passes everything on to the X server that `DISPLAY` names. After that nobody answers there, and the socket is deleted. | Nothing in the root leads to the screen at any other time. A mount would be there for every program, and a root could not start without the server's directory. |
 | Only a server of this machine counts, and it is asked before the root is started. | A screen over the network is a decision of its own. |
 | The user's cookie is added on the way. The program gets only `DISPLAY`. | The cookie is a key to the whole session for as long as it lasts, and would stay in the root. |
 
-**What this does not do.** X11 has no walls between programs. While the export runs, every program in the same root can use the socket, see the other windows, take pictures of them and read each key. Scud says so with `display-shared` whenever such an export is made. Somebody who does not trust the program needs a [virtual machine](scud-grant-001.md#in-plain-words).
+**What this does not do.** X11 has no walls between programs. While the export runs, every program in the same root can use the socket, see the other windows, take pictures of them and read each key. **It can also type and click in them.** With a terminal of the host among them, it can run any command as you and so reach every file of yours, also those that the environment does not have. Scud says so with `display-shared` whenever such an export is made. Somebody who does not trust the program needs a [virtual machine](scud-grant-001.md#in-plain-words).
 
 Choices that were not taken: sharing `/tmp/.X11-unix` as other tools do, because of the rule about mounts. An untrusted cookie of the X11 security extension, because programs end with errors when they ask for something that it forbids. Wayland's own socket, because a test needs another session than the pinned one; it would be the better wall and is open for later.
 
@@ -69,6 +69,7 @@ Choices that were not taken: sharing `/tmp/.X11-unix` as other tools do, because
 - **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. A program starts in the directory of its caller if that is in a shared one, and in `/home` otherwise. Its arguments stay as they are, so a file has to be named relative to that directory: an editor that is opened with a complete path of the host finds nothing under it.
 - **A program with a window needs an X11 server on the host.** In a Wayland session that is Xwayland, which was not tested. There is no sound, no D-Bus and no portal of the desktop, so a dialog of the program shows the files of the environment.
 - **A program that starts another one and ends takes the screen with it**, because the way to the screen ends with the program that the export started.
+- If `scud launch` is killed itself (`SIGKILL`), the file of its socket stays in the root. Nobody answers there any more, so it leads nowhere. No test kills `scud launch`.
 - An X server can hand a program a file of the graphics card, and Scud passes on whatever files the server sends. The environment has no driver for it. Acceleration was not tested.
 - If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
 - **A condition of a Fedora package counts by names alone.** In `(a if b < 2)`, `b` counts with every version, so `scud why` can name a package that does not need `a` now. With `(a unless b >= 2)` it can leave out one that does. DNF checks the versions itself before a removal.

@@ -356,8 +356,9 @@ fn shares_display(envelope: &Envelope) -> Option<Diagnostic> {
         domain: Domain::Target,
         retry: Retry::Never,
         message: format!(
-            "while {} runs, every program in {} can show windows on your screen, and under X11 \
-             also see the other windows and each key that you press",
+            "while {} runs, every program in {} can show windows on your screen. Under X11 it can \
+             also see the other windows and each key that you press, and type and click in them, \
+             so it can do whatever you can do on this machine",
             provider.executable, provider.environment_id
         ),
     })

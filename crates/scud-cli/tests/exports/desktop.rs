@@ -165,6 +165,11 @@ fn a_program_with_a_window_gets_the_display_that_somebody_gave_it() {
     let made = shell.ask(&format!("{asked} --share display"));
     assert_eq!(made["status"], "success");
     assert_eq!(code(&made), "display-shared");
+    let warning = made["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        warning.contains("type and click in them, so it can do whatever you can do"),
+        "{warning}"
+    );
     let export = &made["payload"]["change"]["export"];
     assert_eq!(export["display"], true);
     let text = String::from_utf8(files(&shell).into_values().next().unwrap()).unwrap();
