@@ -335,6 +335,14 @@ fn solution(text: &str, wanted: Wanted) -> Result<Solution> {
     if !files.is_empty() || solution.actions.is_empty() {
         return Err(malformed());
     }
+    // DNF can answer the same request with the same packages in another order, and RPM has its own.
+    // An approval is about the packages.
+    solution.actions.sort_by_cached_key(|action| {
+        let is_wanted = action.cause == ActionCause::Requested;
+        let own = (action.name.clone(), action.arch.clone());
+        let version = action.before_version_raw.clone();
+        (action.effect == Effect::Remove, !is_wanted, own, version)
+    });
     Ok(solution)
 }
 
@@ -446,14 +454,14 @@ mod tests {
         assert_eq!(
             seen,
             [
-                ("vim", Effect::Upgrade, Some("2:9.1-1")),
                 ("new", Effect::Install, None),
+                ("vim", Effect::Upgrade, Some("2:9.1-1")),
                 ("old", Effect::Remove, Some("1-1")),
             ]
         );
         let name = "new".to_owned();
         assert_eq!(found.actions[2].cause, ActionCause::ReplacedBy { name });
-        let artifact = found.actions[0].artifact.as_ref().unwrap();
+        let artifact = found.actions[1].artifact.as_ref().unwrap();
         assert_eq!(
             (
                 artifact.repository.as_str(),
@@ -490,6 +498,22 @@ mod tests {
         assert_eq!(solve(&reason, &[], Some("vim")), Ok(Solution::default()));
         let group = r#"{"groups":[{"id":"core"}],"rpms":[],"version":"1.0"}"#;
         assert_eq!(solve(group, &[], None), Err(unknown("unexpected-effect")));
+    }
+
+    #[test]
+    fn the_order_of_dnf_makes_no_other_plan() {
+        let steps =
+            ["new", "b", "a"].map(|name| (format!("{name}-1-1.x86_64"), name.to_owned() + ".rpm"));
+        let step = |(nevra, file): &(String, String)| step(nevra, "Install", Some(file));
+        let files =
+            ["new", "b", "a"].map(|name| format!("packages/{name}.rpm\t{name}\t1-1\tx86_64"));
+        let files = files.each_ref().map(String::as_str);
+        let one = solve(&rpms(&steps.each_ref().map(step)), &files, Some("new")).unwrap();
+        let [new, b, a] = steps.each_ref().map(step);
+        let other = solve(&rpms(&[a, new, b]), &files, Some("new")).unwrap();
+        assert_eq!(one, other);
+        let names: Vec<_> = one.actions.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["new", "a", "b"], "the requested one is the first");
     }
 
     #[test]
