@@ -206,13 +206,8 @@ impl DnfBackend<'_> {
                 PackageChange::Repair(open) => {
                     let history = history(root, progress)?;
                     let removals = removals(root, &history, open, progress)?;
-                    let is_removed_since = |id: &str, name: &str| {
-                        let own = entry(&history, id).map(|entry| entry.id);
-                        own.is_some_and(|own| {
-                            let mut later = removals.iter().filter(|(id, _)| *id > own);
-                            later.any(|(_, removed)| removed == name)
-                        })
-                    };
+                    let is_removed_since =
+                        |id: &str, name: &str| is_removed_since(&history, &removals, id, name);
                     let has_ended = last_has_ended(&history);
                     match repair::request(open, &installed, has_ended, &is_removed_since) {
                         Repair::Nothing => proposal.nothing_to_do = true,
@@ -597,9 +592,31 @@ struct Change {
     action: String,
 }
 
+/// The transactions after this one that have come to their end. DNF says `Ok` only if RPM came to
+/// the last script.
+fn ended_after(history: &[Entry], id: u64) -> impl Iterator<Item = u64> {
+    let ended = history
+        .iter()
+        .filter(move |entry| entry.id > id && entry.status == "Ok");
+    ended.map(|entry| entry.id)
+}
+
+/// Whether one of these removals is a later one than the operation, and has come to its end.
+fn is_removed_since(
+    history: &[Entry],
+    removals: &[(u64, String)],
+    operation_id: &str,
+    name: &str,
+) -> bool {
+    let own = entry(history, operation_id);
+    own.is_some_and(|own| {
+        ended_after(history, own.id)
+            .any(|later| removals.iter().any(|(id, one)| *id == later && one == name))
+    })
+}
+
 /// The packages that transactions with an end have removed, each with the number of the
-/// transaction, as far back as the oldest of these operations. DNF calls no transaction ended in
-/// which RPM did not come to the last script.
+/// transaction, as far back as the oldest of these operations.
 fn removals(
     root: &Root,
     history: &[Entry],
@@ -615,10 +632,9 @@ fn removals(
     let Some(oldest) = ids.filter_map(|id| Some(entry(history, id)?.id)).min() else {
         return Ok(Vec::new());
     };
-    let ended = history
-        .iter()
-        .filter(|entry| entry.id > oldest && entry.status == "Ok");
-    let ended: Vec<_> = ended.map(|entry| entry.id.to_string()).collect();
+    let ended: Vec<_> = ended_after(history, oldest)
+        .map(|id| id.to_string())
+        .collect();
     if ended.is_empty() {
         return Ok(Vec::new());
     }
@@ -759,6 +775,37 @@ mod tests {
             {"id":9,"packages":[]}]"#;
         assert_eq!(removed(text).unwrap(), [(7, "python3-foo".to_owned())]);
         assert!(removed("{}").is_err());
+    }
+
+    /// Two operations did not finish. Between them and after them somebody used DNF alone.
+    #[test]
+    fn only_a_later_removal_with_an_end_settles_an_operation() {
+        let entry = |id, operation: &str, status: &str| Entry {
+            id,
+            command_line: format!("dnf5 -y --comment=Scud::Operation={operation} replay d"),
+            status: status.to_owned(),
+        };
+        let history = [
+            entry(8, "own", "Ok"),
+            entry(7, "", "Ok"),
+            entry(6, "", "Started"),
+            entry(5, "", "Error"),
+            entry(4, "second", "Started"),
+            entry(3, "", "Ok"),
+            entry(2, "first", "Started"),
+            entry(1, "", "Ok"),
+        ];
+        let names = [
+            "before", "first", "between", "second", "error", "stopped", "after", "own",
+        ];
+        let removals: Vec<_> = (1..).zip(names.map(str::to_owned)).collect();
+        let settled = |operation: &str| -> Vec<_> {
+            let is_removed = |name: &&str| is_removed_since(&history, &removals, operation, name);
+            names.into_iter().filter(is_removed).collect()
+        };
+        assert_eq!(settled("first"), ["between", "after", "own"]);
+        assert_eq!(settled("second"), ["after", "own"]);
+        assert!(settled("own").is_empty() && settled("unknown").is_empty());
     }
 
     #[test]
