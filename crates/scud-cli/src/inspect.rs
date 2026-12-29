@@ -577,7 +577,8 @@ fn without_path(text: &str, path: &str, instead: &str) -> String {
     result + rest
 }
 
-/// Keeps the host of `alice@mirror.example:/a` and `mirror.example/a`, which have no `://`.
+/// Keeps the host of `alice@mirror.example:/a`, `alice:pw@mirror/a` and `mirror.example/a`, which
+/// have no `://`.
 fn without_bare_addresses(text: &str) -> String {
     let mut result = String::new();
     for word in text.split_inclusive(|c: char| c.is_whitespace() || "<>".contains(c)) {
@@ -595,6 +596,19 @@ fn without_bare_addresses(text: &str) -> String {
 fn bare_address(word: &str) -> Option<String> {
     if word.contains("://") {
         return None;
+    }
+    if let Some(at) = word.find('@')
+        && word[..at].contains(':')
+        && !word.starts_with('/')
+    {
+        // A user with a password, which can have an `@` too. What is behind it can be a single
+        // name, because nothing else looks like this.
+        let end = word[at..].find(['/', '?', '#']);
+        let (authority, path) = word.split_at(end.map_or(word.len(), |end| at + end));
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        let host = if is_host(host) { host } else { "[...]" };
+        let path = if path.len() > 1 { "/[...]" } else { path };
+        return Some(format!("[...]@{host}{path}"));
     }
     let (user, address) = match word.split_once('@') {
         Some((user, address)) if !user.is_empty() && !user.starts_with('/') => ("[...]@", address),
@@ -914,6 +928,12 @@ mod tests {
                 "(me:pw@mirror.example/secret?token=1).",
                 "([...]@mirror.example/[...]",
             ),
+            ("me:secret@mirror/repo", "[...]@mirror/[...]"),
+            ("from me:secret@mirror", "from [...]@mirror"),
+            ("me:sec@ret@mirror.example/x", "[...]@mirror.example/[...]"),
+            ("me:sec/ret@mirror/x@secret", "[...]@mirror/[...]"),
+            ("me:secret@mirror:secret", "[...]@[...]"),
+            ("git@host:secret@secret", "[...]@host:[...]"),
             (
                 "Err:3 mirror.example:8080/secret noble",
                 "Err:3 mirror.example:8080/[...] noble",
