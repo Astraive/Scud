@@ -54,11 +54,12 @@ class Host:
     def exports(self, name=""):
         return self.scud(f"exports {name}")["payload"]["exports"]
 
-    def inside(self, name, script):
+    def inside(self, name, script, *, raw=False):
         """Asks the root without Scud, which leaves it as it was."""
         root = self.roots[name]
-        return self.lab.text(f"podman start {root} > /dev/null && podman exec {root} sh -c {shlex.quote(script)}; "
-                             f"code=$?; podman stop --time 0 {root} > /dev/null; exit $code")
+        read = self.lab.raw_text if raw else self.lab.text
+        return read(f"podman start {root} > /dev/null && podman exec {root} sh -c {shlex.quote(script)}; "
+                    f"code=$?; podman stop --time 0 {root} > /dev/null; exit $code")
 
     def run(self, script):
         """What somebody types into the shell of the host."""

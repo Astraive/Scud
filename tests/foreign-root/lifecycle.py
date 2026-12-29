@@ -42,11 +42,15 @@ class Lab:
     def __init__(self, user, operator):
         self.user, self.operator = user, operator
 
-    def text(self, script):
+    def raw_text(self, script):
+        """Return checked stdout without removing evidence whitespace."""
         done = self.user(script)
         if done.returncode:
             raise Failed(f"{script}: {done.stderr}")
-        return done.stdout.strip()
+        return done.stdout
+
+    def text(self, script):
+        return self.raw_text(script).strip()
 
     def scud(self, arguments, run=None):
         done = (run or self.user)(f"scud env {arguments} --json")
