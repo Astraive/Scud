@@ -19,7 +19,10 @@ use signal_hook::{
     iterator::Signals,
 };
 
-use crate::{Environments, Program, Result, Runtime, Session, Streams, random_digits};
+use crate::{
+    Display, Environments, Program, Result, Runtime, Session, Streams, display::Window,
+    random_digits,
+};
 
 /// Marks every process of one job. A program's children inherit it, so an interruption finds all
 /// of them and nothing else.
@@ -64,6 +67,9 @@ pub struct Job {
     /// The caller's directory, without symbolic links. The program starts there if the
     /// environment has it, and otherwise in `/home`. It never gets access to it by this.
     pub directory: Option<PathBuf>,
+    /// The screen for the program's windows. Without it there is none. As long as the program
+    /// runs, every other one in the same root can use it too.
+    pub display: Option<Display>,
 }
 
 /// How a job ended.
@@ -115,6 +121,12 @@ impl Environments<'_> {
         let mut variables = vec![("HOME", HOME), (JOB, id.as_str())];
         if let Some(kind) = &job.terminal_type {
             variables.push(("TERM", kind));
+        }
+        let window = job.display.as_ref();
+        let window = window.map(|display| Window::open(display, self.runtime.sockets(root)?));
+        let window = window.transpose()?;
+        if let Some(window) = &window {
+            variables.push(("DISPLAY", &window.name));
         }
         let program = Program {
             arguments: job.arguments.iter().map(String::as_str).collect(),

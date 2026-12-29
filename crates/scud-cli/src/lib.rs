@@ -333,6 +333,12 @@ pub fn main(
                 !name.is_empty() && name.chars().all(plain)
             }),
             directory: env::current_dir().ok(),
+            display: env::var("DISPLAY").ok(),
+            displays: "/tmp/.X11-unix".into(),
+            display_grants: env::var_os("XAUTHORITY").map(PathBuf::from).or_else(|| {
+                let home = PathBuf::from(env::var_os("HOME")?);
+                Some(home.join(".Xauthority"))
+            }),
         })
     });
     let registry = |foreign: &Foreign| {

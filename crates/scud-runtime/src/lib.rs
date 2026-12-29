@@ -6,6 +6,7 @@
 //! from inside, and only then becomes the one that its name stands for.
 
 mod checkpoint;
+mod display;
 mod entries;
 mod environments;
 mod exec;
@@ -18,6 +19,7 @@ mod share;
 use environments::random_digits;
 
 pub use checkpoint::{Checkpoints, Taken};
+pub use display::Display;
 pub use environments::{Built, Environments, Leftover, Order, Removed, mapped_ids, prove};
 pub use exec::{Ended, Job};
 pub use guest::{PackageManager, dnf};
@@ -27,7 +29,7 @@ pub use roots::{Changed, Progress, Root, Roots, malformed, unknown};
 pub use session::Session;
 pub use share::Sharing;
 
-use std::process::Child;
+use std::{os::fd::OwnedFd, process::Child};
 
 use scud_core::{BackendId, BaseImage, EnvironmentError, ImageDigest, RuntimeReport, Share};
 
@@ -166,6 +168,10 @@ pub trait Runtime: Sync {
     /// Starts a program inside a started container and connects it to the streams of this process.
     /// The returned process ends with the program's own exit code.
     fn attach(&self, name: &str, program: &Program, streams: Streams) -> Result<Child>;
+
+    /// The directory in a started container where X11 programs look for the socket of a screen. It
+    /// is made if it is missing, and no link of the container leads out of it.
+    fn sockets(&self, name: &str) -> Result<OwnedFd>;
 
     /// The names of the programs that run in a started container, without the one that only keeps
     /// it alive. Programs that ended and that nobody waited for do not count.

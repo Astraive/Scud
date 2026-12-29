@@ -1977,7 +1977,7 @@
       "description": "A file of the host that starts one program of one installed package.",
       "type": "object",
       "required": [
-        "id", "kind", "name", "scope", "provider", "createdAt", "checkedAt", "state", "reason", "files", "defaults"
+        "id", "kind", "name", "scope", "provider", "createdAt", "checkedAt", "state", "reason", "display", "files", "defaults"
       ],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
@@ -2006,6 +2006,7 @@
           "enum": ["active", "pending", "disabled"]
         },
         "reason": { "description": "Null while it is active.", "type": ["string", "null"] },
+        "display": { "description": "Whether the program gets the user's screen while it runs.", "type": "boolean" },
         "files": {
           "type": "array",
           "items": {

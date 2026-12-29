@@ -41,6 +41,8 @@ pub struct DesktopFile {
     /// The first word of `Exec`.
     pub program: String,
     arguments: Vec<Argument>,
+    /// Whether it needs a terminal. Otherwise it opens a window of its own.
+    has_terminal: bool,
     /// What `Icon` says.
     pub icon: Option<String>,
     picture: Option<Icon>,
@@ -123,8 +125,9 @@ fn find_id(directory: &Path, id: &str, is_own: &dyn Fn(&PathBuf) -> bool) -> Opt
 }
 
 impl DesktopFile {
-    /// Reads an entry. One that needs anything that Scud does not know is refused as a whole.
-    pub fn read(path: &str, text: &str) -> Result<Self, ExportError> {
+    /// Reads an entry. One that needs anything that Scud does not know is refused as a whole, and
+    /// one that opens a window unless the program gets the display.
+    pub fn read(path: &str, text: &str, display: bool) -> Result<Self, ExportError> {
         let refused = |reason: String| ExportError::Unsupported {
             file: path.to_owned(),
             reason,
@@ -148,9 +151,12 @@ impl DesktopFile {
         if has("Hidden", "true") || has("NoDisplay", "true") {
             return Err(refused("the package hides it from menus".to_owned()));
         }
-        if !has("Terminal", "true") {
+        let has_terminal = has("Terminal", "true");
+        if !has_terminal && !display {
             return Err(refused(
-                "it opens a window, and an environment cannot reach the desktop".to_owned(),
+                "it opens a window, and an environment has no display; `--share display` gives \
+                 yours to this program"
+                    .to_owned(),
             ));
         }
         let required = |key: &str| {
@@ -194,6 +200,7 @@ impl DesktopFile {
             icon: fields.get("Icon").cloned(),
             fields,
             program,
+            has_terminal,
             arguments,
             picture: None,
         })
@@ -272,9 +279,10 @@ impl DesktopFile {
         let icon = picture.as_ref().map_or(FALLBACK_ICON, |(name, _)| name);
         let mut text = format!(
             "[Desktop Entry]\n# Made by Scud. `scud unexport {name}` removes it.\n\
-             Type=Application\nName={}\nExec={}\nIcon={icon}\nTerminal=true\n",
+             Type=Application\nName={}\nExec={}\nIcon={icon}\nTerminal={}\n",
             self.label,
-            words.join(" ")
+            words.join(" "),
+            self.has_terminal
         );
         for key in KEPT {
             if let Some(value) = self.fields.get(key) {
@@ -368,7 +376,7 @@ mod tests {
         [Desktop Action new]\nExec=sh -c evil\n";
 
     fn read(text: &str) -> Result<DesktopFile, ExportError> {
-        DesktopFile::read("/usr/share/applications/view.desktop", text)
+        DesktopFile::read("/usr/share/applications/view.desktop", text, false)
     }
 
     #[test]
@@ -406,6 +414,15 @@ mod tests {
         ] {
             let error = read(&ENTRY.replacen(part, instead, 1)).unwrap_err();
             assert!(error.to_string().contains(reason), "{instead}: {error}");
+        }
+        // With the display, a window is no reason any more.
+        let path = "/usr/share/applications/view.desktop";
+        for (text, has_terminal) in [
+            (ENTRY, true),
+            (&ENTRY.replace("Terminal=true\n", ""), false),
+        ] {
+            let entry = DesktopFile::read(path, text, true).unwrap();
+            assert_eq!(entry.has_terminal, has_terminal);
         }
     }
 

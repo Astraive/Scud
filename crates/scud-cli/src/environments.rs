@@ -43,6 +43,12 @@ pub struct Foreign<'a> {
     pub terminal_type: Option<String>,
     /// The current directory as the kernel names it, without symbolic links.
     pub directory: Option<PathBuf>,
+    /// `DISPLAY`.
+    pub display: Option<String>,
+    /// Where the X servers of this machine have their sockets.
+    pub displays: PathBuf,
+    /// The file with the user's permission for them.
+    pub display_grants: Option<PathBuf>,
 }
 
 /// The ID of the user's environment with this name, for package commands.
@@ -692,6 +698,7 @@ fn start(
         streams,
         terminal_type: foreign.terminal_type.clone().filter(|_| is_terminal),
         directory: foreign.directory.clone(),
+        display: None,
     };
     Ok(environments.exec(&view.identity(), &job)?)
 }

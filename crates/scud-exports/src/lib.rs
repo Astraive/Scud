@@ -92,6 +92,8 @@ pub struct Draft<'a> {
     pub overrides: bool,
     /// Whether to remember the export if its name is not free.
     pub may_wait: bool,
+    /// Whether the program gets the user's screen while it runs.
+    pub display: bool,
     /// Only for a desktop entry.
     pub desktop: Option<&'a DesktopFile>,
 }
@@ -333,6 +335,7 @@ impl<'a> Exports<'a> {
             checked_at: draft.now.clone(),
             state: ExportState::Active,
             reason: None,
+            display: draft.display,
             files: planned.iter().map(|one| one.file.managed()).collect(),
             defaults: existing.map_or_else(Vec::new, |known| known.defaults.clone()),
         };
@@ -356,6 +359,7 @@ impl<'a> Exports<'a> {
             checked_at: draft.now.clone(),
             state: ExportState::Pending,
             reason: Some(reason.to_string()),
+            display: draft.display,
             files: Vec::new(),
             defaults: Vec::new(),
         })
@@ -687,8 +691,14 @@ fn is_about_the_name(error: &ExportError) -> bool {
 }
 
 fn is_same_binding(one: &Export, other: &Export) -> bool {
-    (&one.name, &one.provider, one.state, &one.files)
-        == (&other.name, &other.provider, other.state, &other.files)
+    (&one.name, &one.provider, one.state, one.display, &one.files)
+        == (
+            &other.name,
+            &other.provider,
+            other.state,
+            other.display,
+            &other.files,
+        )
 }
 
 fn record(all: &mut Vec<Export>, export: &Export) {
@@ -785,6 +795,7 @@ mod icon_ownership {
         DesktopFile::read(
             "viewer.desktop",
             "[Desktop Entry]\nType=Application\nName=Viewer\nExec=view\nIcon=viewer\nTerminal=true\n",
+            false,
         )
         .unwrap()
         .with(Icon::new(picture()))
@@ -806,6 +817,7 @@ mod icon_ownership {
             now: Timestamp::from(SystemTime::now()),
             overrides: false,
             may_wait: false,
+            display: false,
             desktop: Some(desktop),
         }
     }

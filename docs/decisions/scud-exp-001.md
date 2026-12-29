@@ -44,18 +44,37 @@ Scud writes an entry of its own instead of copying the package's one.
 
 - It takes over the name, with the environment behind it, the comment, categories, keywords and file types. Actions, D-Bus activation and conditions are left out.
 - `Exec` is taken apart by the rules of the specification and put together again. One code for files or addresses is passed on. Anything that Scud does not know refuses the whole entry, and nothing in it is ever run to find out.
-- **Only entries with `Terminal=true` are accepted.** An environment has no access to the screen, so any other program could not show its window. The terminal is a program of the host, which the desktop chooses. A [test](../../tests/export-session/run_export.py) opens such an entry in a graphical session of a virtual machine and looks at the screen.
+- **An entry without `Terminal=true` needs `--share display`.** An environment has no screen of its own, so a program that opens a window needs yours, and [somebody has to say so](#programs-with-windows). For the others, the terminal is a program of the host, which the desktop chooses. A [test](../../tests/export-session/run_export.py) opens such an entry in a graphical session of a virtual machine and looks at the screen.
 - The icon has to be a square PNG of up to 1 MiB. It is copied under a name made from its content, so two entries can share it. Reusing a matching icon requires an existing export's claim in the registry; an unclaimed file stays untouched even if its bytes match. If the path was free when planned, a file appearing there before placement is refused. Otherwise the entry has `application-x-executable`, which icon themes bring themselves.
 - The ID of an entry in one of the system's directories (`XDG_DATA_DIRS`) is refused, also with `--override`, and so is its form with subdirectories. The new entry would take that program out of the menu, and open all files that it opens now.
 - A new entry changes no default. That is a decision of its own, in the user's `mimeapps.list`. The line of before is kept and comes back when the export goes, unless the user has changed it since. If that line names another export that is gone by then, the line which that one had replaced comes back instead.
 
+## Programs with windows
+
+`scud export <package> --desktop --share display` gives one export the user's screen. Nothing else of the environment changes: the root gets no mount, no variable and no permission, and an environment cannot be made with a display.
+
+| Rule | Reason |
+| --- | --- |
+| The permission belongs to one export and is in its record. Making the same export again without the word takes it back. | A person decides about one program, and not about everything that an environment will ever have. |
+| `scud launch` answers on a socket in the root while the program runs, and passes everything on to the X server that `DISPLAY` names. After that nobody answers there, and the socket is deleted. | Nothing in the root leads to the screen at any other time. A mount would be there for every program, and a root could not start without the server's directory. |
+| Only a server of this machine counts, and it is asked before the root is started. | A screen over the network is a decision of its own. |
+| The user's cookie is added on the way. The program gets only `DISPLAY`. | The cookie is a key to the whole session for as long as it lasts, and would stay in the root. |
+
+**What this does not do.** X11 has no walls between programs. While the export runs, every program in the same root can use the socket, see the other windows, take pictures of them and read each key. **It can also type and click in them.** With a terminal of the host among them, it can run any command as you and so reach every file of yours, also those that the environment does not have. Scud says so with `display-shared` whenever such an export is made. Somebody who does not trust the program needs a [virtual machine](scud-grant-001.md#in-plain-words).
+
+Choices that were not taken: sharing `/tmp/.X11-unix` as other tools do, because of the rule about mounts. An untrusted cookie of the X11 security extension, because programs end with errors when they ask for something that it forbids. Wayland's own socket, because a test needs another session than the pinned one; it would be the better wall and is open for later.
+
 ## Limits
 
 - **Of the host's files, a program sees only the [directories that are shared](scud-grant-001.md) with its environment**, and those under another path. A program starts in the directory of its caller if that is in a shared one, and in `/home` otherwise. Its arguments stay as they are, so a file has to be named relative to that directory: an editor that is opened with a complete path of the host finds nothing under it.
-- **Programs with windows cannot be exported.**
+- **A program with a window needs an X11 server on the host.** In a Wayland session that is Xwayland, which was not tested. There is no sound, no D-Bus and no portal of the desktop, so a dialog of the program shows the files of the environment.
+- **A program that starts another one and ends takes the screen with it**, because the way to the screen ends with the program that the export started.
+- If `scud launch` is killed itself (`SIGKILL`), the file of its socket stays in the root. Nobody answers there any more, so it leads nowhere. No test kills `scud launch`.
+- An X server can hand a program a file of the graphics card, and Scud passes on whatever files the server sends. The environment has no driver for it. Acceleration was not tested.
 - If an entry cannot start its program, most terminals close at once, and the message with them. `scud exports` still has the reason if the package or its program is gone.
 - **A condition of a Fedora package counts by names alone.** In `(a if b < 2)`, `b` counts with every version, so `scud why` can name a package that does not need `a` now. With `(a unless b >= 2)` it can leave out one that does. DNF checks the versions itself before a removal.
 - Only environments have exports. A package of the host needs none.
+- The directories for icons that Scud has made stay, without a file of Scud in them.
 - The record is per user. There are no exports for all users of a machine.
 - `scud launch` asks dpkg or RPM before each start, which costs a fraction of a second beside the start of an idle root.
 - Exports of a removed environment are retired by `scud env remove`. If its record is lost another way, they stay, start nothing and are reported by `scud exports`.

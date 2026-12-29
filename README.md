@@ -40,7 +40,7 @@ cargo build --locked --bin scud
 - AUR, COPR, Flatpak, Nix, AppImage and source builds
 - Environments of openSUSE, Alpine, Gentoo and Void
 - Installing from an RPM source, and Fedora as a source. A Fedora environment installs from its own repositories.
-- Programs with windows, sound and graphics acceleration
+- Sound and graphics acceleration. Programs with windows only work on an X11 screen.
 - A way back for the packages of the host, and cleaning of caches
 - Portable manifests and locks, and package requests from [Ferox](https://github.com/Astraive/Ferox) profiles
 - Other architectures than x86_64

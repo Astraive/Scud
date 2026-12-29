@@ -10,6 +10,7 @@ mod roots;
 use std::{
     collections::BTreeMap,
     fs,
+    os::fd::OwnedFd,
     os::unix::fs::{MetadataExt, PermissionsExt},
     panic,
     path::PathBuf,
@@ -67,6 +68,8 @@ struct Held {
     moved: Option<PathBuf>,
     /// Where the last program was started.
     started_in: String,
+    /// What every root has at the place for the sockets of X servers.
+    sockets: PathBuf,
     os_release: Option<&'static str>,
     /// The runtime does not say where it keeps its roots, or anything about them.
     is_silent: bool,
@@ -379,6 +382,12 @@ impl Runtime for StandIn {
             .unwrap())
     }
 
+    fn sockets(&self, name: &str) -> Result<OwnedFd, EnvironmentError> {
+        self.call("sockets", name)?;
+        assert_eq!(self.held().containers[name].1, "running");
+        Ok(fs::File::open(&self.held().sockets).unwrap().into())
+    }
+
     fn processes(&self, name: &str) -> Result<Vec<String>, EnvironmentError> {
         self.call("processes", name)?;
         Ok(self.held().programs.clone())
@@ -467,6 +476,8 @@ struct Shell {
     /// Goes on by one with every command of a test that asks for JSON.
     seconds: AtomicU64,
     directory_of_caller: Option<PathBuf>,
+    /// `DISPLAY`. The servers have their sockets in `displays`.
+    display: Option<String>,
     /// The host's own package manager, as a fixture. Each command finds it as it is there.
     host: Mutex<Option<Value>>,
     /// Asked before the turn of each root whether the user has interrupted Scud.
@@ -485,6 +496,7 @@ impl Shell {
             uid: 1000,
             seconds: 1_798_000_000.into(),
             directory_of_caller: None,
+            display: None,
             host: Mutex::default(),
             interrupted: Box::new(|| false),
         }
@@ -540,6 +552,9 @@ impl Shell {
                 output_is_terminal: terminal,
                 terminal_type: Some("xterm".to_owned()),
                 directory: self.directory_of_caller.clone(),
+                display: self.display.clone(),
+                displays: self.path("displays"),
+                display_grants: None,
             }),
         };
         let line = ["scud"].iter().chain(words);

@@ -18,6 +18,7 @@ mod storage;
 use std::{
     env,
     ffi::OsString,
+    os::fd::OwnedFd,
     path::PathBuf,
     process::{Child, Stdio},
 };
@@ -459,6 +460,15 @@ impl Runtime for Podman {
             .stdin(input)
             .spawn()
             .map_err(|error| not_started(&error))
+    }
+
+    fn sockets(&self, name: &str) -> Result<OwnedFd> {
+        let pid = self.container(name)?.map(|found| found.state.pid);
+        let pid = pid.filter(|pid| *pid != 0);
+        let pid = pid.ok_or_else(|| EnvironmentError::Runtime(format!("{name} does not run")))?;
+        exposure::sockets(pid).map_err(|error| {
+            EnvironmentError::DisplayUnavailable(format!("its root has no place for it: {error}"))
+        })
     }
 
     fn processes(&self, name: &str) -> Result<Vec<String>> {

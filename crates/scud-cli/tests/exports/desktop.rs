@@ -1,5 +1,7 @@
 //! Desktop entries, their icons, and the choice of a default program.
 
+use std::os::unix::net::UnixListener;
+
 use super::*;
 
 const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Viewer\n\
@@ -132,6 +134,76 @@ fn an_entry_that_scud_does_not_understand_is_refused() {
         code(&shell.ask("export jq --desktop --env work")),
         "package-not-installed"
     );
+}
+
+/// The program has the screen only if somebody gave it to this export, and only while it runs.
+#[test]
+fn a_program_with_a_window_gets_the_display_that_somebody_gave_it() {
+    let mut shell = Shell::with_world();
+    let [inside, seen] = ["inside", "seen"].map(|name| shell.path(name));
+    fs::create_dir_all(&inside).unwrap();
+    shell.runtime.held().sockets.clone_from(&inside);
+    let script = format!(
+        "#!/bin/sh\necho \"${{DISPLAY-none}}\" > {}\ntest -S {}/X${{DISPLAY#:}} && exit 7\n",
+        seen.display(),
+        inside.display()
+    );
+    let window = Offer {
+        commands: vec![("/usr/bin/view", script)],
+        ..viewer(ENTRY.replace("Terminal=true\n", ""), None)
+    };
+    shell.world().offer("viewer", window);
+    shell.change("install viewer --env work");
+
+    let asked = "export viewer --desktop --env work";
+    assert_eq!(code(&shell.ask(asked)), "desktop-entry-unsupported");
+    for other in ["sound", "project=/tmp", "display:ro", "screen"] {
+        let refused = shell.ask(&format!("{asked} --share {other}"));
+        assert_eq!(code(&refused), "share-refused", "{other}");
+    }
+    assert!(files(&shell).is_empty());
+    let made = shell.ask(&format!("{asked} --share display"));
+    assert_eq!(made["status"], "success");
+    assert_eq!(code(&made), "display-shared");
+    let warning = made["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        warning.contains("type and click in them, so it can do whatever you can do"),
+        "{warning}"
+    );
+    let export = &made["payload"]["change"]["export"];
+    assert_eq!(export["display"], true);
+    let text = String::from_utf8(files(&shell).into_values().next().unwrap()).unwrap();
+    assert!(text.contains("\nTerminal=false\n"), "{text}");
+    // A command of the same program is another export, which nobody gave the screen.
+    let command = shell.ask("export viewer --env work --as plain");
+    let command = &command["payload"]["change"]["export"];
+    assert_eq!(command["display"], false);
+
+    let name = export["name"].as_str().unwrap();
+    // Forgets the calls of before.
+    shell.starts();
+    for (display, reason) in [(None, "not set"), (Some(":4"), "no X server answers")] {
+        shell.display = display.map(str::to_owned);
+        let (end, message) = shell.launch(name, &[]);
+        assert_eq!(end, End::Program(125), "{message}");
+        assert!(message.contains(reason), "{message}");
+    }
+    assert_eq!(shell.starts(), 0, "nothing was started for it");
+    fs::create_dir_all(shell.path("displays")).unwrap();
+    let _server = UnixListener::bind(shell.path("displays/X4")).unwrap();
+    assert_eq!(shell.launch(name, &[]).0, End::Program(7));
+    let own = fs::read_to_string(&seen).unwrap();
+    assert!(own.starts_with(':') && own != ":4\n", "{own}");
+    assert_eq!(fs::read_dir(&inside).unwrap().count(), 0);
+    shell.launch("plain", &[]);
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "none\n");
+
+    // The same request without the word takes the screen back.
+    shell.ask("export viewer --env work --as plain --share display");
+    let back = shell.ask("export viewer --env work --as plain");
+    let change = &back["payload"]["change"];
+    assert_eq!(change["effect"], "updated");
+    assert_eq!(change["export"]["display"], false);
 }
 
 #[test]

@@ -492,6 +492,8 @@ pub enum EnvironmentError {
     },
     #[error("this needs a terminal for input and output")]
     TerminalRequired,
+    #[error("the program cannot show a window here: {0}")]
+    DisplayUnavailable(String),
     #[error("there is no program `{0}` that can be started in the root")]
     CommandNotFound(String),
     #[error(
@@ -583,6 +585,7 @@ impl EnvironmentError {
             Self::CheckpointMissing(_) => ("checkpoint-missing", Domain::Target, Rejected, None),
             Self::CheckpointInUse { .. } => ("checkpoint-in-use", Domain::Target, Rejected, None),
             Self::TerminalRequired => ("terminal-required", Domain::Request, Rejected, None),
+            Self::DisplayUnavailable(_) => ("display-unavailable", Domain::Target, Rejected, None),
             Self::CommandNotFound(_) => ("command-not-found", Domain::Request, Rejected, None),
             Self::DirectoryReplaced(_) => (
                 "directory-replaced",

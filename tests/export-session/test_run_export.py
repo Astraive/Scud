@@ -4,7 +4,7 @@ import json
 import unittest
 
 import run_export
-from run_export import HERE, chain, launch_problems, processes
+from run_export import HERE, chain, launch_problems, processes, started
 
 APPLICATION = json.loads((HERE / "session.json").read_text())["application"]
 EXPORT, ROOT = "exp-1", "scud-env-1-g1"
@@ -39,6 +39,12 @@ class Chain(unittest.TestCase):
                         {"text": RUNNING.replace("--env=SCUD_JOB=ab12 ", "")},
                         {"text": RUNNING.replace(f"{ROOT} /usr/bin/micro", f"{ROOT} /usr/bin/sh")}):
             self.assertEqual(self.found(**changed), {}, changed)
+
+
+    def test_a_program_with_its_own_window_is_found_by_its_export(self):
+        running = processes(RUNNING)
+        self.assertEqual(started(running, running, EXPORT, ROOT, "/usr/bin/micro")["job"], "ab12")
+        self.assertEqual(started(running, running, "exp-2", ROOT, "/usr/bin/micro"), {})
 
 
 class Launch(unittest.TestCase):

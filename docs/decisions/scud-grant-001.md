@@ -16,12 +16,12 @@ What its programs can **reach** is another one. They run as you, on the kernel o
 | --- | --- | --- | --- | --- |
 | Home | A volume of its own at `/home` | The same | Your files, keys, passwords and browser data | Refused |
 | Project | Nothing | This directory at `/projects/<name>`, to change or with `project:ro=` only to read | The same | **Can be shared** |
-| Display | None | None | Windows on your screen. With X11 also every key that you press and pictures of other windows | Refused |
+| Display | None | None | Windows on your screen. With X11 also every key that you press, pictures of other windows, and typing and clicking in them, so everything that you can do | Refused for an environment. [One export](scud-exp-001.md#programs-with-windows) can have it while its program runs. |
 | Sound | None | None | Speaker and microphone | Refused |
 | Network | Its own, which leads to the Internet and your local network. Nothing reaches it from outside. | The same | The host's own, with services that listen only on `localhost` | Refused |
 | Devices | Only the likes of `/dev/null` | The same | Graphics card, USB, cameras | Refused |
 
-The desktop column describes what such a mode would expose, so that nobody takes it for a small addition. It does not exist. A program with windows belongs on the host for now.
+The desktop column describes what such a mode would expose, so that nobody takes it for a small addition. It does not exist. The display is the one thing of it that an export can get, for one program and only as long as that runs, with everything that the column says about X11.
 
 ## Requested, approved, effective
 
@@ -71,9 +71,10 @@ The names are a list for the five distributions in `placement.rs`. A utility wit
 | --- | --- | --- |
 | Rootless environment, private | The default | `tests/foreign-root` with real Podman, on a runner and in an Arch virtual machine |
 | Rootless environment with a project | One optional addition | The same, `shares` in [lifecycle.py](../../tests/foreign-root/lifecycle.py) |
-| Display, sound, network, devices | Not supported | The refusal is tested, nothing else |
+| Display of one export | An addition to one program | The [session of a virtual machine](../../tests/export-session/run_export.py), and fixtures for the refusals |
+| Sound, network, devices | Not supported | The refusal is tested, nothing else |
 | Virtual machine | Another kind of target, which Scud does not have | Not tested. That the tests themselves run in one says nothing about it. |
 
 ## Not decided
 
-How a program with windows could be shown safely, a network without the local network, and changing the shares of an environment without a new root.
+How a program with windows could be kept from the other windows, a network without the local network, and changing the shares of an environment without a new root.
