@@ -11,16 +11,38 @@ from routing import Routing, configure, forget
 ALIAS = "ubuntu-jq"
 WORK = "create {{}} --distro ubuntu --release 24.04 --yes --share project={}"
 # Each line is a package with its version, or one that somebody asked for.
-APT = ("dpkg-query -W -f '${Package}:${Architecture} ${Version} ${db:Status-Abbrev}\\n'; apt-mark showmanual | sed 's/^/manual /'",
-       "/etc/apt /var/lib/apt/lists /usr/share/keyrings")
-PACMAN = ("pacman -Q; pacman -Qqe | sed 's/^/explicit /'",
-          "/etc/pacman.conf /etc/pacman.d /var/lib/pacman/sync")
+APT = ("dpkg-query -W -f '${Package}:${Architecture} ${Version} ${db:Status-Abbrev}\\n'",
+       "apt-mark showmanual", "manual ", "/etc/apt /var/lib/apt/lists /usr/share/keyrings")
+PACMAN = ("pacman -Q", "pacman -Qqe", "explicit ", "/etc/pacman.conf /etc/pacman.d /var/lib/pacman/sync")
 
 
 def files(places):
     # The directory of a download in progress and the lock are no repository.
-    return (f"find $(ls -d {places} 2> /dev/null) -type f ! -path '*/partial/*' ! -name lock -exec sha256sum {{}} + "
-            "| LC_ALL=C sort -k 2")
+    # All roots are required on the pinned targets; do not silently omit a
+    # missing path or mask find/sha256sum's failure with a sort pipeline.
+    return f"find {places} -type f ! -path '*/partial/*' ! -name lock -exec sha256sum {{}} +"
+
+
+def observe(read, authority, spec, privileged=False):
+    inventory, reasons, prefix, places = spec
+    packages = read(inventory).splitlines()
+    expect(bool(packages), f"{authority} package inventory is nonempty")
+    packages += [prefix + line for line in read(reasons).splitlines()]
+    repositories = read(("sudo " if privileged else "") + files(places)).splitlines()
+    expect(bool(repositories), f"{authority} repository inventory is nonempty")
+
+    def repository_key(row):
+        digest, separator, name = row.partition("  ")
+        digest = digest.removeprefix("\\")  # GNU sha256sum escapes unusual filenames.
+        if not (separator and name.startswith("/") and len(digest) == 64
+                and all(character in "0123456789abcdef" for character in digest)):
+            expect(False, f"{authority} returned a malformed repository hash row")
+        return name
+
+    return {
+        (authority, "packages"): packages,
+        (authority, "repositories"): sorted(repositories, key=repository_key),
+    }
 
 
 class Slice(Host):
@@ -41,14 +63,9 @@ class Slice(Host):
 
     def now(self):
         """Every authority with its packages and, apart from them, its repositories."""
-        packages, places = PACMAN if self.native else APT
-        done = self.lab.operator(packages)
-        state = {("host", "packages"): done.stdout.splitlines(),
-                 ("host", "repositories"): self.lab.operator("sudo " + files(places).replace("$(ls", "$(sudo ls")).stdout.splitlines()}
+        state = observe(self.operator, "host", PACMAN if self.native else APT, privileged=True)
         for name in self.roots:
-            state[name, "packages"] = self.inside(name, APT[0]).splitlines()
-            state[name, "repositories"] = self.inside(name, files(APT[1])).splitlines()
-        expect(all(state.values()), "every authority answers")
+            state.update(observe(lambda command: self.inside(name, command, raw=True), name, APT))
         return state
 
     def unmanaged(self):
